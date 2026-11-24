@@ -65,10 +65,10 @@ export function createPanelRefresh(cards, host, now) {
             const digest = createHash('sha256').update(source).digest('hex');
             if (digest !== hash) {
                 sessionKey = `agent:${agentId}:${sessionPrefix}${randomUUID()}`;
-                const session = { card };
+                const session = { card, content: source.toString('utf8') };
                 sessions.set(sessionKey, session);
                 const message = JSON.stringify({ id, title: card.title, blocks: card.blocks, type: card.type, data: card.data,
-                    use: card.refresh.use, content: source.toString('utf8') });
+                    use: card.refresh.use, content: session.content });
                 await host.runAgent({ sessionKey, message, signal: lifetime.signal, assertCurrent() {
                     current();
                     if (cards.panel(id) !== card) throw new SpaceError(409, '面板已被改动');
@@ -117,7 +117,7 @@ export function createPanelRefresh(cards, host, now) {
                 throw new SpaceError(400, '刷新必须提交完整的新 blocks，只可同时更新 title 和 data');
             if (input.expectedVersion !== undefined && input.expectedVersion !== session.card.version)
                 throw new SpaceError(409, '面板版本不符');
-            session.staged = cards.prepareRefresh(session.card, input);
+            session.staged = cards.prepareRefresh(session.card, input, session.content);
             return { id: input.id };
         },
         stop() { lifetime.abort(); },

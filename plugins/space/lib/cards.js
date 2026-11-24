@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { cardBlocks, checkRich, panelFields, sourceBadgeText } from './blocks.js';
+import { mergeRefreshChecklist } from './checklist-refresh.js';
 import { writeQueue } from './storage.js';
 import { SpaceError } from './errors.js';
 
@@ -14,13 +15,22 @@ function isPanel(card) {
     return isMainCard(card) && card?.status === 'active' && card.pinned && card.refresh;
 }
 
+function sourceAgent(input, previous, agentId) {
+    return input.refresh?.source && agentId ? agentId : previous?.refreshAgentId;
+}
+
+function sameSource(previous, refresh, agentId) {
+    const old = previous?.refresh?.source;
+    return old?.type === refresh?.source?.type && old?.ref === refresh?.source?.ref && previous?.refreshAgentId === agentId;
+}
+
 function titleOf(value) {
     if (typeof value !== 'string' || !value.trim()) throw new SpaceError(400, '需要标题');
     return value.trim().slice(0, 60);
 }
 
-function checkedFields(input, previous) {
-    const fields = panelFields(input, previous?.refresh);
+function checkedFields(input, previous, isOwner) {
+    const fields = panelFields(input, previous?.refresh, isOwner);
     if (input.ref !== undefined && (typeof input.ref !== 'string' || !input.ref.trim() || input.ref.length > 100))
         throw new SpaceError(400, 'ref 需要非空字符串，最长 100 个字符');
     for (const key of ['pinned', 'saved']) {
@@ -39,7 +49,7 @@ function checkedFields(input, previous) {
     return fields;
 }
 
-export function outward({ manuallyActive, lastCompletion, refreshHash, refreshAgentId, refreshSince, refresh, ...card }) {
+export function outward({ manuallyActive, lastCompletion, refreshHash, refreshAgentId, refreshSince, refreshSourceDone, refresh, ...card }) {
     if (manuallyActive) card.expiresAt = null;
     if (card.status === 'deleted') {
         const { icon, type, data, sources, buttons, refreshStatus, refreshedAt, ...rest } = card;
@@ -121,21 +131,24 @@ export async function openCards(store, publish, now, validateMemoryFile) {
         return row;
     }
 
-    function make(input, app, agentId, previous) {
+    function make(input, app, agentId, previous, isOwner) {
         const kind = input.kind;
         if (!kinds.includes(kind)) throw new SpaceError(400, 'kind 只能是 reply / task / pinned / doc');
         if (!isMainCard(input)) throw new SpaceError(400, '卡片需属于主对话');
         const ref = input.ref;
         if (!isMainCard(previous)) throw new SpaceError(404, '卡片不存在');
-        const fields = checkedFields(input, previous);
+        const fields = checkedFields(input, previous, isOwner);
         if (previous && previous.status !== 'deleted') return previous;
         const at = now();
         const { type, data, icon, pinned = kind === 'pinned', saved = kind === 'doc', sources, buttons, refresh = null } = { ...previous, ...fields };
+        const refreshAgentId = sourceAgent(input, previous, agentId);
         return {
             id: previous?.id ?? 'c_' + randomBytes(9).toString('base64url'), projectId: null, kind,
             title: titleOf(input.title), icon, type, data,
             blocks: cardBlocks(input.blocks, kind, type, data, previous?.blocks, refresh?.timezone), pinned, saved,
-            sources, buttons, refresh, refreshAgentId: agentId ?? previous?.refreshAgentId, refreshSince: refresh ? at : undefined,
+            sources, buttons, refresh, refreshAgentId,
+            refreshSourceDone: sameSource(previous, refresh, refreshAgentId) ? previous?.refreshSourceDone : undefined,
+            refreshSince: refresh ? at : undefined,
             stale: null, status: 'active', origin: { app, ref: ref ?? null },
             createdAt: previous?.createdAt ?? at, updatedAt: at,
             ...(kind === 'task' ? taskTiming(data, at, previous?.kind === 'task' ? previous : undefined)
@@ -143,7 +156,7 @@ export async function openCards(store, publish, now, validateMemoryFile) {
         };
     }
 
-    function change(action, input, agentId) {
+    function change(action, input, agentId, isOwner) {
         if (typeof input.id !== 'string' || !input.id) throw new SpaceError(400, '需要卡片 id');
         const card = rows.get(input.id);
         if (!card?.status || card.status === 'deleted') {
@@ -153,7 +166,7 @@ export async function openCards(store, publish, now, validateMemoryFile) {
         if (input.expectedVersion !== undefined && input.expectedVersion !== card.version)
             throw new SpaceError(409, '卡片已被别处改过，请按最新版本再改', outward(card));
         if (action === 'delete') return { ...card, status: 'deleted', updatedAt: now() };
-        const patch = checkedFields(input, card);
+        const patch = checkedFields(input, card, isOwner);
         if (input.title !== undefined) patch.title = titleOf(input.title);
         if (input.status !== undefined) {
             if (!['active', 'archived'].includes(input.status)) throw new SpaceError(400, 'status 只能改成 active 或 archived');
@@ -167,11 +180,12 @@ export async function openCards(store, publish, now, validateMemoryFile) {
         }
         if (!Object.keys(patch).length) return card;
         const at = now();
-        const refreshAgentId = agentId ?? card.refreshAgentId;
+        const refreshAgentId = sourceAgent(input, card, agentId);
         if (input.refresh !== undefined && (JSON.stringify(card.refresh) !== JSON.stringify(patch.refresh) || refreshAgentId !== card.refreshAgentId)) {
             patch.refreshSince = at;
-            if (refreshAgentId !== card.refreshAgentId || JSON.stringify(card.refresh?.source) !== JSON.stringify(patch.refresh?.source) ||
-                card.refresh?.use !== patch.refresh?.use) {
+            const sourceChanged = !sameSource(card, patch.refresh, refreshAgentId);
+            if (sourceChanged) patch.refreshSourceDone = undefined;
+            if (sourceChanged || card.refresh?.use !== patch.refresh?.use) {
                 patch.refreshHash = patch.refreshStatus = patch.refreshedAt = undefined;
             }
             patch.refreshAgentId = refreshAgentId;
@@ -203,17 +217,26 @@ export async function openCards(store, publish, now, validateMemoryFile) {
                 const previous = action === 'create'
                     ? input.ref && [...rows.values()].find(c => c.origin?.app === app && c.origin.ref === input.ref)
                     : rows.get(input.id);
-                const writesSource = action !== 'delete' && (input.refresh?.source !== undefined || (input.refresh === null && Boolean(previous?.refresh)));
-                const guard = assertCurrent && (() => assertCurrent(writesSource));
-                guard?.();
+                const ownerRefresh = input.refresh === null ? Boolean(previous?.refresh)
+                    : input.refresh && typeof input.refresh === 'object' && !Array.isArray(input.refresh) &&
+                        Object.keys(input.refresh).some(key => !['rhythm', 'at', 'timezone'].includes(key));
+                function checkAuthority(directSend = false) {
+                    const isOwner = assertCurrent?.() === true;
+                    if (!isOwner && ownerRefresh)
+                        throw new SpaceError(403, '只有所有者能设置、修改或移除刷新来源和用途，其他操作者只能调整刷新频率、时间和时区');
+                    if (!isOwner && directSend) throw new SpaceError(403, '只有所有者能设置直接发送按钮');
+                    return isOwner;
+                }
+                const isOwner = checkAuthority();
                 if (mainOnly && (!isMainCard(input) || !isMainCard(rows.get(input.id))))
                     throw new SpaceError(404, '卡片不存在');
-                const card = action === 'create' ? make(input, app, agentId, previous) : change(action, input, agentId);
+                const card = action === 'create' ? make(input, app, agentId, previous, isOwner) : change(action, input, agentId, isOwner);
                 if (!card) return null;
                 if (rows.get(card.id) === card) return card;
-                if (card.refresh?.source?.type === 'memory_file' && (action === 'create' || writesSource))
+                if (card.refresh?.source?.type === 'memory_file' && (action === 'create' || input.refresh?.source !== undefined))
                     await validateMemoryFile(card.refresh.source.ref, card.refreshAgentId);
-                return commit(card, guard);
+                const directSend = action !== 'delete' && input.buttons !== undefined && card.buttons.some(b => b.kind === 'prompt' && !b.compose);
+                return commit(card, () => checkAuthority(directSend));
             });
         },
         get(id) {
@@ -229,8 +252,9 @@ export async function openCards(store, publish, now, validateMemoryFile) {
                 throw new SpaceError(404, '没有可刷新的固定面板');
             return card;
         },
-        prepareRefresh(card, input) {
-            return change('update', { ...input, id: card.id, expectedVersion: card.version });
+        prepareRefresh(card, input, sourceContent) {
+            const staged = change('update', { ...input, id: card.id, expectedVersion: card.version });
+            return mergeRefreshChecklist(card, staged, sourceContent);
         },
         finishRefresh(card, staged, refreshStatus, hash, assertCurrent) {
             return queue.run(async () => {

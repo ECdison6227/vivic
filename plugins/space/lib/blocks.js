@@ -146,7 +146,7 @@ function refreshOf(value) {
     if (type !== 'memory_file' && type !== 'url') throw new PanelError('refresh.source.type 需要 memory_file 或 url');
     return { rhythm, at, timezone, source: { type, ref: type === 'memory_file' ? memoryFileRef(ref) : urlOf(ref) }, use: literal(use, '面板用途') };
 }
-export function panelFields(input, previousRefresh) {
+export function panelFields(input, previousRefresh, isOwner) {
     const fields = {};
     if (input.sources !== undefined) fields.sources = list(input.sources, Infinity, '来源', true).map(s => {
         const { brand, label } = obj(s, '来源');
@@ -156,12 +156,14 @@ export function panelFields(input, previousRefresh) {
         const { kind, label, url, prompt, compose } = obj(b, '按钮');
         const name = str(label, 40, '按钮名称');
         if (kind === 'url') return { kind, label: name, url: urlOf(url) };
-        if (kind === 'prompt') return { kind, label: name, prompt: literal(prompt, '提示词'), compose: boolean(compose, 'compose') };
+        if (kind === 'prompt') return { kind, label: name, prompt: literal(prompt, '提示词'), compose: boolean(compose, 'compose') || !isOwner };
         throw new PanelError('按钮 kind 需要 prompt 或 url');
     });
     if (input.refresh !== undefined) {
         const refresh = input.refresh;
-        fields.refresh = refreshOf(previousRefresh && refresh && typeof refresh === 'object' && !Array.isArray(refresh) && refresh.source === undefined
+        // A complete replacement may intentionally omit at to restore the default time.
+        const complete = refresh?.source !== undefined && refresh.use !== undefined && refresh.rhythm !== undefined && refresh.timezone !== undefined;
+        fields.refresh = refreshOf(previousRefresh && refresh && typeof refresh === 'object' && !Array.isArray(refresh) && !complete
             ? { ...previousRefresh, ...refresh } : refresh);
     }
     return fields;

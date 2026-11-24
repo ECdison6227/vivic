@@ -44,14 +44,13 @@ export function registerSpaceGateway(api, clock, refreshHost = createRefreshHost
         api.registerGatewayMethod('vivic.space.cards.' + name, async ({ client, params, respond, hasCurrentClientAuthority }) => {
             // The Gateway checks the registered scope. Only the admitted connection
             // can attest owner or paired-device identity, never the RPC parameters.
-            function assertWriter(writesSource = false) {
+            function assertWriter() {
                 const identity = client?.internal;
                 if (client?.connect?.role !== 'operator' || !identity?.authenticatedOperator ||
                     !(identity.operatorRoleActor?.kind === 'system' || identity.operatorDeviceTokenIdentity) ||
                     hasCurrentClientAuthority?.() === false)
                     throw new SpaceError(403, '需要所有者或已配对的操作者');
-                if (writesSource && identity.operatorRoleActor?.kind !== 'system')
-                    throw new SpaceError(403, '只有所有者能设置或移除面板刷新来源');
+                return identity.operatorRoleActor?.kind === 'system';
             }
             if (!space) return respond(false, undefined, { code: 'UNAVAILABLE', message: '大屏服务尚未启动', retryable: true });
             try {

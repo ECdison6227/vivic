@@ -381,6 +381,67 @@ async function testMemoryBoundary() {
     await assert.rejects(linked.readSource({ type: 'memory_file', ref: 'memory/private.md' }, 'main'), /memory\//);
 }
 
+async function testPanelWriteAuthority() {
+    const direct = [{ ...buttons[0], compose: false }, buttons[1]];
+    const base = { kind: 'pinned', title: '权限检查', blocks: panelBlocks, buttons: direct };
+    const ownerContext = { senderIsOwner: true, agentId: 'planner' };
+    const guestContext = { senderIsOwner: false, agentId: 'guest' };
+    const write = (action, input, context) => useTool('vivic_card', { ...input, action }, context);
+    const stored = id => stores.cards.entries().find(row => row.key === id).value;
+    const forbidden = { status: 403, message: /只有所有者.*来源和用途/ };
+    for (const context of [guestContext, {}, { senderIsOwner: 'true' }])
+        await assert.rejects(write('create', { ...base, refresh, senderIsOwner: true }, context), forbidden);
+    const { id } = await write('create', { ...base, refresh, ref: 'owner-panel' }, ownerContext);
+    assert.deepEqual(stored(id).buttons, direct);
+    const version = stored(id).version;
+    for (const config of [{ use: '展示全部明细' }, { source: refresh.source }, null, { agentId: 'guest' }]) {
+        const patch = { id, refresh: config, title: '不应写入', senderIsOwner: true };
+        await assert.rejects(write('update', patch, guestContext), forbidden);
+        await rpc('patch', patch, paired, 403);
+    }
+    assert.equal(stored(id).version, version);
+    const schedule = { rhythm: 'hourly', at: '06:05', timezone: 'UTC' };
+    await write('update', { id, refresh: schedule }, guestContext);
+    assert.deepEqual(stored(id).refresh, { ...refresh, ...schedule });
+    assert.equal(stored(id).refreshAgentId, 'planner');
+    assert.deepEqual(stored(id).buttons, direct);
+    await rpc('patch', { id, refresh: { use: '只看总数' } }, owner);
+    assert.equal(stored(id).refresh.use, '只看总数');
+    await write('update', { id, refresh: { use: '看汇总' } }, { ...ownerContext, agentId: 'editor' });
+    assert.equal(stored(id).refresh.use, '看汇总');
+    assert.equal(stored(id).refreshAgentId, 'planner');
+    const source = { type: 'url', ref: 'https://example.org/report' };
+    await rpc('patch', { id, refresh: { source } }, owner);
+    assert.deepEqual(stored(id).refresh, { ...schedule, source, use: '看汇总' });
+    await write('update', { id, refresh: { rhythm: 'none', timezone: 'UTC', source: refresh.source, use: '看汇总' } }, ownerContext);
+    assert.ok(!('at' in stored(id).refresh));
+
+    await rpc('patch', { id, buttons: direct });
+    assert.deepEqual(stored(id).buttons, buttons);
+    await rpc('patch', { id, buttons: direct }, owner);
+    assert.deepEqual(stored(id).buttons, direct);
+    await write('update', { id, buttons: direct }, guestContext);
+    assert.deepEqual(stored(id).buttons, buttons);
+    let checks = 0;
+    const revoked = { ...ownerContext, assertInvocationCurrent() {
+        if (++checks === 2) this.senderIsOwner = false;
+    } };
+    await assert.rejects(write('update', { id, buttons: direct }, revoked), { status: 403, message: /所有者.*直接发送/ });
+    assert.deepEqual(stored(id).buttons, buttons);
+    const { card: phone } = await rpc('create', base);
+    assert.deepEqual(phone.buttons, buttons);
+    const guest = await write('create', base, {});
+    assert.deepEqual(stored(guest.id).buttons, buttons);
+
+    await rpc('delete', { id });
+    await assert.rejects(write('create', { ...base, ref: 'owner-panel', refresh: { use: '明细' } }, guestContext), forbidden);
+    const restored = await write('create', { ...base, ref: 'owner-panel' }, guestContext);
+    assert.equal(restored.id, id);
+    assert.equal(stored(id).refreshAgentId, 'planner');
+    assert.deepEqual(stored(id).buttons, buttons);
+    for (const key of [id, phone.id, guest.id]) await rpc('delete', { id: key });
+}
+
 async function testRefreshEngine() {
     const previousZone = process.env.TZ;
     process.env.TZ = 'America/New_York';
@@ -390,7 +451,7 @@ async function testRefreshEngine() {
         const countdown = { type: 'countdown', items: [{ label: '截止', date: '2027-01-10' }] };
         const base = { title: '待办', action: 'create', kind: 'pinned', type: 'Panel', data: { original: true }, icon: 'star',
             blocks: [...panelBlocks, countdown], sources, buttons, refresh };
-        const worker = { agentId: 'planner' };
+        const worker = { agentId: 'planner', senderIsOwner: true };
         const { id, receipt } = await useTool('vivic_card', base, worker);
         assert.match(receipt, /已上首页.*08:00.*Asia\/Shanghai.*有变化/);
         const read = async () => (await rpc('list')).cards.find(c => c.id === id);
@@ -533,6 +594,68 @@ async function testRefreshEngine() {
     }
 }
 
+async function testRefreshChecklist() {
+    const a = { id: 'a', title: '第一项', done: false };
+    const b = { id: 'b', title: '新增项', done: true };
+    const blocks = items => [{ type: 'list', items }];
+    const data = items => ({ record: { displayProps: { items } } });
+    const { card } = await rpc('create', { kind: 'pinned', title: '清单合并', blocks: blocks([a]),
+        type: 'TodoCard', data: data([a]), refresh: { ...refresh, rhythm: 'none' } }, owner);
+    const id = card.id;
+    const read = async () => (await rpc('list')).cards.find(row => row.id === id);
+    const immediate = () => useTool('vivic_panel_refresh', { id });
+    let content = JSON.stringify({ items: [a] }), proposed = [a], outcome = 'ok';
+    onRead = async () => Buffer.from(content);
+    onRun = async ({ sessionKey }) => {
+        await useTool('vivic_card', { id, action: 'update', blocks: blocks(proposed), data: data(proposed) }, { sessionKey });
+        return { runId: 'checklist' };
+    };
+    onWait = () => ({ status: outcome });
+    async function check(expected) {
+        const result = await read();
+        assert.deepEqual(result.blocks, blocks(expected));
+        assert.deepEqual(result.data, data(expected));
+        assert.ok(!('refreshSourceDone' in result));
+    }
+    assert.equal((await immediate()).refreshStatus, 'ok');
+    const checked = { ...a, done: true };
+    await rpc('patch', { id, blocks: blocks([checked]), data: data([checked]) });
+    await stop();
+    await start();
+    // Only b was added to the source. The worker returns a stale, unchecked a.
+    content = JSON.stringify({ items: [a, b] });
+    proposed = [{ ...b, done: false }, a];
+    await immediate();
+    await check([b, checked]);
+
+    // The source changes both booleans. The worker still returns the old values.
+    // A failed run may not consume the transitions: retry the very same bytes.
+    const renamed = { ...a, title: '改名的第一项' };
+    await rpc('patch', { id, blocks: blocks([b, a]), data: data([b, a]) });
+    content = JSON.stringify({ items: [{ ...b, done: false }, { ...renamed, done: true }] });
+    proposed = [renamed, b];
+    outcome = 'error';
+    assert.equal((await immediate()).refreshStatus, 'failed');
+    await check([b, a]);
+    outcome = 'ok';
+    await immediate();
+    const expected = [{ ...renamed, done: true }, { ...b, done: false }];
+    await check(expected);
+
+    // The model alone cannot attest a source transition in unstructured text.
+    content = '有两件待办';
+    await immediate();
+    await check(expected);
+    // Explicit Markdown IDs establish a new baseline after the unstructured snapshot.
+    content = '- [x] 第一项 ^a\n- [ ] 新增项 {#b}\n```md\n- [x] 示例 ^b\n```';
+    await immediate();
+    await check(expected);
+    content = '- [ ] 改过标题 ^a\n- [x] 新增项 {#b}';
+    await immediate();
+    await check([renamed, b]);
+    await rpc('delete', { id });
+}
+
 async function testHourlyWeek() {
     at = Date.parse('2027-03-10T00:00:00Z');
     const source = { type: 'url', ref: 'https://example.org/feed' };
@@ -560,7 +683,7 @@ async function testHourlyWeek() {
     assert.equal((await rpc('list')).cards.find(row => row.id === card.id).blocks[0].text, '快照 23');
 
     // The agent configuring a new source can only select its own workspace.
-    await useTool('vivic_card', { action: 'update', id: card.id, refresh }, { agentId: 'writer' });
+    await useTool('vivic_card', { action: 'update', id: card.id, refresh }, { agentId: 'writer', senderIsOwner: true });
     onRead = async (input, agentId) => {
         assert.equal(agentId, 'writer');
         assert.deepEqual(input, refresh.source);
@@ -1004,9 +1127,11 @@ try {
     await testMainCardScope();
     await testPanelFields();
     await testMemoryBoundary();
+    await testPanelWriteAuthority();
     await testRefreshEngine();
+    await testRefreshChecklist();
     await testHourlyWeek();
-    console.log('大屏路由、静态资源、配对、事件流、网关隔离、卡片字段与去留、面板跨时区调度、哈希去重、立即刷新、失败保旧和重启持久化通过。');
+    console.log('大屏路由、静态资源、配对、事件流、卡片字段与去留、网关和工具写入权限、按钮草稿、清单勾选合并、跨时区调度、哈希去重、立即刷新、失败保旧和重启持久化通过。');
 } finally {
     try { await stop(); }
     finally { await rm(directory, { recursive: true, force: true }); }

@@ -16,7 +16,7 @@ const blocks = {
             aside: string('sentence 底部的小字备注'), empty: string('list 没有条目时显示的文字，此时 items 传 []'),
             items: {
                 type: 'array', items: { type: 'object', additionalProperties: true },
-                description: 'stats 用 label/value，可加 suffix（如「当前」）。countdown 用 label/date，progress 用 label/value（0～100），stages 用 label/state（done/current/todo/blocked）。list 用 title，可加 value（右侧状态或数值）、lines（灰色副行文字数组）、day（YYYY-MM-DD）、url（点击打开）。links 用 title/url。',
+                description: 'stats 用 label/value，可加 suffix（如「当前」）。countdown 用 label/date，progress 用 label/value（0～100），stages 用 label/state（done/current/todo/blocked）。list 用 title，勾选项用稳定的 id 和布尔值 done，可加 value（右侧状态或数值）、lines（灰色副行文字数组）、day（YYYY-MM-DD）、url（点击打开）。links 用 title/url。',
             },
             columns: { type: 'array', items: { type: 'string' } },
             rows: { type: 'array', items: { anyOf: [
@@ -46,7 +46,7 @@ export function registerSpaceTools(api, getSpace) {
             sources: { type: 'array', description: '标题旁的数据来源', items: object({ brand: string('来源品牌'), label: string('显示名称') }, ['brand']) },
             buttons: { type: 'array', maxItems: 2, items: { anyOf: [
                 object({ label: string('按钮文字'), kind: choice(['prompt'], '提示词按钮'), prompt: string('提示词'),
-                    compose: { type: 'boolean', description: 'true 只填入输入框，false 直接发送' } }, ['label', 'kind', 'prompt', 'compose']),
+                    compose: { type: 'boolean', description: 'true 填入输入框，只有所有者可以设 false 直接发送，其他人写入时一律存成草稿' } }, ['label', 'kind', 'prompt', 'compose']),
                 object({ label: string('按钮文字'), kind: choice(['url'], '链接按钮'), url: string('要打开的 HTTP(S) 网址') }, ['label', 'kind', 'url']),
             ] } },
             refresh: { anyOf: [object({
@@ -55,7 +55,7 @@ export function registerSpaceTools(api, getSpace) {
                 timezone: string('用户指定的时区，如 Asia/Shanghai'),
                 source: object({ type: choice(['memory_file', 'url'], '助手记忆文件或网页'), ref: string('助手工作区 memory/ 下的相对路径，如 memory/todos.md，或完整 HTTP(S) 网址') }, ['type', 'ref']),
                 use: string('用户怎样使用面板，例如「只看一眼」'),
-            }, ['rhythm', 'timezone', 'source', 'use']), { type: 'null' }], description: '面板的更新方式，传 null 可移除设定' },
+            }), { type: 'null' }], description: '首次设置须提供 rhythm、timezone、source、use。已有设定只传要改的字段。只有所有者能设置来源、用途或传 null 移除设定，其他人只能改 rhythm、at、timezone。' },
             icon: nullableString('图标名称，传 null 可清除'), type: nullableString('富卡片类型，例如 TodoCard，传 null 可清除'),
             data: { description: '富卡片的 JSON 数据，与 type 一起使用。task 完成时传 status: done，可用 updated_at 指定完成时间（毫秒）、run_id 标识本次执行。每次新完成后一天归档。', anyOf: [
                 { type: 'object', additionalProperties: true }, { type: 'array', items: {} },

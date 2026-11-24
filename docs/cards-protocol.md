@@ -25,7 +25,7 @@
 - `stats` 每项可带 `suffix`（如「当前」）。
 - `list`：项带 `done`（true/false）时画勾选框、可点切换，不带 `done` 的是普通行。每项可带 `value`（右侧状态或数值）、`lines`（灰色副行，字符串数组）、`day`（YYYY-MM-DD）、`url`（点开）；整块可带 `empty`（没有内容时显示的话）。
 - 卡片级 `sources: [{ brand, label? }]`：数据来源，显示在标题旁。
-- 卡片级 `buttons`（最多 2 个）：`{ label, kind: "prompt", prompt, compose }` 点了把 `prompt` 填进输入框（`compose: true` 时不直接发送）；`{ label, kind: "url", url }` 打开网页。
-- 卡片级 `refresh`（面板自动更新的设定）：`{ rhythm: "none" | "hourly" | "daily", at?: "HH:mm", timezone, source: { type: "memory_file" | "url", ref }, use }`。`use` 记录用户怎么用它（如「只看一眼」）。
+- 卡片级 `buttons`（最多 2 个）：`{ label, kind: "prompt", prompt, compose }` 点了把 `prompt` 填进输入框。只有所有者能设 `compose: false` 直接发送，其他操作者写入的提示词按钮一律保存为 `compose: true` 草稿。`{ label, kind: "url", url }` 打开网页。
+- 卡片级 `refresh`（面板自动更新的设定）：`{ rhythm: "none" | "hourly" | "daily", at?: "HH:mm", timezone, source: { type: "memory_file" | "url", ref }, use }`。`use` 记录用户怎么用它（如「只看一眼」）。只有所有者能设置或修改 `source`、`use` 或移除已有设定。服务端在卡片顶层返回 `refreshStatus`，取值为 `ok`（检查成功）、`needs_reconnect`（需要重新认证）、`limited`（额度或频率受限）、`failed`（其他失败）。首次检查前此字段可缺省。
 
 倒计时、剩余天数一律由渲染端按用户时区现算，不写死在内容里。

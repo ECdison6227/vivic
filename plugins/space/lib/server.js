@@ -239,7 +239,13 @@ export async function createSpace({ stores, onCardChange, panelHost, logger = co
         async editCard(input, context = {}) {
             running();
             if (isRefreshSession(context.sessionKey)) return panels.stage(context.sessionKey, input);
-            const card = await cards.write(input.action, { ...input, kind: input.kind ?? 'reply' }, { agentId: context.agentId });
+            const card = await cards.write(input.action, { ...input, kind: input.kind ?? 'reply' }, {
+                agentId: context.agentId,
+                assertCurrent() {
+                    context.assertInvocationCurrent?.();
+                    return context.senderIsOwner === true;
+                },
+            });
             if (!card) throw new SpaceError(404, '卡片不存在');
             return { id: card.id, ...(input.action === 'create' && card.status === 'active' && card.pinned && { receipt: panelReceipt(card) }) };
         },
