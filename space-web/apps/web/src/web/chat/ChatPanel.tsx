@@ -1,9 +1,9 @@
 import { BreathingDots } from "@/components/vivic/VivicCloud";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { HarkIcon, HarkSurface } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon, Surface } from "@/components/surface/SurfacePrimitives";
 import { ComposerMenu } from "@/control/ComposerMenu";
-import { HarkComposerBar } from "@/control/HarkComposerBar";
-import "../../control/hark-control.css";
+import { ComposerBar } from "@/control/ComposerBar";
+import "../../control/surface-control.css";
 import { CoreApi } from "../coreApi";
 import { ChatImage } from "./ChatImage";
 import { ChatApi, messageMeta, type Attachment, type ComposerQuote } from "./coreChat";
@@ -27,7 +27,7 @@ interface ChatPanelProps {
   onUnauthorized: () => void;
   suggestion?: { text: string; key: number };
   cardTitles?: ReadonlyMap<string, string>;
-  /** Hark-style web: render reply cards inline under the bubble instead of title chips. */
+  /** Surface web layout: render reply cards inline under the bubble instead of title chips. */
   renderCards?: (ids: string[], messageId: string) => ReactNode;
   compose?: ChatCompose;
   historyHidden?: boolean;
@@ -309,7 +309,7 @@ function Conversation({ base, token, onStage, onUnauthorized, suggestion, cardTi
             menuTrigger.current = event.currentTarget.querySelector("[data-message-menu-trigger]");
             setMenu(message.id);
           }}>
-          {(meta.replyTo || meta.attachments?.length || meta.voice || message.role === "user") ? <HarkSurface as="div" className="web-chat-bubble">
+          {(meta.replyTo || meta.attachments?.length || meta.voice || message.role === "user") ? <Surface as="div" className="web-chat-bubble">
             {meta.replyTo && <blockquote>
               {meta.replyTo.excerpt ?? meta.replyTo.title}
               {ref && <button className="web-quote-link" type="button" onClick={() => void reveal(ref)}>前往被引用的消息</button>}
@@ -317,30 +317,30 @@ function Conversation({ base, token, onStage, onUnauthorized, suggestion, cardTi
             {meta.voice ? <VoiceCallHistory call={meta.voice} summary={message.content} /> : message.role === "user" && <p>{message.content}</p>}
             {meta.attachments?.map(attachment => attachment.mime?.startsWith("image/")
               ? <ChatImage key={attachment.id} base={base} token={token} attachment={attachment} />
-              : <div className="web-chat-file" key={attachment.id}><HarkIcon name="file" />{attachment.name}</div>)}
-          </HarkSurface> : null}
-          {message.role === "assistant" && !meta.voice && chunks.map((text, index) => <HarkSurface as="div" className="web-chat-bubble" key={index}><MessageText text={text} /></HarkSurface>)}
+              : <div className="web-chat-file" key={attachment.id}><SurfaceIcon name="file" />{attachment.name}</div>)}
+          </Surface> : null}
+          {message.role === "assistant" && !meta.voice && chunks.map((text, index) => <Surface as="div" className="web-chat-bubble" key={index}><MessageText text={text} /></Surface>)}
           {message.status === "streaming" && working(state.progress)}
           {message.error && <p className="web-chat-muted" role="status">{message.error}</p>}
           {renderCards && !!meta.cards?.length && renderCards(meta.cards, message.id)}
           {!renderCards && meta.cards?.map(id => <button key={id} type="button" className="web-chat-card" title="在舞台查看" disabled={cardTitles !== undefined && !cardTitles.has(id)}
             onClick={() => onStage([id], message.id, "click", meta.cardsAt ?? message.created_at)}>
-            <HarkIcon name="card" /><span>{cardTitles?.get(id) ?? (cardTitles ? "卡片暂不可用" : "查看卡片")}</span><HarkIcon name="chevron" size={12} />
+            <SurfaceIcon name="card" /><span>{cardTitles?.get(id) ?? (cardTitles ? "卡片暂不可用" : "查看卡片")}</span><SurfaceIcon name="chevron" size={12} />
           </button>)}
           {sources.map(source => <a className="web-chat-source" key={source.url} href={source.url} target="_blank" rel="noopener noreferrer">
-            <HarkIcon name="web" /><span>{source.title}<small>{new URL(source.url).hostname}</small></span><HarkIcon name="link-out" size={14} />
+            <SurfaceIcon name="web" /><span>{source.title}<small>{new URL(source.url).hostname}</small></span><SurfaceIcon name="link-out" size={14} />
           </a>)}
-          {meta.task && onAnchor && <button type="button" className="web-chat-card" onClick={() => onAnchor("task", meta.task!)}><HarkIcon name="computer" />任务进度</button>}
-          {meta.schedule && onAnchor && <button type="button" className="web-chat-card" onClick={() => onAnchor("schedule", meta.schedule!.id)}><HarkIcon name="schedule" />管理{meta.schedule.title}</button>}
+          {meta.task && onAnchor && <button type="button" className="web-chat-card" onClick={() => onAnchor("task", meta.task!)}><SurfaceIcon name="computer" />任务进度</button>}
+          {meta.schedule && onAnchor && <button type="button" className="web-chat-card" onClick={() => onAnchor("schedule", meta.schedule!.id)}><SurfaceIcon name="schedule" />管理{meta.schedule.title}</button>}
           <div className="web-chat-actions" data-open={menu === message.id || undefined}>
             {hasMenu && <button type="button" data-message-menu-trigger aria-label="消息操作" aria-expanded={menu === message.id}
-              onClick={event => { menuTrigger.current = event.currentTarget; setMenu(menu === message.id ? undefined : message.id); }}><HarkIcon name="more" size={16} /></button>}
+              onClick={event => { menuTrigger.current = event.currentTarget; setMenu(menu === message.id ? undefined : message.id); }}><SurfaceIcon name="more" size={16} /></button>}
             {message.role === "user" && <button type="button" aria-label="重新回答" title="重新回答" disabled={busy || uploading}
               onClick={() => void session.current?.send({ text: message.content, retryOf: message.id,
                 ...(meta.replyTo?.kind === "message" && meta.replyTo.id && { replyTo: { messageId: meta.replyTo.id } }),
-              })}><HarkIcon name="refresh" size={14} /></button>}
+              })}><SurfaceIcon name="refresh" size={14} /></button>}
             {message.status === "streaming" && <button type="button" aria-label="停止回复" title="停止回复"
-              onClick={() => void session.current?.cancel(message.id)}><HarkIcon name="stop" size={14} /></button>}
+              onClick={() => void session.current?.cancel(message.id)}><SurfaceIcon name="stop" size={14} /></button>}
             {menu === message.id && <MessageMenu close={clearMenu} copy={async () => {
               try { await navigator.clipboard.writeText(message.content); setCopyNotice("已复制"); }
               catch { setCopyNotice("复制失败"); }
@@ -361,34 +361,34 @@ function Conversation({ base, token, onStage, onUnauthorized, suggestion, cardTi
         composer.current?.focus();
       }
     }}>
-      {!atBottom && !historyHidden && !creating && <button type="button" className="web-round web-jump-bottom" aria-label="滚动到底部" onClick={bottom}><HarkIcon name="down" /></button>}
+      {!atBottom && !historyHidden && !creating && <button type="button" className="web-round web-jump-bottom" aria-label="滚动到底部" onClick={bottom}><SurfaceIcon name="down" /></button>}
       {copyNotice && <p className="web-chat-muted" role="status">{copyNotice}</p>}
       {(call.state.error || error || state.error) && <p className="web-chat-muted" role="status">{call.state.error || error || state.error}</p>}
       <VoiceCallStatus call={call} />
-      {quote && <div className="web-chat-draft-row web-quote-draft"><HarkIcon name={quote.kind === "message" ? "reply" : "card"} /><span>{quote.title}</span>
-        <button type="button" aria-label="取消引用" onClick={() => { edit({ quote: null }); onComposeEnd?.(compose); composer.current?.focus(); }}><HarkIcon name="close" /></button></div>}
-      {creating && <div className="web-chat-draft-row web-quote-draft"><HarkIcon name="card" /><span>创建一个新面板</span>
+      {quote && <div className="web-chat-draft-row web-quote-draft"><SurfaceIcon name={quote.kind === "message" ? "reply" : "card"} /><span>{quote.title}</span>
+        <button type="button" aria-label="取消引用" onClick={() => { edit({ quote: null }); onComposeEnd?.(compose); composer.current?.focus(); }}><SurfaceIcon name="close" /></button></div>}
+      {creating && <div className="web-chat-draft-row web-quote-draft"><SurfaceIcon name="card" /><span>创建一个新面板</span>
         <button type="button" aria-label="换一个示例" title={panelExamples[example]} onClick={() => {
           const index = (example + 1) % panelExamples.length;
           setExample(index); composer.current?.focus();
-        }}><HarkIcon name="refresh" /></button>
-        <button type="button" aria-label="退出面板创建" onClick={() => { edit({ quote: null }); onComposeEnd?.(compose); }}><HarkIcon name="close" /></button>
+        }}><SurfaceIcon name="refresh" /></button>
+        <button type="button" aria-label="退出面板创建" onClick={() => { edit({ quote: null }); onComposeEnd?.(compose); }}><SurfaceIcon name="close" /></button>
       </div>}
-      {files.map(({ file }, index) => <div className="web-chat-draft-row" key={index}><HarkIcon name="file" /><span>{file.name}</span>
-        <button type="button" disabled={uploading || busy} aria-label={`移除 ${file.name}`} onClick={() => edit({ files: files.filter((_, i) => i !== index) })}><HarkIcon name="close" /></button></div>)}
+      {files.map(({ file }, index) => <div className="web-chat-draft-row" key={index}><SurfaceIcon name="file" /><span>{file.name}</span>
+        <button type="button" disabled={uploading || busy} aria-label={`移除 ${file.name}`} onClick={() => edit({ files: files.filter((_, i) => i !== index) })}><SurfaceIcon name="close" /></button></div>)}
       {uploading && files.length > 0 && <p role="status" className="web-chat-muted">正在上传附件…</p>}
       <input ref={filePicker} type="file" accept=".pdf,.md" multiple hidden aria-label="选择附件"
         onChange={event => { addFiles(event.target.files); event.target.value = ""; }} />
       {cameraAvailable && <input ref={cameraPicker} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" hidden aria-label="拍摄照片"
         onChange={event => { addFiles(event.target.files, true); event.target.value = ""; }} />}
-      <HarkComposerBar onSubmit={event => { event.preventDefault(); void send(); }}>
+      <ComposerBar onSubmit={event => { event.preventDefault(); void send(); }}>
         <ComposerMenu keepMounted={false}>{close => <>
           {hasDraft && <button type="button" className="vivic-menu-action" aria-label="发送" disabled={!canSend || !active}
-            onClick={() => { close(); void send(); }}><HarkIcon name="send" />发送</button>}
+            onClick={() => { close(); void send(); }}><SurfaceIcon name="send" />发送</button>}
           <button type="button" className="vivic-menu-action" disabled={uploading || busy}
-            onClick={() => { close(); filePicker.current?.click(); }}><HarkIcon name="file" />上传文件</button>
+            onClick={() => { close(); filePicker.current?.click(); }}><SurfaceIcon name="file" />上传文件</button>
           {cameraAvailable && <button type="button" className="vivic-menu-action" disabled={uploading || busy}
-            onClick={() => { close(); cameraPicker.current?.click(); }}><HarkIcon name="photo" />拍照</button>}
+            onClick={() => { close(); cameraPicker.current?.click(); }}><SurfaceIcon name="photo" />拍照</button>}
         </>}</ComposerMenu>
         <textarea ref={composer} rows={1} className="vivic-composer-input" value={draft} aria-label="给 Vivic 发消息"
           placeholder={creating ? panelExamples[example] : quote ? "回复消息" : undefined}
@@ -398,7 +398,7 @@ function Conversation({ base, token, onStage, onUnauthorized, suggestion, cardTi
             }
           }} />
         <VoiceInputButton call={call} disabled={uploading || busy || !active} />
-      </HarkComposerBar>
+      </ComposerBar>
     </footer>
   </div>;
 }

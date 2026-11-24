@@ -1,4 +1,4 @@
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 
 /**
  * The single status slot above the composer. Progress, a preset, a model first
@@ -18,7 +18,7 @@ export const ChatStatusLine = ({ text, visible, busy, onCancel }: {
       <span>{text}</span>
       {busy && <button type="button" className="vivic-chip vivic-chip-quiet vivic-chat-status-cancel"
         onClick={onCancel} data-vivic-command-cancel>
-        <HarkIcon name="close" size={14} aria-hidden="true" />取消
+        <SurfaceIcon name="close" size={14} aria-hidden="true" />取消
       </button>}
     </p>
   );

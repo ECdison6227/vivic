@@ -4,20 +4,16 @@ This is the online client for the approved 2026-10-25 Space plan. Every device
 authenticates directly with `/api/space`; it does not mount a desktop owner or
 download a model. The local launcher, Control and Display routes remain separate.
 
-The UI consumes the existing `components/hark` package from
-`ECdison6227/rea-ui-library@26ac2724f29b4ee46962146fed2b6d545bf62180`.
-Its seven font files, original SVG paths, continuous-corner geometry, light/dark
-material roles and frozen sky are reused. The implementation reads the source
-`DESIGN_SPEC.md` and `ADAPTATION_GUIDE.md` from the local Hark library.
+The UI consumes the shared `components/surface` package (`SurfacePrimitives`,
+open-source `@fontsource` fonts, `lucide-react` icons, superellipse continuous
+corners, light/dark surface tokens, and backdrop layers).
 
-Target mapping (D): Hark project navigation selects a server Space; the 512px
-composer and source message materials display task feedback and references;
+Workspace layout: project navigation selects a server Space; the 512px
+composer and surface message materials display task feedback and references;
 regular surfaces host the existing Vivic card renderers. Desktop uses persisted
 coordinates and fixed-card constraints. Mobile presents the same records in one
 vertical list without writing desktop coordinates. Auth, device codes, reminders,
-upload receipts and account settings are Vivic business adaptations. These are
-not claims that the original Hark account/product workflows were fully verified;
-the source package remains partial.
+upload receipts and account settings are Vivic workflows.
 
 Passwords and model keys are controlled fields and same-origin request bodies.
 Browser storage holds user drafts, appearance and recovery receipts. New business

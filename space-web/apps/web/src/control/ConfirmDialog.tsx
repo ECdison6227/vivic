@@ -1,7 +1,7 @@
 import { AlertDialog } from "radix-ui";
 import { useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { HarkSurface } from "@/components/hark/HarkPrimitives";
+import { Surface } from "@/components/surface/SurfacePrimitives";
 
 interface ConfirmDialogProps {
   trigger: ReactNode;
@@ -36,12 +36,12 @@ export const ConfirmDialog = ({
       {trigger}
     </AlertDialog.Trigger>
     <AlertDialog.Portal container={portalContainer}>
-      <AlertDialog.Overlay className="hark-dialog-overlay fixed inset-0 z-[100]" />
-      <AlertDialog.Content asChild><HarkSurface as="section" data-appearance={appearance} className="vh-hark hark-confirm fixed left-1/2 top-1/2 z-[101] w-[min(92vw,380px)] -translate-x-1/2 -translate-y-1/2 p-6">
-        <AlertDialog.Title className="hark-confirm-title">
+      <AlertDialog.Overlay className="surface-dialog-overlay fixed inset-0 z-[100]" />
+      <AlertDialog.Content asChild><Surface as="section" data-appearance={appearance} className="vh-surface surface-confirm fixed left-1/2 top-1/2 z-[101] w-[min(92vw,380px)] -translate-x-1/2 -translate-y-1/2 p-6">
+        <AlertDialog.Title className="surface-confirm-title">
           {title}
         </AlertDialog.Title>
-        <AlertDialog.Description className="hark-confirm-description mt-2">
+        <AlertDialog.Description className="surface-confirm-description mt-2">
           {description}
         </AlertDialog.Description>
         <div className="mt-5 flex justify-end gap-2">
@@ -56,7 +56,7 @@ export const ConfirmDialog = ({
             </Button>
           </AlertDialog.Action>
         </div>
-      </HarkSurface></AlertDialog.Content>
+      </Surface></AlertDialog.Content>
     </AlertDialog.Portal>
   </AlertDialog.Root>;
 };

@@ -1,7 +1,7 @@
 import { CARD_TYPE_LABELS, SCENES, type CardType } from "@/contracts";
 import type { ProviderStatus } from "@/ai/api";
 import { ONLINE_BUILD } from "@/online/mode";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 
 type Kind = "local" | "model" | "data" | "network" | "demo";
 const special: Partial<Record<CardType, { kind: Kind; description: string }>> = {
@@ -49,7 +49,7 @@ export function AvailableCards({ backendStatus, provider, connectionText }: Avai
 
   const Container = ONLINE_BUILD ? "details" : "section";
   return <Container className="mt-4 rounded-lg border border-neutral-200 bg-neutral-50/50 p-3" data-vivic-available-cards>
-    {ONLINE_BUILD && <summary className="flex cursor-pointer items-center justify-between gap-2 text-sm">支持哪些卡片<HarkIcon name="down" /></summary>}
+    {ONLINE_BUILD && <summary className="flex cursor-pointer items-center justify-between gap-2 text-sm">支持哪些卡片<SurfaceIcon name="down" /></summary>}
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="text-sm font-semibold">支持的卡片</h3>
       <div className="flex flex-wrap items-center gap-3">

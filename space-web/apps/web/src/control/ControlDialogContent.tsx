@@ -1,9 +1,9 @@
 import { Dialog } from "radix-ui";
 import "./reading.css";
 import { useReducedMotion } from "motion/react";
-import { HarkIcon, HarkSurface } from "@/components/hark/HarkPrimitives";
-import "@/components/hark/hark.css";
-import "./hark-control.css";
+import { SurfaceIcon, Surface } from "@/components/surface/SurfacePrimitives";
+import "@/components/surface/surface.css";
+import "./surface-control.css";
 import { useContext, type ComponentProps, type ReactNode } from "react";
 import { ControlOverlayContext } from "./ControlOverlayContext";
 import { useDisplayPreferences } from "@/state/canvasStore";
@@ -19,19 +19,19 @@ export function ControlDialogContent({ title, description, children, className =
   const theme = useResolvedTheme();
   const reduced = systemReduced || preferences.reducedMotion;
   return <Dialog.Portal container={container ?? undefined}>
-    <Dialog.Overlay className={`vivic-dialog-overlay vivic-hark-dialog-overlay ${overlayClassName}`} />
+    <Dialog.Overlay className={`vivic-dialog-overlay vivic-surface-dialog-overlay ${overlayClassName}`} />
     <Dialog.Content asChild {...props}>
-      <div className={`vivic-control-dialog vh-hark ${className}`} data-appearance={theme} data-reduced-motion={reduced || undefined}>
-        <HarkSurface as="div" className="vivic-hark-dialog-surface">
+      <div className={`vivic-control-dialog vh-surface ${className}`} data-appearance={theme} data-reduced-motion={reduced || undefined}>
+        <Surface as="div" className="vivic-surface-dialog-surface">
         <header className="vivic-dialog-header">
           <div className="min-w-0">
             <Dialog.Title className="vivic-reading-title">{title}</Dialog.Title>
             <Dialog.Description className="vivic-reading-caption mt-2">{description}</Dialog.Description>
           </div>
-          <Dialog.Close asChild><Button variant="ghost" size="icon" aria-label="关闭窗口"><HarkIcon name="close" size={18} aria-hidden /></Button></Dialog.Close>
+          <Dialog.Close asChild><Button variant="ghost" size="icon" aria-label="关闭窗口"><SurfaceIcon name="close" size={18} aria-hidden /></Button></Dialog.Close>
         </header>
         {children}
-        </HarkSurface>
+        </Surface>
       </div>
     </Dialog.Content>
   </Dialog.Portal>;

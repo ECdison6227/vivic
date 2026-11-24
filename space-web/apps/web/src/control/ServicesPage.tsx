@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
-import { HarkIcon, HarkSurface } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon, Surface } from "@/components/surface/SurfacePrimitives";
 import { ConnectionPanel } from "@/connections/ConnectionPanel";
 import "./settings-experience.css";
 
@@ -25,23 +25,23 @@ export function ServicesPage({ hidden, onClose }: { hidden: boolean; onClose(): 
     const box = dialog.current?.getBoundingClientRect();
     return Boolean(box && (x < box.left || x > box.right || y < box.top || y > box.bottom));
   };
-  return <dialog ref={dialog} className="vivic-settings vivic-settings-experience vivic-services vh-hark" data-vivic-services-page aria-labelledby="vivic-services-title"
+  return <dialog ref={dialog} className="vivic-settings vivic-settings-experience vivic-services vh-surface" data-vivic-services-page aria-labelledby="vivic-services-title"
     onCancel={event => { event.preventDefault(); onClose(); }}
     onPointerDown={event => { outsidePress.current = event.target === event.currentTarget && outside(event.clientX, event.clientY); }}
     onPointerUp={event => {
       if (outsidePress.current && event.target === event.currentTarget && outside(event.clientX, event.clientY)) onClose();
       outsidePress.current = false;
     }}>
-    <HarkSurface as="div" className="se-shell">
+    <Surface as="div" className="se-shell">
       <header className="se-topbar">
         <h1 id="vivic-services-title">应用与生活服务</h1>
         <Button variant="ghost" size="icon" className="se-close" aria-label="关闭应用与生活服务" onClick={onClose}>
-          <HarkIcon name="close" size={18} />
+          <SurfaceIcon name="close" size={18} />
         </Button>
       </header>
       <div className="se-scroll">
         <ConnectionPanel active={!hidden} />
       </div>
-    </HarkSurface>
+    </Surface>
   </dialog>;
 }

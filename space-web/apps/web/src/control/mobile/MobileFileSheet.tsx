@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { MobileClient } from "@vivic/mobile-console-prototype/client";
 import type { CardSnapshot } from "@vivic/mobile-console-prototype/protocol";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { Button } from "@/components/ui/button";
 import { fileSizeLabel } from "@/files/assetStore";
 import { FileDocument, fileTypeLabel } from "@/files/FileDocument";
@@ -39,8 +39,8 @@ export function MobileFileSheet({ card, client, online, onClose }: { card: CardS
   };
   useEffect(() => { if (!online) abort.current?.abort(); }, [online]);
   return <dialog ref={dialog} className="mobile-settings-sheet mobile-file-sheet" aria-labelledby="mobile-file-title" onCancel={event => { event.preventDefault(); onClose(); }} onClick={event => { if (event.target === dialog.current) onClose(); }}>
-    <div className="mobile-sheet-handle" /><header className="mobile-sheet-heading"><h2 id="mobile-file-title">{card.file?.name ?? card.title}</h2><Button variant="ghost" size="icon" className="mobile-icon-button" aria-label="关闭文件" onClick={onClose}><HarkIcon name="close" size={20} /></Button></header>
-    <div className="mobile-file-reader-toolbar"><span>{fileTypeLabel(card.file?.mediaType ?? "")} · {fileSizeLabel(card.file?.sizeBytes ?? 0)}</span><Button variant="ghost" size="icon" aria-label="下载原文件" disabled={!online || !file || saving} onClick={() => void download()}><HarkIcon name="download" size={18} /></Button></div>
+    <div className="mobile-sheet-handle" /><header className="mobile-sheet-heading"><h2 id="mobile-file-title">{card.file?.name ?? card.title}</h2><Button variant="ghost" size="icon" className="mobile-icon-button" aria-label="关闭文件" onClick={onClose}><SurfaceIcon name="close" size={20} /></Button></header>
+    <div className="mobile-file-reader-toolbar"><span>{fileTypeLabel(card.file?.mediaType ?? "")} · {fileSizeLabel(card.file?.sizeBytes ?? 0)}</span><Button variant="ghost" size="icon" aria-label="下载原文件" disabled={!online || !file || saving} onClick={() => void download()}><SurfaceIcon name="download" size={18} /></Button></div>
     <div className="mobile-file-reader-content">{blob ? <FileDocument blob={blob} mediaType={file!.mediaType} /> : <p className="vivic-file-loading" role="status">{busy ? "正在打开 " + progress + "%" : online ? "文件暂不可用" : "电脑连接已断开"}</p>}</div>
     {error && <div className="mobile-file-reader-error"><p role="alert" className="mobile-hint">{error}</p><Button variant="ghost" disabled={!online || busy} onClick={() => setRetry(v => v + 1)}>重新打开</Button></div>}
   </dialog>;

@@ -8,7 +8,7 @@ export function useDisclosureMotion() {
     const click = (event: MouseEvent) => {
       if (event.defaultPrevented || event.button !== 0 || !(event.target instanceof Element)) return;
       const summary = event.target.closest("summary"), detail = summary?.parentElement;
-      if (!(detail instanceof HTMLDetailsElement) || !detail.closest(".vh-hark") || detail.hasAttribute("data-expanded")) return;
+      if (!(detail instanceof HTMLDetailsElement) || !detail.closest(".vh-surface") || detail.hasAttribute("data-expanded")) return;
       if (detail.classList.contains("hosted-add-menu")) return;
       if (event.target.closest("button,a,input,select,textarea")) return;
       if (typeof window.matchMedia !== "function" || !detail.getClientRects().length || window.matchMedia("(prefers-reduced-motion: reduce)").matches || detail.closest('[data-reduced-motion="true"]')) return;
@@ -21,7 +21,7 @@ export function useDisclosureMotion() {
       const end = detail.getBoundingClientRect().height;
       detail.open = true;
       detail.style.height = `${start}px`; detail.style.overflow = "hidden";
-      detail.dataset.harkDisclosure = open ? "opening" : "closing";
+      detail.dataset.surfaceDisclosure = open ? "opening" : "closing";
       const content = [...detail.children].filter((node): node is HTMLElement => node instanceof HTMLElement && node !== summary);
       if (open && !previous) content.forEach(node => { node.style.opacity = "0"; node.style.transform = "translateY(4px)"; });
       if (!open && detail.contains(document.activeElement)) (summary as HTMLElement).focus({ preventScroll: true });
@@ -30,7 +30,7 @@ export function useDisclosureMotion() {
       const record = { open, stop: () => { height.stop(); body?.stop(); } }; running.set(detail, record);
       void height.then(() => {
         if (running.get(detail) !== record) return;
-        detail.open = open; detail.style.height = ""; detail.style.overflow = ""; delete detail.dataset.harkDisclosure;
+        detail.open = open; detail.style.height = ""; detail.style.overflow = ""; delete detail.dataset.surfaceDisclosure;
         content.forEach(node => { node.style.opacity = ""; node.style.transform = ""; });
         running.delete(detail);
       });
@@ -40,7 +40,7 @@ export function useDisclosureMotion() {
       if (!(detail instanceof HTMLDetailsElement) || detail.open) return;
       const record = running.get(detail);
       if (!record) return;
-      running.delete(detail); record.stop(); detail.style.height = ""; detail.style.overflow = ""; delete detail.dataset.harkDisclosure;
+      running.delete(detail); record.stop(); detail.style.height = ""; detail.style.overflow = ""; delete detail.dataset.surfaceDisclosure;
       [...detail.children].filter((node): node is HTMLElement => node instanceof HTMLElement && node.tagName !== "SUMMARY").forEach(node => { node.style.opacity = ""; node.style.transform = ""; });
     };
     document.addEventListener("click", click);
@@ -48,7 +48,7 @@ export function useDisclosureMotion() {
     return () => {
       document.removeEventListener("click", click);
       document.removeEventListener("toggle", toggle, true);
-      running.forEach((record, detail) => { record.stop(); detail.open = record.open; detail.style.height = ""; detail.style.overflow = ""; delete detail.dataset.harkDisclosure;
+      running.forEach((record, detail) => { record.stop(); detail.open = record.open; detail.style.height = ""; detail.style.overflow = ""; delete detail.dataset.surfaceDisclosure;
         [...detail.children].filter((node): node is HTMLElement => node instanceof HTMLElement && node.tagName !== "SUMMARY").forEach(node => { node.style.opacity = ""; node.style.transform = ""; });
       });
     };

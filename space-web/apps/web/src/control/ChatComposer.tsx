@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ComposerMenu } from "./ComposerMenu";
-import { HarkComposerBar } from "./HarkComposerBar";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { ComposerBar } from "./ComposerBar";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { getSpeechSnapshot, subscribeSpeech } from "@/ai/speech";
 import type { ResolvedCard } from "@/commands/references";
 import type { CommandClarifyAction } from "@/commands/parse";
@@ -135,7 +135,7 @@ export const ChatComposer = ({
             disabled={disabled || busy} onClick={() => { setText(""); onSubmit(suggestion); }}>{suggestion}</button>)}
         </div>}
         {(speech.status === "loading" || speech.status === "playing") && <div className="vivic-composer-progress" data-vivic-command-progress>
-          {speech.status === "playing" ? <HarkIcon name="volume" size={16} aria-hidden="true" /> : <HarkIcon name="refresh" className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
+          {speech.status === "playing" ? <SurfaceIcon name="volume" size={16} aria-hidden="true" /> : <SurfaceIcon name="refresh" className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
           <span>{speech.status === "loading" ? "正在准备语音" : "正在说话"}</span>
         </div>}
         <div hidden={!parts.active}>
@@ -143,7 +143,7 @@ export const ChatComposer = ({
           {parts.status}
         </div>
       </div>
-      <HarkComposerBar
+      <ComposerBar
         onSubmit={(e) => {
           e.preventDefault();
           if (composing.current) return;
@@ -179,9 +179,9 @@ export const ChatComposer = ({
         <button type="submit" className="vivic-composer-send" disabled={sendDisabled}
           hidden={!text.trim()}
           aria-label={busy ? "发送新指令" : "发送"} title={busy ? "发送新指令" : "发送"} data-vivic-command-send>
-          <HarkIcon name="up" size={16} aria-hidden="true" />
+          <SurfaceIcon name="up" size={16} aria-hidden="true" />
         </button>
-      </HarkComposerBar>
+      </ComposerBar>
       <div className="vivic-composer-meta">
         {modePill && (onOpenConnectionSettings
           ? <button type="button" className="vivic-mode-pill vivic-mode-pill-action" data-tone={modePill.tone} data-vivic-intent-mode

@@ -29,11 +29,11 @@ test("A04: three minimal cards render via the styled registry", async ({
     page.locator('[data-card-id="e2e-countdown"] [data-aui="text"]'),
   ).toBeVisible();
   const cardBg = await page
-    .locator('[data-card-id="e2e-todo"] > .hark-surface-fill')
+    .locator('[data-card-id="e2e-todo"] > .ui-surface-fill')
     .evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(cardBg).not.toBe("rgba(0, 0, 0, 0)");
-  // Pure countdown intentionally stays digit-only on the frozen Hark sky.
-  await expect(page.locator('[data-card-id="e2e-countdown"] > .hark-surface-fill')).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  // Pure countdown intentionally stays digit-only on the shared sky backdrop.
+  await expect(page.locator('[data-card-id="e2e-countdown"] > .ui-surface-fill')).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 
   await page
     .locator('[data-card-id="e2e-countdown"]')

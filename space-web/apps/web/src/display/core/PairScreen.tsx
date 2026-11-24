@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import QRCode from "qrcode";
 import { useScreenLayout } from "../screen/useScreenLayout";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { BreathingDots, VivicCloud } from "@/components/vivic/VivicCloud";
 import "./pair.css";
 import { lastWebCore, startDisplayPairing, type PairCode, type PairKind } from "./pairing";
@@ -99,7 +99,7 @@ export function PairScreen({ onPaired, rdvBase, kind = "display", notice }: {
         ? <PairingQr key={offer.code} code={offer.code} kind={kind} qrSecret={offer.qrSecret} browserChallenge={offer.browserChallenge} />
         : <p className="core-display-code">{digits}</p>}
     </div>
-    {offer && <p className="core-display-countdown"><HarkIcon name="schedule" size={18} />{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</p>}
+    {offer && <p className="core-display-countdown"><SurfaceIcon name="schedule" size={18} />{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</p>}
     {offer && !rdvBase && <p className="vivic-pair-digits">{digits}</p>}
     {rdvBase && <button type="button" className="vivic-pair-switch" onClick={() => setMode(mode === "qr" ? "manual" : "qr")}>
       {mode === "qr" ? "改用数字码" : "改用二维码"}
@@ -110,8 +110,8 @@ export function PairScreen({ onPaired, rdvBase, kind = "display", notice }: {
       <h1>{kind === "web" ? "在电脑上用 Vivic" : "Vivic Space"}</h1>
       <ol className="vivic-pair-steps">
         <li><span><VivicCloud size={34} still /></span>打开手机 Vivic</li>
-        <li><span><HarkIcon name="expand" size={18} /></span>{manual ? "设置 · 电视和网页 · 输入数字码" : "手机点右上角头像 · 扫一扫"}</li>
-        <li><span><HarkIcon name="check" size={18} /></span>{kind === "web" ? "在这里继续对话" : "卡片会出现在这块屏幕上"}</li>
+        <li><span><SurfaceIcon name="expand" size={18} /></span>{manual ? "设置 · 电视和网页 · 输入数字码" : "手机点右上角头像 · 扫一扫"}</li>
+        <li><span><SurfaceIcon name="check" size={18} /></span>{kind === "web" ? "在这里继续对话" : "卡片会出现在这块屏幕上"}</li>
       </ol>
       {notice && <p className="vivic-pair-notice" role="status">{notice}</p>}
       {disconnected && <p className="vivic-pair-notice" role="status">连接中断，正在重试</p>}

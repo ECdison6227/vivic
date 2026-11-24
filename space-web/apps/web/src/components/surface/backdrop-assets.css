@@ -1,0 +1,17 @@
+/* Centralized backdrop artwork references (temporary placeholders awaiting final background assets).
+ * Swap only the two URLs below when replacing the light/dark backdrop images. */
+.surface-backdrop {
+  background-color: #c0d2e0;
+  background-image: url("./assets/sky-light.webp");
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+}
+
+.dark .surface-backdrop,
+[data-appearance="dark"] .surface-backdrop,
+[data-mode="dark"] .surface-backdrop,
+.surface-backdrop[data-theme="dark"] {
+  background-color: #293149;
+  background-image: url("./assets/sky-dark.webp");
+}

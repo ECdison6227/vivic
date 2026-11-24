@@ -1,8 +1,8 @@
 .vivic-card-portal { position: relative; min-width: 0; }
-.vivic-portal-float { position: fixed; z-index: 40; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 999px; background: var(--hark-composer, var(--background)); color: var(--hark-ink, var(--foreground)); box-shadow: 0 8px 28px rgb(29 29 31 / .16); pointer-events: auto; animation: vivic-portal-pop 220ms cubic-bezier(.16,1,.3,1) both; }
+.vivic-portal-float { position: fixed; z-index: 40; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 999px; background: var(--vh-composer, var(--background)); color: var(--vh-ink, var(--foreground)); box-shadow: 0 8px 28px rgb(29 29 31 / .16); pointer-events: auto; animation: vivic-portal-pop 220ms cubic-bezier(.16,1,.3,1) both; }
 .vivic-portal-float[data-origin="right"] { --portal-from: 14px; }
 .vivic-portal-float[data-receiving] { scale: 1.08; outline: 2px solid currentColor; }
-.vivic-portal-float-note { position: fixed; z-index: 40; width: max-content; max-width: min(280px, 70vw); margin: 0; padding: 8px 12px; border-radius: 14px; background: var(--hark-solid, var(--background)); color: var(--hark-ink, var(--foreground)); font-size: 12px; line-height: 18px; box-shadow: 0 8px 28px rgb(29 29 31 / .16); animation: vivic-portal-pop 200ms cubic-bezier(.16,1,.3,1) both; }
+.vivic-portal-float-note { position: fixed; z-index: 40; width: max-content; max-width: min(280px, 70vw); margin: 0; padding: 8px 12px; border-radius: 14px; background: var(--vh-solid, var(--background)); color: var(--vh-ink, var(--foreground)); font-size: 12px; line-height: 18px; box-shadow: 0 8px 28px rgb(29 29 31 / .16); animation: vivic-portal-pop 200ms cubic-bezier(.16,1,.3,1) both; }
 @keyframes vivic-portal-pop { from { opacity: 0; translate: var(--portal-from, -14px) 0; scale: .86; } to { opacity: 1; translate: 0 0; scale: 1; } }
 @media (prefers-reduced-motion: reduce) { .vivic-portal-float, .vivic-portal-float-note { animation: none; } }
 .vivic-portal-trigger { border-radius: 999px; box-shadow: 0 4px 18px rgb(30 30 60 / .1); }
@@ -13,14 +13,14 @@
 .vivic-card-portal[data-dragging] .vivic-portal-trigger { outline: 2px dashed var(--ring); outline-offset: 4px; }
 .vivic-card-portal[data-receiving] .vivic-portal-trigger { outline-style: solid; background: var(--accent); transform: scale(1.03); }
 .vivic-portal-message { position: absolute; top: calc(100% + 8px); left: 0; width: max-content; max-width: min(360px, 80vw); padding: 9px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--background); color: var(--foreground); font-size: 12px; box-shadow: 0 6px 24px rgb(0 0 0 / .12); }
-.vivic-hark-dialog-overlay.vivic-portal-overlay { background: rgb(29 29 31 / 12%); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
-.vivic-control-dialog.vivic-portal-dialog.vh-hark { width: min(460px, calc(100vw - 32px)); max-height: calc(100dvh - 64px); }
-.vivic-control-dialog.vivic-portal-dialog .vivic-hark-dialog-surface { min-height: 0; }
+.vivic-surface-dialog-overlay.vivic-portal-overlay { background: rgb(29 29 31 / 12%); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+.vivic-control-dialog.vivic-portal-dialog.vh-surface { width: min(460px, calc(100vw - 32px)); max-height: calc(100dvh - 64px); }
+.vivic-control-dialog.vivic-portal-dialog .vivic-surface-dialog-surface { min-height: 0; }
 .vivic-control-dialog.vivic-portal-dialog .vivic-dialog-header { align-items: center; padding: 20px 20px 12px 24px; border-bottom: 0; }
-.vivic-control-dialog.vivic-portal-dialog .vivic-reading-title { font: 500 20px/26px var(--hark-font); letter-spacing: -.02em; }
+.vivic-control-dialog.vivic-portal-dialog .vivic-reading-title { font: 500 20px/26px var(--vh-font); letter-spacing: -.02em; }
 .vivic-control-dialog.vivic-portal-dialog .vivic-reading-caption { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-.vivic-control-dialog.vivic-portal-dialog .vivic-dialog-header > button { width: 32px; height: 32px; min-width: 32px; padding: 0; border-radius: 50%; color: var(--hark-secondary); background: transparent; box-shadow: none; }
-.vivic-control-dialog.vivic-portal-dialog .vivic-portal-summary { justify-content: space-between; gap: 12px; padding: 12px 24px 16px; background: transparent; border-bottom: 1px solid var(--hark-stroke); }
+.vivic-control-dialog.vivic-portal-dialog .vivic-dialog-header > button { width: 32px; height: 32px; min-width: 32px; padding: 0; border-radius: 50%; color: var(--vh-secondary); background: transparent; box-shadow: none; }
+.vivic-control-dialog.vivic-portal-dialog .vivic-portal-summary { justify-content: space-between; gap: 12px; padding: 12px 24px 16px; background: transparent; border-bottom: 1px solid var(--vh-stroke); }
 .vivic-control-dialog.vivic-portal-dialog .vivic-portal-view-actions { gap: 4px; padding: 16px 24px 0; }
 .vivic-control-dialog.vivic-portal-dialog .vivic-portal-search { padding: 16px 24px; }
 .vivic-control-dialog.vivic-portal-dialog .vivic-portal-list { flex: 1 1 auto; padding: 0 24px 12px; }
@@ -52,7 +52,7 @@
 .vivic-user-canvas-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .vivic-chat-header { flex-wrap: wrap; }
 @media (max-width: 600px) {
-  .vivic-control-dialog.vivic-portal-dialog.vh-hark { width: calc(100vw - 24px); max-height: calc(100dvh - 32px); }
+  .vivic-control-dialog.vivic-portal-dialog.vh-surface { width: calc(100vw - 24px); max-height: calc(100dvh - 32px); }
   .vivic-control-dialog.vivic-portal-dialog .vivic-dialog-header { padding: 20px; }
   .vivic-control-dialog.vivic-portal-dialog .vivic-portal-summary { gap: 8px; padding: 12px 20px 14px; }
   .vivic-control-dialog.vivic-portal-dialog .vivic-portal-view-actions { padding-inline: 20px; }

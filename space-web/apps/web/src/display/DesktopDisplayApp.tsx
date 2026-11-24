@@ -8,8 +8,8 @@ import { startCoreBoard } from "@/sync/coreMirror";
 import { getDisplayRuntime, getDisplayStatus, subscribeDisplayStatus, type DisplayRuntime } from "@/sync/browserRuntime";
 import { FileScopeContext } from "@/files/FileScopeContext";
 import { FullscreenHint } from "./FullscreenHint";
-import "@/components/hark/hark.css";
-import "@/control/hark-control.css";
+import "@/components/surface/surface.css";
+import "@/control/surface-control.css";
 import "./display.css";
 
 declare global {

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { gotoControl, showChat, activeCanvasId, controlDispatch, gotoDisplay, todoCardRecord } from "./helpers1";
 
-test("Hark compact navigation, add menu and reading-only file policy", async ({ context }, info) => {
+test("Surface compact navigation, add menu and reading-only file policy", async ({ context }, info) => {
   await context.addInitScript(() => {
     localStorage.setItem("vivic.voice.providers.v1", JSON.stringify({ stt: "none", tts: "none", browserVoice: "" }));
     localStorage.setItem("vivic.deviceLocation.v1", "off");

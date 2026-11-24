@@ -37,12 +37,12 @@ import { startsNewInstruction } from "@vivic/contracts";
 import { focusResponseActions } from "@/commands/responseFocus";
 import { armReminderSound } from "@/reminders/sound";
 import { useSystemReducedMotion } from "@/motion/useMotionVisibility";
-import { HarkCanvasBackdrop as AtmosphereBackground } from "@/components/hark/HarkCanvasBackdrop";
+import { CanvasBackdrop as AtmosphereBackground } from "@/components/surface/CanvasBackdrop";
 import { paletteFor } from "@/components/atmosphere/palettes";
 import { useResolvedTheme } from "@/stage/useResolvedTheme";
 import { pathForView, viewForPath, type ControlView } from "./controlView";
-import "@/components/hark/hark.css";
-import "./hark-control.css";
+import "@/components/surface/surface.css";
+import "./surface-control.css";
 import { ONLINE_BUILD, OWNER_ONLINE_BUILD } from "@/online/mode";
 import { hostedClient } from "@/hosted/client";
 import { OwnerDevices } from "@/hosted/OwnerDevices";
@@ -686,7 +686,7 @@ export const ControlApp = () => {
 
   if (!host) {
     return (
-      <div className="vh-hark vivic-control-loading" role="status">
+      <div className="vh-surface vivic-control-loading" role="status">
         正在载入画布…
       </div>
     );
@@ -771,7 +771,7 @@ const ControlShell = (props: ShellProps) => {
 
   return (
     <div
-      className="vivic-control-root vh-hark"
+      className="vivic-control-root vh-surface"
       data-vivic-control="ready"
       data-vivic-owner={snap.ownerMode}
       data-vivic-active-canvas={snap.activeCanvasId ?? ""}

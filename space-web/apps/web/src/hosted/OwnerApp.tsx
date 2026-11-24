@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { HostedAuth } from "./HostedAuth";
 import { hostedClient, type HostedSession } from "./client";
-import { HarkBackdrop } from "@/components/hark/HarkPrimitives";
+import { SurfaceBackdrop } from "@/components/surface/SurfacePrimitives";
 import { HostedAssetProvider } from "@/hostedAssets/HostedAssets";
 import { HostedDefinitions } from "./HostedDefinitions";
 import { getControlHost } from "@/sync/browserRuntime";
@@ -42,7 +42,7 @@ export function OwnerApp() {
   return <>
     {!session ? null : authenticated && workspace
       ? (/^\/display(?:\/|$)/.test(window.location.pathname) ? workspace : <OnlineWorkspace>{workspace}</OnlineWorkspace>)
-      : <div className="hosted-root vh-hark" data-theme="light" data-appearance="light"><HarkBackdrop /><HostedAuth onConnected={refresh} /></div>}
+      : <div className="hosted-root vh-surface" data-theme="light" data-appearance="light"><SurfaceBackdrop /><HostedAuth onConnected={refresh} /></div>}
     {bootMounted && <div className="hosted-boot-screen" data-vivic-boot data-leaving={bootLeaving || undefined} role="status" aria-live="polite">
       <span>{error || "正在加载"}</span>
       {error && !session && <button type="button" onClick={() => window.location.reload()}>重新载入</button>}

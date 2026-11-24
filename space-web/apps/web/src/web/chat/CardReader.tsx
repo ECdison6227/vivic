@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { motion } from "motion/react";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { ScreenCanvas } from "@/canvas/ScreenCanvas";
 import { projectPage } from "@/display/screen/layout";
 import type { DisplayCard } from "@/display/core/board";
@@ -31,19 +31,19 @@ export function CardReader({ card, api, onUpdate, close, reply }: {
   }
   return <WebOverlay title={title} className="web-reader" close={close}>
     <header className="web-reader-bar">
-      <button type="button" className="web-round" aria-label="关闭" autoFocus onClick={close}><HarkIcon name="close" /></button>
+      <button type="button" className="web-round" aria-label="关闭" autoFocus onClick={close}><SurfaceIcon name="close" /></button>
       <span>{title}</span>
       <button ref={more} type="button" className="web-round" aria-label="摘要操作" aria-expanded={menu}
-        onClick={() => setMenu(!menu)}><HarkIcon name="more" /></button>
+        onClick={() => setMenu(!menu)}><SurfaceIcon name="more" /></button>
       {menu && <div className="web-pop-menu web-reader-menu">
-        {reply && <button type="button" onClick={reply}><HarkIcon name="reply" />回复</button>}
+        {reply && <button type="button" onClick={reply}><SurfaceIcon name="reply" />回复</button>}
         <button type="button" onClick={async () => {
           try { await navigator.clipboard.writeText(markdown()); setNotice("已复制"); }
           catch { setNotice("复制失败"); }
           setMenu(false);
           more.current?.focus();
-        }}><HarkIcon name="copy" />复制</button>
-        <button type="button" onClick={download}><HarkIcon name="download" />下载为 Markdown</button>
+        }}><SurfaceIcon name="copy" />复制</button>
+        <button type="button" onClick={download}><SurfaceIcon name="download" />下载为 Markdown</button>
       </div>}
       {notice && <small role="status" className="web-reader-notice">{notice}</small>}
     </header>

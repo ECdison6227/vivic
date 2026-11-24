@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import ReactMarkdown from "react-markdown";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 
 const sourceLine = /^\s*(?:\*\*)?(?:来源|Sources?)(?:\*\*)?\s*[:：]\s*(?:\*\*)?/i;
 
@@ -40,7 +40,7 @@ export function MessageMenu({ close, copy, reply }: { close(restore?: boolean): 
   return <div ref={ref} className="web-pop-menu web-message-menu" onKeyDown={event => {
     if (event.key === "Escape") { event.stopPropagation(); close(); }
   }}>
-    <button ref={copyButton} type="button" onClick={copy}><HarkIcon name="copy" />复制</button>
-    <button type="button" onClick={reply}><HarkIcon name="reply" />回复</button>
+    <button ref={copyButton} type="button" onClick={copy}><SurfaceIcon name="copy" />复制</button>
+    <button type="button" onClick={reply}><SurfaceIcon name="reply" />回复</button>
   </div>;
 }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type RefObject } from "react";
 import { GripHorizontal } from "lucide-react";
-import { HarkIcon, HarkSurface } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon, Surface } from "@/components/surface/SurfacePrimitives";
 import { cardTitle, onUserSurface, type CardRecord } from "@/contracts";
 import { canvasStore, useVivicState } from "@/state/canvasStore";
 import { VivicCard } from "@/cards/VivicCard";
@@ -145,7 +145,7 @@ export function UserCardLayer({ host, theme, layerRef, receiving, notice, onNoti
             const wanted = card.layout.userPos ?? fallback;
             const left = Math.round(Math.min(Math.max(EDGE, wanted.x), Math.max(EDGE, size.width - width - EDGE)));
             const top = Math.round(Math.max(EDGE, Math.min(wanted.y, Math.max(EDGE, size.height - 96))));
-            return <HarkSurface as="article" key={card.id} className="vivic-user-card" style={{ left, top, width }} data-vivic-user-card={card.id} data-scene-type={card.type}>
+            return <Surface as="article" key={card.id} className="vivic-user-card" style={{ left, top, width }} data-vivic-user-card={card.id} data-scene-type={card.type}>
               <span className="vivic-card-mark" aria-hidden="true">卡片</span>
               <span className="vivic-move-handle" draggable role="button" tabIndex={-1} title="拖动位置，或拖回副屏"
                 aria-label={`拖动「${cardTitle(card).slice(0, 40)}」：在本页换位置，或拖回副屏`} data-vivic-user-handle={card.id}
@@ -159,12 +159,12 @@ export function UserCardLayer({ host, theme, layerRef, receiving, notice, onNoti
                 }}><GripHorizontal size={14} aria-hidden /></span>
               <div className="vivic-user-card-tools">
                 <button type="button" className="vivic-scene-icon-button" disabled={!editable} onClick={() => sendToDisplay(card)}
-                  aria-label={`把「${cardTitle(card).slice(0, 40)}」放回副屏`} title="传送到展示页" data-vivic-send-display={card.id}><HarkIcon name="share" size={15} /><span className="text-xs">传送到展示页</span></button>
+                  aria-label={`把「${cardTitle(card).slice(0, 40)}」放回副屏`} title="传送到展示页" data-vivic-send-display={card.id}><SurfaceIcon name="share" size={15} /><span className="text-xs">传送到展示页</span></button>
                 <button type="button" className="vivic-scene-icon-button" disabled={!editable} onClick={() => actions.remove?.(card.id)}
-                  aria-label={`删除「${cardTitle(card).slice(0, 40)}」（可撤销）`} title="删除（可撤销）"><HarkIcon name="trash" size={15} /></button>
+                  aria-label={`删除「${cardTitle(card).slice(0, 40)}」（可撤销）`} title="删除（可撤销）"><SurfaceIcon name="trash" size={15} /></button>
               </div>
               <VivicCard record={card} />
-            </HarkSurface>;
+            </Surface>;
           })}
         </CardActionsContext.Provider>
       </CardModeContext.Provider>

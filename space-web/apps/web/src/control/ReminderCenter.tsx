@@ -1,7 +1,7 @@
 import { useState, useSyncExternalStore } from "react";
 import { Bell } from "lucide-react";
 import { Popover } from "radix-ui";
-import { HarkSurface } from "@/components/hark/HarkPrimitives";
+import { Surface } from "@/components/surface/SurfacePrimitives";
 import type { ControlHost } from "@/sync/controlHost";
 import { RemindersSection } from "./RemindersSection";
 
@@ -19,10 +19,10 @@ export function ReminderCenter({ host, disabled, theme }: { host: ControlHost; d
     </Popover.Trigger>
     <Popover.Portal>
       <Popover.Content asChild side="bottom" align="start" sideOffset={8} collisionPadding={12}>
-        <HarkSurface as="div" className="vh-hark vivic-reminder-surface" data-theme={theme} data-appearance={theme}
+        <Surface as="div" className="vh-surface vivic-reminder-surface" data-theme={theme} data-appearance={theme}
           aria-label="提醒中心" data-vivic-reminder-popover>
           <RemindersSection host={host} readonly={disabled} hidePreferences external />
-        </HarkSurface>
+        </Surface>
       </Popover.Content>
     </Popover.Portal>
   </Popover.Root>;

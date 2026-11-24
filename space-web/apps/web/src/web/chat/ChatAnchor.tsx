@@ -1,5 +1,5 @@
 import { useCallback, useEffect } from "react";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import type { CoreApi } from "../coreApi";
 import { WebOverlay } from "../WebOverlay";
 import { ReadStatus } from "../projects/ProjectDrawer";
@@ -25,7 +25,7 @@ export function ChatAnchor({ api, anchor, close }: { api: CoreApi; anchor: Ancho
       <ReadStatus {...read} />
       {task && <><h2>{task.title}</h2>
         <ol className="web-task-plan">{task.plan.map((step, index) => <li key={index} data-status={step.status}>
-          <HarkIcon name={step.status === "done" ? "check" : "point"} size={15} />{step.title}
+          <SurfaceIcon name={step.status === "done" ? "check" : "point"} size={15} />{step.title}
         </li>)}</ol>
         <p>{task.result ?? ({ starting: "正在准备", running: "工作中", waiting: "等待处理", done: "已完成", failed: "未完成", cancelled: "已取消" } as Record<string, string>)[task.status]}</p></>}
       {schedule && <><h2>{schedule.title}</h2><dl><dt>状态</dt><dd>{schedule.enabled && schedule.next_run_at ? "待执行" : "已完成"}</dd>

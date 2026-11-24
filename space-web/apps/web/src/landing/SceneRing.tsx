@@ -14,7 +14,7 @@ const SPEED = 34; // px per second
 const MAX_TILT = 24; // degrees at the edge of the screen
 
 /**
- * The curved scene ring (after Hark's carousel): every scene card the
+ * The curved scene ring: every scene card the
  * product can draw, each over the sentence that produces it. It drifts on
  * its own, can be dragged, and bends away at the edges like the inside of a
  * cylinder. Positions are written straight to the DOM every frame.

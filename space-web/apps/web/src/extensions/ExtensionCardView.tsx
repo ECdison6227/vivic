@@ -49,7 +49,7 @@ export function ExtensionCardView({ card, height, definition: previewDefinition 
   let problem: string | null = definition ? null : hosted?.loading ? "正在读取空间卡片定义…" : hosted?.error ?? "卡片定义缺失或已禁用。在设置重新导入原包或启用即可恢复；原始卡片数据已保留。";
   if (definition) { try { validateInstance(definition, card.displayProps); } catch (cause) { problem = cause instanceof Error ? cause.message : String(cause); } }
   if (!problem && definition && officeKind) return <OfficePlannerCardView card={card} height={height} definition={definition} kind={officeKind} preview={Boolean(previewDefinition)} />;
-  return <SceneCardShell card={card} height={height} icon={Puzzle} harkIcon="apps" kicker="扩展卡片" title={definition?.manifest.name ?? card.displayProps.def.id}
+  return <SceneCardShell card={card} height={height} icon={Puzzle} surfaceIcon="apps" kicker="扩展卡片" title={definition?.manifest.name ?? card.displayProps.def.id}
     badge={problem ? "暂不可用" : previewDefinition ? "DEMO" : `v${definition?.manifest.version}`} badgeTone={problem ? "caution" : "accent"}
     footer={problem ? undefined : <span>{previewDefinition ? "预览" : hosted ? "空间卡片包" : "本地卡片包"}</span>}>
     {problem ? <SceneEmpty>{problem}</SceneEmpty> : <div className={`vivic-extension-content space-y-4${height !== undefined ? " vivic-scene-scroll nowheel" : ""}`} data-extension-rendered={card.displayProps.def.id}>

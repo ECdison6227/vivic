@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { HarkBackdrop, HarkSurface } from "@/components/hark/HarkPrimitives";
+import { SurfaceBackdrop, Surface } from "@/components/surface/SurfacePrimitives";
 import { ONLINE_BUILD } from "./mode";
 import { cancelSpeech } from "@/ai/speech";
 import "./online.css";
@@ -42,13 +42,13 @@ export function OnlineBoundary({ children }: { children: ReactNode }) {
   }, [ready, retry]);
   return <>
     {ready && <OnlineWorkspaceSuspended.Provider value={failed || connecting}><div className="online-workspace-host" hidden={failed || connecting} inert={failed || connecting}>{children}</div></OnlineWorkspaceSuspended.Provider>}
-    {(!ready || failed || connecting) && <main className="online-session-screen vh-hark" role="main">
-      <HarkBackdrop />
-      <HarkSurface className="online-session-card" as="section">
+    {(!ready || failed || connecting) && <main className="online-session-screen vh-surface" role="main">
+      <SurfaceBackdrop />
+      <Surface className="online-session-card" as="section">
         <h1>{failed ? "重新连接 Vivic" : "正在连接 Vivic"}</h1>
         <p role="status">{failed ? "在线会话暂不可用或已结束。画布保留在此浏览器，重新连接后可再次配置 AI。" : "马上就好。"}</p>
         {failed && <Button onClick={() => { setConnecting(true); setFailed(false); setRetry(value => value + 1); }}>重新连接</Button>}
-      </HarkSurface>
+      </Surface>
     </main>}
   </>;
 }

@@ -101,22 +101,22 @@ test("a same-tab drag into the portal transfers the card and a click brings it b
   await display.screenshot({ path: info.outputPath("portal-card-list-mobile.png") });
 });
 
-test("Hark card corners keep layout dimensions and focus tools work at half and enlarged canvas zoom", async ({ context }, info) => {
+test("Surface card corners keep layout dimensions and focus tools work at half and enlarged canvas zoom", async ({ context }, info) => {
   const control = await gotoControl(context), canvasId = await activeCanvasId(control);
   const display = await gotoDisplay(context, canvasId);
   await openPreferences(control, true);
   await control.getByRole("switch", { name: "减少动效", exact: true }).click();
-  await controlDispatch(control, "hark-zoom-seed", canvasId, [{ type: "stage.awaken" },
-    { type: "card.create", card: todoCardRecord("hark-zoom", ["缩放时卡片和操作保持完整"]) }]);
+  await controlDispatch(control, "surface-zoom-seed", canvasId, [{ type: "stage.awaken" },
+    { type: "card.create", card: todoCardRecord("surface-zoom", ["缩放时卡片和操作保持完整"]) }]);
   await showChat(control);
-  const card = display.locator('[data-card-id="hark-zoom"]');
+  const card = display.locator('[data-card-id="surface-zoom"]');
   await expect(card).toBeVisible();
   await display.evaluate(() => document.fonts.ready);
-  await expect(card).toHaveAttribute("data-hark-corner", "continuous");
+  await expect(card).toHaveAttribute("data-surface-corner", "continuous");
   const geometry = () => card.evaluate(element => ({
     width: element.offsetWidth, height: element.offsetHeight,
     renderedWidth: element.getBoundingClientRect().width,
-    clip: (element.querySelector(":scope > .hark-surface-fill") as HTMLElement).style.clipPath,
+    clip: (element.querySelector(":scope > .ui-surface-fill") as HTMLElement).style.clipPath,
   }));
   const original = await geometry();
   expect(original.clip).toContain("path(");
@@ -149,6 +149,6 @@ test("Hark card corners keep layout dimensions and focus tools work at half and 
     await display.getByRole("button", { name: "恢复视图", exact: true }).click();
     await expect.poll(() => focusId(display)).toBeNull();
     await expect(viewport).toHaveAttribute("style", beforeFocus!);
-    await display.screenshot({ path: info.outputPath(`hark-zoom-${zoom}.png`) });
+    await display.screenshot({ path: info.outputPath(`surface-zoom-${zoom}.png`) });
   }
 });

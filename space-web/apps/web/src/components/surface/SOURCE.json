@@ -1,0 +1,22 @@
+{
+  "status": "pending-backdrop-replacement",
+  "note": "Fonts, icons, and continuous-corner geometry have been replaced with open-source or original implementations. Only the two static backdrop images below remain temporarily and are scheduled to be replaced by original Vivic background artwork via backdrop-assets.css.",
+  "items": [
+    {
+      "type": "backdrop",
+      "theme": "light",
+      "target": "components/surface/assets/sky-light.webp",
+      "bytes": 45792,
+      "sha256": "c2f9731a758b28cbd6b3e94933c89830ab96f50e1adaa137fc1e6f530685939f",
+      "status": "temporary placeholder; pending replacement with original artwork"
+    },
+    {
+      "type": "backdrop",
+      "theme": "dark",
+      "target": "components/surface/assets/sky-dark.webp",
+      "bytes": 36690,
+      "sha256": "dd5c6516a0ba98332a99a16b535fd47d250f49208d10a67eda453efe5899f218",
+      "status": "temporary placeholder; pending replacement with original artwork"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 /* Vivic Core L0 blocks on the canvas. Ink follows the card's own color; tones only tint small marks. */
 .vivic-core-card { display: flex; flex-direction: column; gap: 12px; min-width: 0; overflow: auto; scrollbar-width: thin; font-size: 13px; line-height: 1.45; }
-/* Monochrome, like Hark: tones no longer tint anything; urgency reads from the words. */
+/* Monochrome surface style: tones no longer tint anything; urgency reads from the words. */
 .vivic-core-card [data-tone] { --tone: currentColor; }
 .vivic-core-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .vivic-core-title { font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
@@ -32,7 +32,7 @@
   border: 1.5px solid color-mix(in srgb, var(--tone, currentColor) 45%, transparent); color: var(--tone, currentColor); }
 button.vivic-core-check { padding: 0; background: transparent; cursor: pointer; }
 .vivic-core-list[data-ordered] .vivic-core-check { border: 0; opacity: .5; }
-.vivic-core-list li[data-done] .vivic-core-check { border-color: currentColor; background: currentColor; color: var(--hark-surface, #fff); }
+.vivic-core-list li[data-done] .vivic-core-check { border-color: currentColor; background: currentColor; color: var(--vh-solid, #fff); }
 .vivic-core-list li[data-done] .vivic-core-list-body > span:first-child { text-decoration: line-through; opacity: .5; }
 .vivic-core-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .vivic-core-table th { padding: 6px 8px 8px 0; text-align: left; font-size: 11px; font-weight: 600; opacity: .55; }

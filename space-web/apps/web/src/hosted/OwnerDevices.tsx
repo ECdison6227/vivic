@@ -3,7 +3,7 @@ import { HoverCard } from "radix-ui";
 import QRCode from "qrcode";
 import { hostedClient, type HostedDevice } from "./client";
 import { Button } from "@/components/ui/button";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { AndroidDownload } from "@/control/mobile/AndroidDownload";
 
 export function OwnerDevices() {
@@ -54,7 +54,7 @@ export function OwnerDevices() {
           <HoverCard.Content side="right" align="start" sideOffset={10} collisionPadding={16}
             className="se-device-qr-popover" data-vivic-device-qr>
             <div className="se-device-qr-heading"><strong>配对二维码</strong><span>扫描后确认授权</span></div>
-            {qrLoading ? <div className="se-device-qr-loading" role="status"><HarkIcon name="refresh" size={18} aria-hidden="true" /><span>正在加载二维码…</span></div>
+            {qrLoading ? <div className="se-device-qr-loading" role="status"><SurfaceIcon name="refresh" size={18} aria-hidden="true" /><span>正在加载二维码…</span></div>
               : qr ? <img src={qr} alt={`设备码 ${code} 的配对二维码`} width={220} height={220} />
                 : qrError ? <p className="se-error" role="status">{qrError}</p>
                   : <div className="se-device-qr-loading"><span>悬停后加载二维码</span></div>}
@@ -68,7 +68,7 @@ export function OwnerDevices() {
     <div className="se-device-list">
       <h3>已授权设备</h3>
       {devices.length ? devices.map(device => <div className="se-device-row" key={device.id}>
-        <span><HarkIcon name="computer" size={16} aria-hidden="true" />{device.name}</span>
+        <span><SurfaceIcon name="computer" size={16} aria-hidden="true" />{device.name}</span>
         {device.current && <span className="se-device-current">当前设备</span>}
       </div>) : <p className="se-caption">暂无已授权设备。</p>}
     </div>

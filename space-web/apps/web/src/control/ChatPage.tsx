@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import type { ResolvedCard } from "@/commands/references";
 import type { Attachment } from "@/ai/attachments";
 import type { ControlHost } from "@/sync/controlHost";
@@ -76,11 +76,11 @@ export const ChatPage = ({ hidden, host, theme, feedback, notice, onOpenSettings
         <div className="vivic-header-start">
           <button type="button" className="vivic-round-button" onClick={onOpenSettings}
             aria-label="设置" title="设置" data-vivic-open-settings>
-            <HarkIcon name="gear" size={20} aria-hidden="true" />
+            <SurfaceIcon name="gear" size={20} aria-hidden="true" />
           </button>
           <button type="button" className="vivic-round-button" onClick={onOpenServices}
             aria-label="应用与生活服务" title="应用与生活服务" data-vivic-open-services>
-            <HarkIcon name="apps" size={20} aria-hidden="true" />
+            <SurfaceIcon name="apps" size={20} aria-hidden="true" />
           </button>
           <ReminderCenter host={host} disabled={composer.disabled} theme={theme} />
           <button type="button" className="vivic-round-button" aria-pressed={spaceMode === "single"}

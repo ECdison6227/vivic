@@ -6,7 +6,7 @@ import LiquidEther from "./LiquidEther";
 import "./space-light.css";
 
 /** React Bits Liquid Ether fluid field with Vivic phase and feedback layers. */
-export function HarkCanvasBackdrop({ theme, palette, paused = false, staticBackdrop = false, className = "absolute inset-0", layer, motionMode = "subtle", intensity = 0.55, phase = "idle" }: {
+export function CanvasBackdrop({ theme, palette, paused = false, staticBackdrop = false, className = "absolute inset-0", layer, motionMode = "subtle", intensity = 0.55, phase = "idle" }: {
   theme: "light" | "dark"; palette: PaletteId; paused?: boolean; staticBackdrop?: boolean; className?: string; layer?: string;
   motionMode?: AmbientMotion; intensity?: number; phase?: SpacePhase;
 }) {
@@ -43,11 +43,11 @@ export function HarkCanvasBackdrop({ theme, palette, paused = false, staticBackd
     "--space-light-strength": strength,
     background: `radial-gradient(ellipse 70% 60% at 22% 48%, ${tint(colors[1], 2 / 3)}, transparent 72%), radial-gradient(ellipse 60% 55% at 76% 40%, ${tint(colors[2], .6)}, transparent 70%), radial-gradient(ellipse 50% 40% at 52% 72%, ${tint(colors[3], .4)}, transparent 70%), ${colors[0]}`
   } as CSSProperties;
-  return <div ref={ref} className={`hark-canvas-backdrop pointer-events-none overflow-hidden ${className}`} aria-hidden="true" style={style}
+  return <div ref={ref} className={`surface-canvas-backdrop pointer-events-none overflow-hidden ${className}`} aria-hidden="true" style={style}
     data-vivic-layer={layer} data-vivic-atmosphere={palette} data-vivic-atmosphere-theme={theme} data-reduced-motion={reduced || undefined}
     data-space-motion={mode} data-space-phase={phase} data-space-running={running}>
     {!staticBackdrop && <LiquidEther
-      className="hark-liquid-ether"
+      className="surface-liquid-ether"
       style={{ position: "absolute", inset: 0, width: "100%", height: "100%" }}
       colors={[...ATMOSPHERE_PALETTES[palette].swatch]}
       intensity={running ? strength * (vivid ? 1.3 : 0.85) : 0}
@@ -68,8 +68,8 @@ export function HarkCanvasBackdrop({ theme, palette, paused = false, staticBackd
       backgroundColor="transparent"
       maxDevicePixelRatio={1.5}
     />}
-    <div className="hark-space-focus" />
-    <div className="hark-space-activity" />
-    {feedback && running && <div key={feedback.sequence} className="hark-space-receipt" data-space-receipt={feedback.kind} />}
+    <div className="surface-space-focus" />
+    <div className="surface-space-activity" />
+    {feedback && running && <div key={feedback.sequence} className="surface-space-receipt" data-space-receipt={feedback.kind} />}
   </div>;
 }

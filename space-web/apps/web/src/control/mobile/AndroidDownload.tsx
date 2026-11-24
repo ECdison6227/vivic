@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { buttonVariants } from "@/components/ui/button";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 
 /** Missing development artifacts must never become a misleading download link. */
 export function AndroidDownload() {
@@ -16,6 +16,6 @@ export function AndroidDownload() {
   }, []);
   return version ? <a className={buttonVariants({ size: "sm", variant: "ghost" })} data-vivic-button="ghost" data-vivic-button-size="sm"
       href="/downloads/Vivic-Remote.apk" download={`Vivic-Remote-${version}.apk`} title={`Android ${version}`} data-vivic-android-download>
-      <HarkIcon name="download" />下载安卓 App
+      <SurfaceIcon name="download" />下载安卓 App
     </a> : null;
 }

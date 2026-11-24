@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { HostedDialog } from "./HostedDialog";
 import { errorMessage, hostedRequest } from "./client";
 import { createSpeechUrls, revokeSpeechUrls } from "./voiceAudio";
@@ -41,7 +41,7 @@ export function HostedVoice({ onClose, onInsert }: { onClose(): void; onInsert(t
     } catch (error) { if (alive.current) setMessage(operation.signal.aborted ? "已取消本次等待。" : deadline.aborted ? "试听等待已超时，平台可能仍在处理；请稍后重试。" : errorMessage(error)); }
     finally { working.current = false; if (alive.current) setBusy(false); }
   };
-  return <HostedDialog title="语音" onClose={onClose}><div className="hosted-form"><div className="hosted-inline-actions"><button className="hosted-quiet" disabled={busy} onClick={() => { if (recording) recorder.current?.stop(); else void start(); }}><HarkIcon name={recording ? "stop" : "mic"} />{recording ? "停止录音" : "开始录音"}</button><label className="hosted-quiet">选择音频<input type="file" accept="audio/wav,audio/x-wav,.wav" hidden disabled={recording || busy} onChange={event => { setFile(event.target.files?.[0] ?? null); event.currentTarget.value = ""; setMessage(""); }} /></label></div>
+  return <HostedDialog title="语音" onClose={onClose}><div className="hosted-form"><div className="hosted-inline-actions"><button className="hosted-quiet" disabled={busy} onClick={() => { if (recording) recorder.current?.stop(); else void start(); }}><SurfaceIcon name={recording ? "stop" : "mic"} />{recording ? "停止录音" : "开始录音"}</button><label className="hosted-quiet">选择音频<input type="file" accept="audio/wav,audio/x-wav,.wav" hidden disabled={recording || busy} onChange={event => { setFile(event.target.files?.[0] ?? null); event.currentTarget.value = ""; setMessage(""); }} /></label></div>
     {file && <p className="hosted-muted">已准备音频 · {Math.ceil(file.size / 1024)} KB</p>}<p className="hosted-muted">录音最多 59 秒；音频文件需在 60 秒、10 MB 以内。</p>
     <button className="hosted-primary" disabled={!file || recording || busy} onClick={() => void transcribe()}>转成文字</button>
     {busy && <button className="hosted-quiet" onClick={cancel}>取消等待</button>}

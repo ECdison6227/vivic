@@ -1644,8 +1644,8 @@
 .vivic-mode-pill[data-tone="connected"]::before { background: #5ad19a; box-shadow: 0 0 0 3px rgb(90 209 154 / .2); }
 .vivic-mode-pill[data-tone="warning"]::before { background: #f5b14c; }
 .vivic-mode-pill-action { cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in oklab, currentColor 35%, transparent); text-underline-offset: 3px; border-radius: 8px; }
-.vivic-mode-pill-action:hover { color: var(--foreground, var(--hark-ink)); text-decoration-color: currentColor; }
-.vivic-mode-pill-action:focus-visible { outline: 2px solid var(--ring, var(--hark-primary)); outline-offset: 3px; }
+.vivic-mode-pill-action:hover { color: var(--foreground, var(--vh-ink)); text-decoration-color: currentColor; }
+.vivic-mode-pill-action:focus-visible { outline: 2px solid var(--ring, var(--vh-primary)); outline-offset: 3px; }
 .vivic-toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .vivic-toggle input { width: 14px; height: 14px; accent-color: #8c81dd; }
 .vivic-wake { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; }

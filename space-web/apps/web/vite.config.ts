@@ -19,7 +19,7 @@ const readLocalToken = (): string | undefined => {
 
 export function onlinePublicAssetEntries(publicDirectory = path.resolve(import.meta.dirname, "public")) {
   const approved = fs.readdirSync(publicDirectory, { withFileTypes: true }).filter(entry => entry.isFile() &&
-    (entry.name === "favicon.svg" || entry.name === "icons.svg" || entry.name === "audio-capture-worklet.js" || /^HARK-SOURCE[^/\\]*\.(?:txt|json)$/.test(entry.name)))
+    (entry.name === "favicon.svg" || entry.name === "icons.svg" || entry.name === "audio-capture-worklet.js"))
     .map(entry => ({ fileName: entry.name, path: path.join(publicDirectory, entry.name) }));
   for (const fileName of ["downloads/Vivic-Remote.apk", "downloads/android.json"]) {
     const filename = path.join(publicDirectory, fileName);

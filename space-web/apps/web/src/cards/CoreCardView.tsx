@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useState } from "react";
 import type { CoreBlock, CoreCard, MindNode } from "@vivic/contracts";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { CARD_INNER_HEIGHT } from "./metrics";
 import "./coreCard.css";
 
@@ -86,8 +86,8 @@ function ListBlock({ block, pageSize = Infinity, onCheck, busy }: {
     </li>)}</ul>
     {pages > 1 && <div className="web-panel-pagination">
       <small>{start + 1}–{start + items.length} / {block.items.length}</small>
-      <button type="button" aria-label="上一页" disabled={index === 0} onClick={() => setPage(index - 1)}><HarkIcon name="prev" size={14} /></button>
-      <button type="button" aria-label="下一页" disabled={index + 1 === pages} onClick={() => setPage(index + 1)}><HarkIcon name="next" size={14} /></button>
+      <button type="button" aria-label="上一页" disabled={index === 0} onClick={() => setPage(index - 1)}><SurfaceIcon name="prev" size={14} /></button>
+      <button type="button" aria-label="下一页" disabled={index + 1 === pages} onClick={() => setPage(index + 1)}><SurfaceIcon name="next" size={14} /></button>
     </div>}
   </div>;
 }

@@ -1,4 +1,4 @@
-import { HarkCanvasBackdrop } from "@/components/hark/HarkCanvasBackdrop";
+import { CanvasBackdrop } from "@/components/surface/CanvasBackdrop";
 import type { PaletteId } from "./palettes";
 
 export interface AtmosphereBackgroundProps {
@@ -11,4 +11,4 @@ export interface AtmosphereBackgroundProps {
 
 /** Shared React Bits fluid background for hosted, landing and prototype surfaces. */
 export const AtmosphereBackground = ({ theme, palette, paused = false, className, layer }: AtmosphereBackgroundProps) =>
-  <HarkCanvasBackdrop theme={theme} palette={palette} paused={paused} className={className ?? "absolute inset-0"} layer={layer} />;
+  <CanvasBackdrop theme={theme} palette={palette} paused={paused} className={className ?? "absolute inset-0"} layer={layer} />;

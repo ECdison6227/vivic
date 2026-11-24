@@ -6,10 +6,10 @@ import { CardActionsContext, CardModeContext, type CardActions } from "@/cards/s
 import { buildEdgeFixtures, buildSceneFixtures } from "@/cards/scene/fixtures";
 import { storePhotos } from "@/cards/scene/photos";
 import { SubcardThemeContext } from "@/cards/SubcardEditorContext";
-import { HarkBackdrop, HarkSurface } from "@/components/hark/HarkPrimitives";
+import { SurfaceBackdrop, Surface } from "@/components/surface/SurfacePrimitives";
 import "@/cards/scene/sceneCards.css";
 import "@/control/userCardLayer.css";
-import "@/control/hark-control.css";
+import "@/control/surface-control.css";
 
 /** One test utterance per scene — type it into the real Control input to exercise the AI path. */
 const SAMPLE_INPUT: Record<SceneId, string> = {
@@ -88,8 +88,8 @@ export function CardPlayground() {
     : selected === "edge" ? edges.map(item => ({ label: item.label, card: cards[item.card.id]! }))
     : [{ label: `${selected} → ${SCENE_BY_ID[selected].cardType}`, card: cards[scenes[selected].id]! }];
 
-  return <div className={`vh-hark min-h-screen relative ${theme === "dark" ? "dark" : ""}`} data-appearance={theme} data-card-playground>
-    <HarkBackdrop theme={theme} />
+  return <div className={`vh-surface min-h-screen relative ${theme === "dark" ? "dark" : ""}`} data-appearance={theme} data-card-playground>
+    <SurfaceBackdrop theme={theme} />
     <div className="mx-auto flex max-w-[1500px] gap-6 p-5">
       <aside className="sticky top-5 hidden h-[calc(100vh-40px)] w-64 shrink-0 overflow-auto md:block">
         <h1 className="text-base font-semibold">Card Playground</h1>
@@ -125,16 +125,16 @@ export function CardPlayground() {
                 <div className="min-w-0 w-full rounded-2xl p-3"
                   data-playground-surface="display">
                   <CardModeContext.Provider value="display">
-                    <HarkSurface className="vivic-card" style={{ width: width === "mobile" ? Math.min(card.layout.width, 327) : card.layout.width, maxWidth:"100%" }}>
+                    <Surface className="vivic-card" style={{ width: width === "mobile" ? Math.min(card.layout.width, 327) : card.layout.width, maxWidth:"100%" }}>
                       <VivicCard record={card} height={fixedContentHeight(card)} />
-                    </HarkSurface>
+                    </Surface>
                   </CardModeContext.Provider>
                 </div>
               </SubcardThemeContext.Provider>
               <div className="min-w-0 w-full" style={{ maxWidth: width === "mobile" ? 351 : Math.max(340, card.layout.width + 40) }} data-playground-surface="control">
                 <CardModeContext.Provider value="control">
                   <CardActionsContext.Provider value={actions}>
-                    <HarkSurface className="vivic-user-card" style={{ position: "relative", width: "100%" }}><VivicCard record={card} /></HarkSurface>
+                    <Surface className="vivic-user-card" style={{ position: "relative", width: "100%" }}><VivicCard record={card} /></Surface>
                   </CardActionsContext.Provider>
                 </CardModeContext.Provider>
               </div>

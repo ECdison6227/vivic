@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import QRCode from "qrcode";
 import { Button } from "@/components/ui/button";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { canvasStore } from "@/state/canvasStore";
 import type { ControlHost } from "@/sync/controlHost";
 import { createVivicHostAdapter } from "@vivic/mobile-console-prototype/vivicHostAdapter";
@@ -68,7 +68,7 @@ export function OnlineMobileControlSettings({ host, disabled, desktopBusy }: { h
     <p className="text-xs opacity-60">手机只连接当前电脑工作区。请保持电脑聊天页打开。</p>
     <div className="mt-3 flex flex-wrap gap-2">
       <AndroidDownload />
-      {!running ? <Button size="sm" disabled={disabled || busy} onClick={() => void start()} data-vivic-mobile-start><HarkIcon name="link" />生成连接二维码</Button>
+      {!running ? <Button size="sm" disabled={disabled || busy} onClick={() => void start()} data-vivic-mobile-start><SurfaceIcon name="link" />生成连接二维码</Button>
         : <><Button size="sm" variant="outline" onClick={() => { connector?.stop(); setConnector(null); }} data-vivic-mobile-stop>停止手机控制</Button>
           <Button size="sm" variant="ghost" disabled={state.status !== "connected"} onClick={() => connector?.rotatePairing()}>重新生成</Button></>}
     </div>

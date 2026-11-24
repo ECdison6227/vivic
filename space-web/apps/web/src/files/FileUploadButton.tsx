@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { Button } from "@/components/ui/button";
 import type { ControlHost } from "@/sync/controlHost";
 import { FILE_ACCEPT } from "./parse";
@@ -20,7 +20,7 @@ export function FileUploadButton({ host, disabled = false, compact = false, onPi
       catch (error) { const value = error instanceof Error ? error.message : "文件上传失败，请重试"; setMessage(value); onStatus?.(value); }
       finally { busyRef.current = false; setBusy(false); abort.current = null; }
     }} />
-    <Button variant="ghost" size="sm" disabled={disabled || busy} onClick={() => input.current?.click()} data-vivic-upload-files><HarkIcon name="file" size={16} />{busy ? "正在读取…" : "上传文件"}</Button>
+    <Button variant="ghost" size="sm" disabled={disabled || busy} onClick={() => input.current?.click()} data-vivic-upload-files><SurfaceIcon name="file" size={16} />{busy ? "正在读取…" : "上传文件"}</Button>
     <span className="vivic-file-limit">PDF / MD · 最多 5 个 · 合计 10 MB</span>
     {!compact && message && <p role="status" className="vivic-file-message">{message}</p>}
   </div>;

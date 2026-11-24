@@ -1,5 +1,5 @@
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import type { CardSnapshot } from "@vivic/mobile-console-prototype/protocol";
 import { useEffect, useState, type ReactNode } from "react";
 import { countdownPreviewValue, readCountdownPreview } from "./countdownPreview";
@@ -15,7 +15,7 @@ const glyphs: Record<string, string> = {
 /** Read-only portable view data from the paired owner, never a canvas or extension host. */
 export function MobileCardPreview({ card, action, client, online = false }: { card: CardSnapshot; action?: ReactNode; client?: MobileClient; online?: boolean }) {
   if (card.type === "FileCard") return <div className="mobile-card-preview mobile-file-card-preview" data-mobile-card-preview={card.id}>
-    <header className="mobile-card-preview-header"><span className="mobile-card-preview-mark mobile-file-preview-mark" aria-hidden="true"><HarkIcon name="file" size={18} /><small>{fileFormatLabel(card.file?.mediaType ?? "")}</small></span><h2>{card.file?.name ?? (card.title || "文件")}</h2>{action}</header>
+    <header className="mobile-card-preview-header"><span className="mobile-card-preview-mark mobile-file-preview-mark" aria-hidden="true"><SurfaceIcon name="file" size={18} /><small>{fileFormatLabel(card.file?.mediaType ?? "")}</small></span><h2>{card.file?.name ?? (card.title || "文件")}</h2>{action}</header>
   </div>;
   const preview = card.preview;
   const countdown = readCountdownPreview(card);
@@ -27,7 +27,7 @@ export function MobileCardPreview({ card, action, client, online = false }: { ca
   const title = preview?.body?.startsWith(card.title) && ["NoteCard", "QuoteCard"].includes(card.type)
     ? card.type === "NoteCard" ? "便笺" : "金句" : card.title || "未命名卡片";
   return <div className="mobile-card-preview" data-mobile-card-preview={card.id}>
-    <header className="mobile-card-preview-header"><span className="mobile-card-preview-mark"><HarkIcon name={glyphs[preview?.kind ?? ""] ?? "card"} size={20} /></span><h2>{title}</h2>{action}</header>
+    <header className="mobile-card-preview-header"><span className="mobile-card-preview-mark"><SurfaceIcon name={glyphs[preview?.kind ?? ""] ?? "card"} size={20} /></span><h2>{title}</h2>{action}</header>
     {client && (card.images?.length || card.imageNotice) ? <MobileImages card={card} client={client} online={online} /> : null}
     {!preview ? <p className="mobile-card-preview-muted">这张卡片的内容请在电脑端查看。</p> : <>
       {empty && <p className="mobile-card-preview-muted" data-mobile-card-empty>{preview.kind === "checklist" ? "暂无待办事项" : preview.kind === "timeline" ? "暂无安排或记录" : preview.kind === "chart" || preview.kind === "table" ? "暂无数据" : "暂无内容"}</p>}
@@ -35,7 +35,7 @@ export function MobileCardPreview({ card, action, client, online = false }: { ca
       {preview.body && <p className="mobile-card-preview-body">{preview.body}</p>}
       {Boolean(preview.items?.length) && <ul className={`mobile-card-preview-items mobile-card-preview-${preview.kind}`} aria-label="卡片内容">
         {preview.items!.map((item, index) => <li key={index} data-completed={item.checked || undefined}>
-          {preview.kind === "checklist" && <span className="mobile-card-preview-check" aria-label={item.checked ? "已完成" : "未完成"}>{item.checked && <HarkIcon name="check" size={12} />}</span>}
+          {preview.kind === "checklist" && <span className="mobile-card-preview-check" aria-label={item.checked ? "已完成" : "未完成"}>{item.checked && <SurfaceIcon name="check" size={12} />}</span>}
           <div><p>{item.text}</p>{item.meta && <small>{item.meta}</small>}</div>
         </li>)}
       </ul>}
@@ -47,11 +47,11 @@ export function MobileCardPreview({ card, action, client, online = false }: { ca
       {Boolean(preview.series?.length) && <><div className="mobile-card-preview-chart" role="img" aria-label={`${card.title || "图表"}，${preview.series!.length} 个数据点；下方可查看数值`}>
         <ResponsiveContainer width="100%" height={176} minWidth={0}>
           <BarChart data={preview.series} margin={{ top: 12, right: 8, bottom: 4, left: 0 }}>
-            <CartesianGrid vertical={false} stroke="var(--hark-stroke)" />
-            <XAxis dataKey="label" tickLine={false} axisLine={false} tick={{ fill: "var(--hark-secondary)", fontSize: 11 }} />
-            <YAxis width={36} tickLine={false} axisLine={false} tick={{ fill: "var(--hark-secondary)", fontSize: 11 }} />
-            <Tooltip cursor={{ fill: "var(--hark-wash)" }} contentStyle={{ background: "var(--hark-solid)", color: "var(--hark-ink)", border: "1px solid var(--hark-stroke)", borderRadius: 12, fontFamily: "var(--hark-font)" }} />
-            <Bar dataKey="value" name="数值" fill="var(--hark-primary)" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+            <CartesianGrid vertical={false} stroke="var(--vh-stroke)" />
+            <XAxis dataKey="label" tickLine={false} axisLine={false} tick={{ fill: "var(--vh-secondary)", fontSize: 11 }} />
+            <YAxis width={36} tickLine={false} axisLine={false} tick={{ fill: "var(--vh-secondary)", fontSize: 11 }} />
+            <Tooltip cursor={{ fill: "var(--vh-wash)" }} contentStyle={{ background: "var(--vh-solid)", color: "var(--vh-ink)", border: "1px solid var(--vh-stroke)", borderRadius: 12, fontFamily: "var(--vh-font)" }} />
+            <Bar dataKey="value" name="数值" fill="var(--vh-primary)" radius={[4, 4, 0, 0]} isAnimationActive={false} />
           </BarChart>
         </ResponsiveContainer>
       </div><details className="mobile-card-preview-data"><summary>查看数值</summary><dl>{preview.series!.map((point, index) => <div key={index}><dt>{point.label}</dt><dd>{point.value}</dd></div>)}</dl></details></>}

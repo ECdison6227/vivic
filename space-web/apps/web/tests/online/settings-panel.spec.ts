@@ -87,7 +87,7 @@ test("nested menus and destructive confirmation remain inside the panel", async 
   await page.getByRole("radio", { name: "深色", exact: true }).click();
   await expect(page.locator("[data-vivic-control]")).toHaveAttribute("data-appearance", "dark");
   // Chromium serializes the source .618 alpha to .62 in computed styles.
-  await expect(panel(page).locator(".se-shell > .hark-surface-fill")).toHaveCSS("background-color", "rgba(29, 29, 31, 0.62)");
+  await expect(panel(page).locator(".se-shell > .ui-surface-fill")).toHaveCSS("background-color", "rgba(29, 29, 31, 0.62)");
   await panel(page).evaluate(node => Promise.all(node.getAnimations({ subtree: true }).map(animation => animation.finished.catch(() => {}))));
   await page.screenshot({ path: info.outputPath("04-dark-panel.png") });
 });

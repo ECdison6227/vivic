@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { HarkIcon, HarkSurface } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon, Surface } from "@/components/surface/SurfacePrimitives";
 import type { CoreApi } from "../coreApi";
 import { ReadStatus } from "../projects/ProjectDrawer";
 import { useProjectAction, useProjectRequest } from "../projects/useProjectRequest";
@@ -14,14 +14,14 @@ type Device = { id: string; name: string; platform: string };
 type Counts = { messages: number; memories: number; files: number; cards: number; bytes: number };
 
 export function SettingsCard({ children }: { children: ReactNode }) {
-  return <HarkSurface as="div" className="web-settings-group">{children}</HarkSurface>;
+  return <Surface as="div" className="web-settings-group">{children}</Surface>;
 }
 
 export function SettingsRow({ icon, label, detail, right, onClick }: {
   icon?: string; label: string; detail?: string; right?: ReactNode; onClick?: () => void;
 }) {
-  const body = <>{icon && <HarkIcon name={icon} size={17} />}<span className="web-settings-row-label"><span>{label}</span>
-    {detail && <small>{detail}</small>}</span>{right}{onClick && <HarkIcon className="web-settings-chevron" name="chevron" size={13} />}</>;
+  const body = <>{icon && <SurfaceIcon name={icon} size={17} />}<span className="web-settings-row-label"><span>{label}</span>
+    {detail && <small>{detail}</small>}</span>{right}{onClick && <SurfaceIcon className="web-settings-chevron" name="chevron" size={13} />}</>;
   return onClick ? <button type="button" className="web-settings-row" onClick={onClick}>{body}</button> : <div className="web-settings-row">{body}</div>;
 }
 
@@ -49,7 +49,7 @@ export function UsagePage({ api }: { api: CoreApi }) {
   </>}</>;
 }
 
-// Hark's settings home: the wordmark card carries both periods inline and opens the full usage page.
+// Settings home: the wordmark card carries both periods inline and opens the full usage page.
 export function UsageSummary({ api, onOpen }: { api: CoreApi; onOpen(): void }) {
   const state = useProjectRequest(useCallback((signal: AbortSignal) => readUsage(api, signal), [api]));
   const period = (title: string, reset: string, usage: Usage | undefined, kind: "day" | "month") => <div>
@@ -179,7 +179,7 @@ export function MemoryPage({ api }: { api: CoreApi }) {
   const action = useProjectAction();
   return <>
     <ReadStatus {...state} />
-    {state.data && <SettingsCard><label className="web-settings-row"><HarkIcon name="memory" />
+    {state.data && <SettingsCard><label className="web-settings-row"><SurfaceIcon name="memory" />
       <span className="web-settings-row-label">记住我说的话</span>
       <input type="checkbox" role="switch" checked={!state.data.paused} disabled={action.busy} onChange={event => {
         const paused = !event.currentTarget.checked;
@@ -252,7 +252,7 @@ export function AboutPage({ api }: { api: CoreApi }) {
     {({ server }) => <SettingsCard><SettingsRow label="Core 版本" right={<small>{server.version}</small>} /></SettingsCard>}
   </SettingsRead>
     <p className="web-settings-muted">在手机上检查 App 更新。</p>
-    <a className="web-pill" href="https://github.com/Bruce-Yii/vivic-team" target="_blank" rel="noreferrer">开源仓库<HarkIcon name="link-out" /></a>
+    <a className="web-pill" href="https://github.com/Bruce-Yii/vivic-team" target="_blank" rel="noreferrer">开源仓库<SurfaceIcon name="link-out" /></a>
   </>;
 }
 

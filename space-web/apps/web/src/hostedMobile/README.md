@@ -1,13 +1,13 @@
 # Immutable Android bootstrap
 
 `control/mobile/index.html` loads `control/mobile/entry.tsx`, which imports only
-this Hark bootstrap. The mobile Vite build emits `index.html` and its referenced
+this surface bootstrap. The mobile Vite build emits `index.html` and its referenced
 assets under `contrib/mobile-console/dist-ui`. The old MobileConsole and computer
 prototype source remain available, but they are not APK startup entries.
 
-This target reuses `components/hark` source fonts, original SVG glyphs, continuous
-surfaces, light material roles and frozen sky. Service selection and native
-confirmation are Vivic business mappings, not original Hark account validation.
+This target reuses `components/surface` typography, `lucide-react` icons, continuous
+surfaces, light material roles and static backdrop layers for service selection and
+native confirmation.
 
 The page accepts only a HTTPS origin, displays its normalized host, then requires
 an explicit confirmation. In the immutable appassets origin it calls

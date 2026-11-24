@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { ProjectApi, type Project, type ProjectFile, type ProjectStatus } from "./projectApi";
 import { useProjectAction, useProjectRequest } from "./useProjectRequest";
 
@@ -12,7 +12,7 @@ export function Drawer({ title, onClose, children }: { title: string; onClose():
   }, []);
   return <dialog ref={ref} aria-label={title} className="web-project-drawer" onCancel={e => { e.preventDefault(); onClose(); }}
     onClick={e => { if (e.target === ref.current && e.clientX < ref.current!.getBoundingClientRect().left) onClose(); }}>
-    <header><h2>{title}</h2><button className="hark-icon-button" aria-label="关闭" onClick={onClose}><HarkIcon name="close" /></button></header>
+    <header><h2>{title}</h2><button className="surface-icon-button" aria-label="关闭" onClick={onClose}><SurfaceIcon name="close" /></button></header>
     {children}
   </dialog>;
 }
@@ -69,7 +69,7 @@ function ProjectReminders({ api, id }: { api: ProjectApi; id: string }) {
   const list = useProjectRequest(useCallback((signal: AbortSignal) => api.reminders(id, signal), [api, id]));
   return <section><h3>项目提醒</h3><ReadStatus {...list} />
     {list.data?.length === 0 && <p>还没有提醒。在项目对话中告诉 Vivic 何时提醒你。</p>}
-    {list.data?.map(r => <div className="web-project-row" key={r.id}><HarkIcon name="schedule" />
+    {list.data?.map(r => <div className="web-project-row" key={r.id}><SurfaceIcon name="schedule" />
       <span>{r.title}<small>{r.when}{r.enabled ? "" : " · 已暂停"}</small></span></div>)}
   </section>;
 }
@@ -110,14 +110,14 @@ function ProjectFiles({ api, id }: { api: ProjectApi; id: string }) {
     <ReadStatus {...list} />
     {list.data?.length === 0 && <p>还没有项目文件</p>}
     {list.data?.map(file => <div className="web-project-row" key={file.id}><button disabled={action.busy} onClick={() => openFile(file, false)}>
-      <HarkIcon name="file" />{file.name}</button>
-      <button className="hark-icon-button" aria-label={"下载 " + file.name} disabled={action.busy} onClick={() => openFile(file, true)}><HarkIcon name="download" /></button>
-      <button className="hark-icon-button" aria-label={"删除 " + file.name} disabled={action.busy} onClick={() => {
+      <SurfaceIcon name="file" />{file.name}</button>
+      <button className="surface-icon-button" aria-label={"下载 " + file.name} disabled={action.busy} onClick={() => openFile(file, true)}><SurfaceIcon name="download" /></button>
+      <button className="surface-icon-button" aria-label={"删除 " + file.name} disabled={action.busy} onClick={() => {
         if (window.confirm("从项目删除「" + file.name + "」？")) void action.run(async signal => {
           await api.removeFile(id, file.id, signal);
           if (!signal.aborted) { setPreview(undefined); await list.refresh(); }
         });
-      }}><HarkIcon name="trash" /></button></div>)}
+      }}><SurfaceIcon name="trash" /></button></div>)}
     {action.busy && <p role="status">正在处理文件…</p>}
     {action.error && <p role="alert">{action.error}</p>}
     {preview && <div className="web-project-preview"><div className="web-project-heading"><h4>{preview.name}</h4><button onClick={() => setPreview(undefined)}>关闭预览</button></div>

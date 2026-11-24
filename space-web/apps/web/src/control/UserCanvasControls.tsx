@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { CardPortal } from "@/cards/CardPortal";
 import { Button } from "@/components/ui/button";
 import { newId } from "@/lib/id";
@@ -25,7 +25,7 @@ export function UserCanvasControls({ host, theme, onOpenDisplay }: { host: Contr
       onFocus={id => act({ type: "card.focus", targetId: id })} onFit={() => act({ type: "canvas.fit" })} onRestore={() => act({ type: "canvas.restore" })} />
     <Button variant="outline" size="icon" className="vivic-sleep-compact" aria-label={sleeping ? "已在待机" : "进入待机"} title={sleeping ? "已在待机模式" : "进入 Vivic 待机模式"}
       disabled={disabled || sleeping || !snapshot.activeCanvasId} data-vivic-sleep data-sleeping={sleeping || undefined}
-      onClick={() => act({ type: "stage.sleep" })}><HarkIcon name="pause" size={17} aria-hidden /></Button>
-    <Button variant="outline" size="icon" className="vivic-display-compact" aria-label="展示窗口" title="打开 Vivic Space 展示窗口" disabled={!snapshot.activeCanvasId} onClick={() => onOpenDisplay()}><HarkIcon name="computer" size={17} aria-hidden /></Button>
+      onClick={() => act({ type: "stage.sleep" })}><SurfaceIcon name="pause" size={17} aria-hidden /></Button>
+    <Button variant="outline" size="icon" className="vivic-display-compact" aria-label="展示窗口" title="打开 Vivic Space 展示窗口" disabled={!snapshot.activeCanvasId} onClick={() => onOpenDisplay()}><SurfaceIcon name="computer" size={17} aria-hidden /></Button>
   </nav>;
 }

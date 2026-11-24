@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { HostedSpaceSnapshot } from "@vivic/contracts";
 import type { CanvasRecord } from "@/persistence/canvasRecord";
 import type { StoredCardDefinition } from "@/persistence/db";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { newId } from "@/lib/id";
 import { hostedClient, HostedApiError, isUnknownResult } from "./client";
 import { HostedDialog } from "./HostedDialog";
@@ -31,7 +31,7 @@ export function HostedMigration({ spaceId, onSnapshot, onClose }: { spaceId: str
   };
   return <HostedDialog title="导入旧 Space" onClose={onClose}><div className="hosted-form"><p className="hosted-muted">从此浏览器读取旧数据。导入至当前账号的服务器 Space；旧 IndexedDB 保留。</p>
     <label>此浏览器的旧 Space<select value={selected} disabled={busy || Boolean(receipt)} onChange={event => { setSelected(event.target.value); setSource(null); setStatus(null); }}><option value="">选择来源</option>{records.map(record => <option key={record.id} value={record.id}>{record.title} · {record.cardOrder.length} 张卡片</option>)}</select></label>
-    <button className="hosted-quiet" disabled={busy || !selected} onClick={() => run(inspect)}><HarkIcon name="search" />检查来源</button>
+    <button className="hosted-quiet" disabled={busy || !selected} onClick={() => run(inspect)}><SurfaceIcon name="search" />检查来源</button>
     {source && <div className="hosted-migration-preview"><p>{source.record.cardOrder.length} 张卡片 · {source.definitions.length} 个卡片包 · {source.assets.length} 份可用原件</p>{source.missing.length > 0 && <p className="hosted-muted">有 {source.missing.length} 份原件不在此浏览器，需补齐后才能保存。</p>}</div>}
     {!receipt && source && status?.status !== "succeeded" && <button className="hosted-primary" disabled={busy} onClick={() => run(async () => { const requestId = newId("import"), current = await hostedClient.snapshot(spaceId), next = { requestId, sourceId: source.record.id }; setReceipt(next);
       let value: MigrationStatus;

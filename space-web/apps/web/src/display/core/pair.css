@@ -4,7 +4,7 @@
    Laid out in 1920×1080 design pixels and scaled as one unit (--screen-scale). */
 .vivic-pair {
   position: fixed; inset: 0; overflow: hidden; display: grid; place-items: center;
-  color: #f5f5f7; background: #141629; font-family: var(--hark-font, "GT Standard L", -apple-system, "PingFang SC", sans-serif);
+  color: #f5f5f7; background: #141629; font-family: var(--vh-font, "Inter", -apple-system, "PingFang SC", sans-serif);
   -webkit-font-smoothing: antialiased;
 }
 .vivic-pair *, .vivic-pair *::before, .vivic-pair *::after { box-sizing: border-box; }

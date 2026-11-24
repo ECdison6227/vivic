@@ -1,4 +1,4 @@
-/* Realtime voice (MOSS-Live): one glass capsule above the composer. Hark tokens. */
+/* Realtime voice (MOSS-Live): one glass capsule above the composer. Surface tokens. */
 /* Same footprint as the composer (512px) so switching modes does not jump. */
 .vivic-rt { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; max-width: 512px; margin: 0 auto; }
 

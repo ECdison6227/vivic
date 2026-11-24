@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { getSpeechSnapshot, setSpeechEnabled, setSpeechPreferences, SPEECH_VOICES, subscribeSpeech, type SpeechVoiceId } from "@/ai/speech";
@@ -24,12 +24,12 @@ export function CompactVoiceSettings({ connected, disabled, busy, onPreview }: {
         options={SPEECH_VOICES.map(item => ({ value: item.id, label: item.name }))}
         onChange={value => setSpeechPreferences({ voice: value as SpeechVoiceId })} />
         <Button variant="ghost" size="icon" aria-label={speech.kind === "preview" && (speech.loading || speech.playing) ? "停止试听" : "试听音色"}
-          disabled={locked || !connected} onClick={onPreview} data-vivic-tts-preview><HarkIcon name={speech.kind === "preview" && (speech.loading || speech.playing) ? "stop" : "play"} /></Button>
+          disabled={locked || !connected} onClick={onPreview} data-vivic-tts-preview><SurfaceIcon name={speech.kind === "preview" && (speech.loading || speech.playing) ? "stop" : "play"} /></Button>
       </div>
     </div>}
     {speech.enabled && !connected && voice.tts === "stepfun" && <p className="se-caption">连接 StepFun 后可生成语音；温柔女声的内置短句仍可使用。</p>}
     <details className="se-details" data-vivic-voice-options>
-      <summary>更多语音选项<HarkIcon name="chevron-down" /></summary>
+      <summary>更多语音选项<SurfaceIcon name="chevron-down" /></summary>
       <div className="se-detail-body">
         <label className="se-range">语速<span>{speech.preferences.speed.toFixed(1)}×</span><Input aria-label="语速" type="range" min="0.5" max="2" step="0.1" disabled={locked}
           value={speech.preferences.speed} onChange={event => setSpeechPreferences({ speed: Number(event.target.value) })} /></label>

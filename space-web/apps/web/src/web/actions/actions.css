@@ -1,36 +1,36 @@
 .web-home-actions { display: grid; gap: 8px; margin-bottom: 24px; }
-.web-action-card { position: relative; min-width: 0; border: 1px solid var(--hark-stroke); border-radius: 18px;
-  background: var(--hark-fill); }
-.web-action-card:hover, .web-action-card:focus-within { background: var(--hark-solid); }
+.web-action-card { position: relative; min-width: 0; border: 1px solid var(--vh-stroke); border-radius: 18px;
+  background: var(--vh-fill); }
+.web-action-card:hover, .web-action-card:focus-within { background: var(--vh-solid); }
 .web-action-main { display: grid; gap: 7px; width: 100%; padding: 10px 12px;
-  border: 0; border-radius: inherit; background: transparent; color: var(--hark-ink);
-  text-align: start; font: 500 14px/1.46 var(--hark-font); }
+  border: 0; border-radius: inherit; background: transparent; color: var(--vh-ink);
+  text-align: start; font: 500 14px/1.46 var(--vh-font); }
 .web-action-meta { display: flex; align-items: center; gap: 7px; padding-right: 32px; min-width: 0; }
-.web-action-verb { flex: none; border-radius: 9px; padding: 2px 6px; background: var(--hark-wash); font-size: 12px; }
-.web-action-source { display: inline-flex; align-items: center; gap: 4px; min-width: 0; color: var(--hark-secondary); font-size: 12px; }
+.web-action-verb { flex: none; border-radius: 9px; padding: 2px 6px; background: var(--vh-wash); font-size: 12px; }
+.web-action-source { display: inline-flex; align-items: center; gap: 4px; min-width: 0; color: var(--vh-secondary); font-size: 12px; }
 .web-action-source svg { flex: none; }
 .web-action-source span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .web-action-title { overflow-wrap: anywhere; }
-.web-action-expand { border: 0; border-radius: 9px; background: transparent; color: var(--hark-secondary); font: 500 12px/1.5 var(--hark-font); }
+.web-action-expand { border: 0; border-radius: 9px; background: transparent; color: var(--vh-secondary); font: 500 12px/1.5 var(--vh-font); }
 .web-action-expand { display: inline-flex; justify-self: start; align-items: center; gap: 6px; padding: 5px 8px; }
-.web-action-expand:hover { background: var(--hark-wash); color: var(--hark-ink); }
+.web-action-expand:hover { background: var(--vh-wash); color: var(--vh-ink); }
 .web-home-actions :disabled { cursor: default; opacity: .65; }
-.web-action-message { margin: 0; font: 400 13px/1.5 var(--hark-font); color: var(--hark-secondary); }
+.web-action-message { margin: 0; font: 400 13px/1.5 var(--vh-font); color: var(--vh-secondary); }
 .web-action-preview { display: grid; gap: 14px; overflow-wrap: anywhere; }
 .web-action-preview p { margin: 0; white-space: pre-wrap; }
 .web-action-preview dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 0; }
 .web-action-preview dd { margin: 0; }
-.web-action-preview fieldset { display: flex; flex-wrap: wrap; gap: 12px; border: 1px solid var(--hark-stroke); border-radius: 14px; }
+.web-action-preview fieldset { display: flex; flex-wrap: wrap; gap: 12px; border: 1px solid var(--vh-stroke); border-radius: 14px; }
 .web-action-preview label { display: inline-flex; gap: 4px; align-items: center; }
 .web-action-preview .web-pill { justify-self: end; }
 .web-action-heading { display: flex; align-items: center; justify-content: space-between; }
-.web-action-heading h2 { font: 600 13px/1.4 var(--hark-font); margin: 0; }
+.web-action-heading h2 { font: 600 13px/1.4 var(--vh-font); margin: 0; }
 .web-action-card[data-stack]::before, .web-action-card[data-stack]::after {
   content: ""; position: absolute; height: 12px; top: calc(100% - 8px); inset-inline: 14px;
-  border-radius: 0 0 16px 16px; background: var(--hark-wash); pointer-events: none;
+  border-radius: 0 0 16px 16px; background: var(--vh-wash); pointer-events: none;
 }
 .web-action-card[data-stack]::after { top: calc(100% - 4px); inset-inline: 26px; }
-.web-action-detail { padding: 16px 18px; background: var(--hark-agent); overflow-wrap: anywhere; }
-.web-action-detail h3 { margin: 10px 0 6px; font: 600 16px/1.4 var(--hark-font); }
-.web-action-detail p { margin: 0 0 12px; white-space: pre-wrap; font: 400 14px/1.45 var(--hark-font); }
+.web-action-detail { padding: 16px 18px; background: var(--vh-agent); overflow-wrap: anywhere; }
+.web-action-detail h3 { margin: 10px 0 6px; font: 600 16px/1.4 var(--vh-font); }
+.web-action-detail p { margin: 0 0 12px; white-space: pre-wrap; font: 400 14px/1.45 var(--vh-font); }
 .web-action-detail a { text-decoration: none; margin-right: 8px; }

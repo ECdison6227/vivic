@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { type CardRecord, type HostedSpaceCommand, type HostedSpaceCommandRequest, type HostedSpaceSnapshot, type HostedSpaceSummary, type HostedReminderNotice } from "@vivic/contracts";
-import { HarkIcon, HarkSurface, HarkTabs } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon, Surface, SurfaceTabs } from "@/components/surface/SurfacePrimitives";
 import { AtmosphereBackground } from "@/components/atmosphere/AtmosphereBackground";
 import { DARK_PALETTE_IDS, LIGHT_PALETTE_IDS, paletteFor, type DarkPaletteId, type LightPaletteId, type PaletteId } from "@/components/atmosphere/palettes";
 import { useSystemReducedMotion } from "@/motion/useMotionVisibility";
@@ -45,9 +45,9 @@ export function HostedWorkspace() {
     else { setLightPalette(id as LightPaletteId); writeLocal("vivic.hosted.palette.light", id); }
   }, []);
   useEffect(() => { const controller = new AbortController(); void hostedClient.session(controller.signal).then(setSession).catch(error => { if (!controller.signal.aborted) setError(errorMessage(error)); }); return () => controller.abort(); }, []);
-  return <div className={`hosted-root vh-hark${theme === "dark" ? " dark" : ""}`} data-theme={theme} data-appearance={theme}>
+  return <div className={`hosted-root vh-surface${theme === "dark" ? " dark" : ""}`} data-theme={theme} data-appearance={theme}>
     <AtmosphereBackground theme={theme} palette={palette} paused={reducedMotion} className="hosted-atmosphere" layer="background" />
-    {!session ? <main className="hosted-auth"><HarkSurface className="hosted-auth-card"><h1>Vivic</h1><p role="status">{error || "正在连接…"}</p>{error && <button className="hosted-primary" onClick={() => void refreshSession().catch(error => setError(errorMessage(error)))}>重新连接</button>}</HarkSurface></main>
+    {!session ? <main className="hosted-auth"><Surface className="hosted-auth-card"><h1>Vivic</h1><p role="status">{error || "正在连接…"}</p>{error && <button className="hosted-primary" onClick={() => void refreshSession().catch(error => setError(errorMessage(error)))}>重新连接</button>}</Surface></main>
       : !session.authenticated || !session.user ? <HostedAuth onConnected={refreshSession} />
         : <HostedSessionArea key={session.user.id} session={session} theme={theme} palette={palette} onTheme={changeTheme} onPalette={changePalette} onLogout={logout} />}
   </div>;
@@ -68,7 +68,7 @@ function HostedSessionArea({ session, theme, palette, onTheme, onPalette, onLogo
   }, [spaceId, accept, onLogout]);
   useEffect(() => { if (spaceId) void refresh(); }, [spaceId, refresh]);
   return snapshot ? <HostedDefinitions key={`${session.user!.id}:${spaceId}`} enabled={snapshot.space.cards.some(card => card.type === "ExtensionCard")}><HostedAssetProvider spaceId={spaceId} onSnapshot={accept}><HostedWorkspaceView key={spaceId} session={session} initialSnapshot={snapshot} spaces={spaces} theme={theme} palette={palette} onTheme={onTheme} onPalette={onPalette} onLogout={onLogout} onSnapshot={accept} onChooseSpace={chooseSpace} error={error} /></HostedAssetProvider></HostedDefinitions>
-    : <main className="hosted-auth"><HarkSurface className="hosted-auth-card"><h1>你的 Space</h1><p role="status">{error || "正在读取…"}</p>{error && <button className="hosted-primary" onClick={() => void refresh()}>重试</button>}</HarkSurface></main>;
+    : <main className="hosted-auth"><Surface className="hosted-auth-card"><h1>你的 Space</h1><p role="status">{error || "正在读取…"}</p>{error && <button className="hosted-primary" onClick={() => void refresh()}>重试</button>}</Surface></main>;
 }
 function SpacePicker({ spaces, spaceId, title, onChoose }: { spaces: HostedSpaceSummary[]; spaceId: string; title: string; onChoose(id: string): void }) {
   const [open, setOpen] = useState(false), [mounted, setMounted] = useState(false);
@@ -101,10 +101,10 @@ function SpacePicker({ spaces, spaceId, title, onChoose }: { spaces: HostedSpace
     return () => { cancelAnimationFrame(frame); document.removeEventListener("pointerdown", onPointer); document.removeEventListener("keydown", onKey); };
   }, [open, mounted]);
   return <div className="hosted-space-select" ref={root}>
-    <HarkIcon name="apps" /><button ref={trigger} type="button" className="hosted-space-trigger" aria-haspopup="listbox" aria-expanded={open} aria-controls="hosted-space-list" onClick={() => setOpen(value => !value)}><span>{current}</span><HarkIcon name="down" /></button>
-    {mounted && <HarkSurface as="div" id="hosted-space-list" ref={list} className="hosted-menu hosted-space-menu" role="listbox" aria-label="选择 Space">
-      {spaces.map(space => <button key={space.id} type="button" role="option" aria-selected={space.id === spaceId} onClick={() => { onChoose(space.id); setOpen(false); trigger.current?.focus(); }}><HarkIcon name={space.id === spaceId ? "check" : "apps"} />{space.title}</button>)}
-    </HarkSurface>}
+    <SurfaceIcon name="apps" /><button ref={trigger} type="button" className="hosted-space-trigger" aria-haspopup="listbox" aria-expanded={open} aria-controls="hosted-space-list" onClick={() => setOpen(value => !value)}><span>{current}</span><SurfaceIcon name="down" /></button>
+    {mounted && <Surface as="div" id="hosted-space-list" ref={list} className="hosted-menu hosted-space-menu" role="listbox" aria-label="选择 Space">
+      {spaces.map(space => <button key={space.id} type="button" role="option" aria-selected={space.id === spaceId} onClick={() => { onChoose(space.id); setOpen(false); trigger.current?.focus(); }}><SurfaceIcon name={space.id === spaceId ? "check" : "apps"} />{space.title}</button>)}
+    </Surface>}
   </div>;
 }
 function visibleReminders(reminders: HostedReminderNotice[], now = Date.now()) {
@@ -133,10 +133,10 @@ function ReminderPopover({ reminders }: { reminders: HostedReminderNotice[] }) {
   }, [open, mounted]);
   if (!current.length) return null;
   return <div className="hosted-reminder-anchor" ref={root}>
-    <button ref={trigger} type="button" className="hosted-reminder" aria-expanded={open} aria-controls="hosted-reminder-list" onClick={() => setOpen(value => !value)}><HarkIcon name="schedule" />提醒 · {current.length}</button>
-    {mounted && <HarkSurface as="div" id="hosted-reminder-list" className="hosted-reminder-menu" role="dialog" aria-label="提醒">
+    <button ref={trigger} type="button" className="hosted-reminder" aria-expanded={open} aria-controls="hosted-reminder-list" onClick={() => setOpen(value => !value)}><SurfaceIcon name="schedule" />提醒 · {current.length}</button>
+    {mounted && <Surface as="div" id="hosted-reminder-list" className="hosted-reminder-menu" role="dialog" aria-label="提醒">
       <div className="hosted-inbox">{current.map(reminder => <article key={reminder.id}><p>{reminder.text}</p><time className="hosted-muted" dateTime={reminder.firedAt}>{new Date(reminder.firedAt).toLocaleString()}</time></article>)}</div>
-    </HarkSurface>}
+    </Surface>}
   </div>;
 }
 function HostedWorkspaceView({ session, initialSnapshot, spaces, theme, palette, onTheme, onPalette, onLogout, onSnapshot, onChooseSpace, error }: {
@@ -248,31 +248,31 @@ function HostedWorkspaceView({ session, initialSnapshot, spaces, theme, palette,
   const focusCard = (id: string) => { setPage("space"); setFocusedId(id); setTimeout(() => { const element = document.getElementById(`hosted-card-${id}`); element?.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" }); element?.focus({ preventScroll: true }); }, 50); };
   return <main className="hosted-workspace" data-page={page}>
     <header className="hosted-header"><SpacePicker spaces={spaces} spaceId={spaceId} title={snapshot.space.title} onChoose={onChooseSpace} />
-      <HarkTabs<"space" | "chat"> label="工作区页面" value={page} tabs={[{ id: "space", label: "Space" }, { id: "chat", label: "聊天" }]} onChange={setPage} />
-      <button className="hark-icon-button" aria-label="设置" onClick={() => setSettings(true)}><HarkIcon name="gear" /></button></header>
+      <SurfaceTabs<"space" | "chat"> label="工作区页面" value={page} tabs={[{ id: "space", label: "Space" }, { id: "chat", label: "聊天" }]} onChange={setPage} />
+      <button className="surface-icon-button" aria-label="设置" onClick={() => setSettings(true)}><SurfaceIcon name="gear" /></button></header>
     <div className="hosted-main"><section className="hosted-space-panel" aria-label={snapshot.space.title} inert={page !== "space"}>
       <div className="hosted-orb" aria-hidden="true"><SiriOrb size="224px" animationDuration={24} reducedMotion={reduceMotion} /></div>
       <div className="hosted-space-toolbar"><h1>{snapshot.space.title}</h1><div className="hosted-toolbar-actions">
-        <button className="hark-icon-button" aria-label="整理卡片" disabled={busy} onClick={() => void command({ type: "canvas.arrange" })}><HarkIcon name="apps" /></button><button className="hark-icon-button" aria-label="撤销" disabled={busy} onClick={() => void command({ type: "history.undo" })}><HarkIcon name="back" /></button><button className="hark-icon-button" aria-label="重做" disabled={busy} onClick={() => void command({ type: "history.redo" })}><HarkIcon name="next" /></button></div></div>
+        <button className="surface-icon-button" aria-label="整理卡片" disabled={busy} onClick={() => void command({ type: "canvas.arrange" })}><SurfaceIcon name="apps" /></button><button className="surface-icon-button" aria-label="撤销" disabled={busy} onClick={() => void command({ type: "history.undo" })}><SurfaceIcon name="back" /></button><button className="surface-icon-button" aria-label="重做" disabled={busy} onClick={() => void command({ type: "history.redo" })}><SurfaceIcon name="next" /></button></div></div>
       <Suspense fallback={<p className="hosted-panel-loading" role="status">正在载入 Space…</p>}><HostedCardBoard cards={snapshot.space.cards.filter(card => { const entry = { record: card } as CardState; return reminderVisible(entry) || card.id === focusedId && !completedCountdown(entry); })} version={snapshot.space.version} theme={theme} busy={busy} focusedId={focusedId} notice={visibleNotice} onCommand={command} onFocus={setFocusedId} /></Suspense>
     </section><section className="hosted-chat-panel" inert={page !== "chat"} aria-label="任务反馈"><div className="hosted-chat-scroll"><div className="hosted-chat-column">
       {!feedback.length && <div className="hosted-chat-empty"><h2>有什么想放进 Space？</h2><p className="hosted-muted">结果保存在 Space，聊天里保留进度和卡片引用。</p></div>}
       {feedback.map(item => { const quietSuccess = quietTaskSuccess(item.task), hasReferences = Boolean(item.task.createdCardIds?.length || item.task.focusCardId);
-        return <div className="hosted-feedback" key={item.id}>{item.input && <HarkSurface className="hosted-message hosted-message-user">{item.input}</HarkSurface>}
-          {(!quietSuccess || hasReferences) && <HarkSurface className="hosted-message hosted-message-agent">
+        return <div className="hosted-feedback" key={item.id}>{item.input && <Surface className="hosted-message hosted-message-user">{item.input}</Surface>}
+          {(!quietSuccess || hasReferences) && <Surface className="hosted-message hosted-message-agent">
             {item.task.status !== "succeeded" && <span className="hosted-task-status" data-status={item.task.status}>{item.task.status === "failed" ? "未完成" : item.task.status === "cancelled" ? "已取消" : item.task.status === "unknown" ? "结果待确认" : item.task.status === "awaiting_clarification" ? "需要补充" : "处理中"}</span>}
             {!quietSuccess && <p>{item.task.message}</p>}
-            {item.task.createdCardIds?.map(id => <button className="hosted-card-reference" key={id} onClick={() => focusCard(id)}><HarkIcon name="card" />在 Space 查看<HarkIcon name="next" /></button>)}
-            {item.task.focusCardId && <button className="hosted-card-reference" onClick={() => focusCard(item.task.focusCardId!)}><HarkIcon name="card" />打开找到的卡片<HarkIcon name="next" /></button>}
-            {item.task.status === "awaiting_clarification" && <button className="hosted-card-reference" onClick={() => { setContinuation(item.id); inputFocus(); }}><HarkIcon name="reply" />补充这个问题</button>}
+            {item.task.createdCardIds?.map(id => <button className="hosted-card-reference" key={id} onClick={() => focusCard(id)}><SurfaceIcon name="card" />在 Space 查看<SurfaceIcon name="next" /></button>)}
+            {item.task.focusCardId && <button className="hosted-card-reference" onClick={() => focusCard(item.task.focusCardId!)}><SurfaceIcon name="card" />打开找到的卡片<SurfaceIcon name="next" /></button>}
+            {item.task.status === "awaiting_clarification" && <button className="hosted-card-reference" onClick={() => { setContinuation(item.id); inputFocus(); }}><SurfaceIcon name="reply" />补充这个问题</button>}
             {running(item.task) && <div className="hosted-inline-actions"><button className="hosted-quiet" onClick={() => void queryPending([{ id: item.id, kind: "task" }])}>查询状态</button><button className="hosted-quiet" onClick={() => void hostedClient.cancelTask(spaceId, item.id).then(receiveTask).catch(error => setNotice(errorMessage(error)))}>取消任务</button></div>}
-          </HarkSurface>}
+          </Surface>}
         </div>;
       })}
     </div></div></section></div>
     <footer className="hosted-footer"><div className="hosted-notices" aria-live="polite">{(visibleNotice || error) && <span>{visibleNotice || error}</span>}
       {snapshot.reminders.length > 0 && <ReminderPopover reminders={snapshot.reminders} />}{continuation && <span className="hosted-continuation">正在补充上一个问题<button className="hosted-quiet" onClick={() => setContinuation(null)}>取消</button></span>}{draft.trim().length > 500 && <span className="hosted-error">每次最多 500 字，草稿已保留（{draft.trim().length} 字）。</span>}</div>
-      <form className="hosted-composer-form" onSubmit={event => { event.preventDefault(); void submit(); }}><HarkSurface className="hosted-composer"><textarea rows={1} value={draft} aria-label="告诉 Vivic" placeholder="告诉 Vivic…" onChange={event => { draftRevision.current++; setDraft(event.target.value); }} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !composing.current && event.keyCode !== 229) { event.preventDefault(); void submit(); } }} /><button className="hark-icon-button hosted-voice-button" type="button" aria-label="语音" onClick={() => setVoice(true)}><HarkIcon name="mic" /></button><button className="hosted-send hark-icon-button" type="submit" aria-label="发送" disabled={!draft.trim() || draft.trim().length > 500 || taskBusy || busy}><HarkIcon name="up" /></button></HarkSurface></form>
+      <form className="hosted-composer-form" onSubmit={event => { event.preventDefault(); void submit(); }}><Surface className="hosted-composer"><textarea rows={1} value={draft} aria-label="告诉 Vivic" placeholder="告诉 Vivic…" onChange={event => { draftRevision.current++; setDraft(event.target.value); }} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !composing.current && event.keyCode !== 229) { event.preventDefault(); void submit(); } }} /><button className="surface-icon-button hosted-voice-button" type="button" aria-label="语音" onClick={() => setVoice(true)}><SurfaceIcon name="mic" /></button><button className="hosted-send surface-icon-button" type="submit" aria-label="发送" disabled={!draft.trim() || draft.trim().length > 500 || taskBusy || busy}><SurfaceIcon name="up" /></button></Surface></form>
     </footer>
     {settings && <Suspense fallback={<div role="status">正在载入设置…</div>}><HostedSettings session={session} snapshot={snapshot} theme={theme} palette={palette} onTheme={onTheme} onPalette={onPalette} onClose={() => setSettings(false)} onLogout={onLogout} onImport={() => setMigration(true)} /></Suspense>}
     {voice && <Suspense fallback={<div role="status">正在载入语音…</div>}><HostedVoice onClose={() => setVoice(false)} onInsert={text => { draftRevision.current++; setDraft(current => `${current}${current.trim() ? "\n" : ""}${text}`); }} /></Suspense>}

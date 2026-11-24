@@ -1,4 +1,4 @@
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -90,13 +90,13 @@ export function ImageAttachment({ disabled = false, ownerKey, resetKey, onChange
           if (files.length) void select(files);
         }} />
       {children ? <button type="button" className={menuTrigger ? "vivic-menu-action" : "vivic-composer-icon"} disabled={disabled} onClick={() => input.current?.click()}
-        aria-label="添加图片" title="添加图片（也可粘贴或拖入）"><HarkIcon name={menuTrigger ? "photo" : "add"} size={18} />{menuTrigger && "添加图片"}</button>
+        aria-label="添加图片" title="添加图片（也可粘贴或拖入）"><SurfaceIcon name={menuTrigger ? "photo" : "add"} size={18} />{menuTrigger && "添加图片"}</button>
         : <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => input.current?.click()}>
-          <HarkIcon name="photo" className="h-4 w-4" aria-hidden="true" />添加图片
+          <SurfaceIcon name="photo" className="h-4 w-4" aria-hidden="true" />添加图片
         </Button>}
     </>,
     remove: (preview || processing) ? <Button type="button" variant="ghost" size="sm" onClick={clear} aria-label="取消图片附件" className={children ? "vivic-chip" : undefined}>
-      <HarkIcon name="close" className="h-4 w-4" aria-hidden="true" />{processing ? "取消处理" : "移除"}
+      <SurfaceIcon name="close" className="h-4 w-4" aria-hidden="true" />{processing ? "取消处理" : "移除"}
     </Button> : null,
     preview: preview ? <img src={preview.previewUrl} alt="待发送图片预览" className={children ? "vivic-attachment-thumb" : "mt-2 max-h-40 max-w-full rounded-md object-contain"} /> : null,
     status: <>

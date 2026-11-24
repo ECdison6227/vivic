@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { CanvasCardSurface } from "@/canvas/CanvasCardSurface";
 import { CoreCardView } from "@/cards/CoreCardView";
 import { toDisplayCard, type DisplayCard } from "@/display/core/board";
@@ -187,8 +187,8 @@ export function HomePanels({ api, cards, version, build, onBuilt, open, reply, c
               <WebCardBody card={card} listPageSize={4} api={api} onUpdate={onUpdate} />
               {details.get(card.id)?.refreshing && <small className="web-panel-refreshing" role="status">正在刷新</small>}
               <div className="web-panel-buttons">
-                <button type="button" className="hark-icon-button" aria-label={`展开 ${title}`} onClick={event => open(card.id, event.currentTarget, card)}><HarkIcon name="expand" size={15} /></button>
-                {active ? <button type="button" ref={moveButton} className="hark-icon-button web-panel-grip" aria-label={`移动 ${title}，使用方向键或拖动`}
+                <button type="button" className="surface-icon-button" aria-label={`展开 ${title}`} onClick={event => open(card.id, event.currentTarget, card)}><SurfaceIcon name="expand" size={15} /></button>
+                {active ? <button type="button" ref={moveButton} className="surface-icon-button web-panel-grip" aria-label={`移动 ${title}，使用方向键或拖动`}
                   onKeyDown={event => {
                     const step = ["ArrowUp", "ArrowLeft"].includes(event.key) ? -1 : ["ArrowDown", "ArrowRight"].includes(event.key) ? 1 : 0;
                     if (!step) return;
@@ -198,8 +198,8 @@ export function HomePanels({ api, cards, version, build, onBuilt, open, reply, c
                   }} onClick={event => {
                     if (event.detail && draggedGrip.current) return;
                     setMoving(undefined); restoreMenuFocus(card.id);
-                  }}><HarkIcon name="list" size={17} /></button>
-                  : <button type="button" className="hark-icon-button" aria-label={`面板操作 ${title}`} onClick={event => choose(card.id, event.currentTarget)}><HarkIcon name="more" /></button>}
+                  }}><SurfaceIcon name="list" size={17} /></button>
+                  : <button type="button" className="surface-icon-button" aria-label={`面板操作 ${title}`} onClick={event => choose(card.id, event.currentTarget)}><SurfaceIcon name="more" /></button>}
               </div>
             </CanvasCardSurface>
           </motion.article>;
@@ -207,7 +207,7 @@ export function HomePanels({ api, cards, version, build, onBuilt, open, reply, c
       </AnimatePresence>
     </div>
     {action.error && !selection && <p role="alert">{action.error}</p>}
-    <button className="web-create-panel" type="button" onClick={() => { setMoving(undefined); create(); }}><HarkIcon name="add" size={17} />创建一个新面板</button>
+    <button className="web-create-panel" type="button" onClick={() => { setMoving(undefined); create(); }}><SurfaceIcon name="add" size={17} />创建一个新面板</button>
     {selection && selected && <WebOverlay title={selected.record.displayProps.title} className={selection.mode === "menu" ? "web-lift-overlay" : "web-lift-overlay web-centered-overlay"}
       close={() => { if (!action.busy) setSelection(undefined); }}>
       {selection.mode === "menu" ? <div className="web-lift-content" style={{
@@ -216,11 +216,11 @@ export function HomePanels({ api, cards, version, build, onBuilt, open, reply, c
         <CanvasCardSurface record={selected.record} className="web-panel-lift-card"><CoreCardView card={selected.record} listPageSize={4} /></CanvasCardSurface>
         <div className="web-pop-menu">
           <small>{lastUpdate(panel?.updated_at ?? selected.updatedAt)}</small>
-          <button type="button" autoFocus onClick={() => quote(selected)}><HarkIcon name="reply" />回复</button>
-          <button type="button" disabled={action.busy || panel?.refreshing} onClick={() => reload(selected)}><HarkIcon name="refresh" />刷新</button>
-          <button type="button" onClick={() => setSelection({ ...selection, mode: "info" })}><HarkIcon name="info" />更多信息</button>
-          <button type="button" disabled={all.length < 2} onClick={() => { setSelection(undefined); setMoving(selected.id); }}><HarkIcon name="list" />移动</button>
-          <button type="button" className="web-danger" onClick={() => setSelection({ ...selection, mode: "remove" })}><HarkIcon name="trash" />删除</button>
+          <button type="button" autoFocus onClick={() => quote(selected)}><SurfaceIcon name="reply" />回复</button>
+          <button type="button" disabled={action.busy || panel?.refreshing} onClick={() => reload(selected)}><SurfaceIcon name="refresh" />刷新</button>
+          <button type="button" onClick={() => setSelection({ ...selection, mode: "info" })}><SurfaceIcon name="info" />更多信息</button>
+          <button type="button" disabled={all.length < 2} onClick={() => { setSelection(undefined); setMoving(selected.id); }}><SurfaceIcon name="list" />移动</button>
+          <button type="button" className="web-danger" onClick={() => setSelection({ ...selection, mode: "remove" })}><SurfaceIcon name="trash" />删除</button>
         </div>
       </div> : <div className="web-panel-dialog">
         {selection.mode === "info" ? <>

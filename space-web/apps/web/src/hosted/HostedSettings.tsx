@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { HostedSpaceSnapshot } from "@vivic/contracts";
 import { ATMOSPHERE_PALETTES, DARK_PALETTE_IDS, LIGHT_PALETTE_IDS, type PaletteId } from "@/components/atmosphere/palettes";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { HostedDialog } from "./HostedDialog";
 import { errorMessage, HostedApiError, hostedClient, hostedRequest, type HostedDevice, type HostedSession } from "./client";
 import { useHostedAssets } from "@/hostedAssets/HostedAssets";
@@ -54,11 +54,11 @@ export function HostedSettings({ session, snapshot, theme, palette, onTheme, onP
     <HostedCardPackages />
     <section><h3>数据</h3><div className="hosted-setting-row"><span>原件</span><button className="hosted-quiet" onClick={() => { onClose(); setTimeout(() => assets.manageAssets(), 0); }}>管理</button></div><div className="hosted-setting-row"><span>旧浏览器数据</span><button className="hosted-quiet" onClick={() => { onClose(); setTimeout(onImport, 0); }}>导入此浏览器旧 Space</button></div><div className="hosted-setting-row"><span>当前 Space</span><button className="hosted-quiet" disabled={!snapshot} onClick={() => {
       if (!snapshot) return; const url = URL.createObjectURL(new Blob([JSON.stringify(snapshot.space, null, 2)], { type: "application/json" })); const anchor = document.createElement("a"); anchor.href = url; anchor.download = "vivic-space.json"; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }}><HarkIcon name="download" />导出</button></div></section>
+    }}><SurfaceIcon name="download" />导出</button></div></section>
     <section><h3>设备授权</h3><div className="hosted-setting-row"><span>{session.user?.username}</span><button className="hosted-quiet" disabled={busy} onClick={() => { setPair(null); run(async revision => { const value = await hostedClient.pair(); if (current(revision)) setPair(value); }); }}>生成设备码</button></div>
       {pair && <div className="hosted-pair"><label>在另一台设备输入<input readOnly value={pair.code} aria-label="设备码" /></label><p className="hosted-muted">有效至 {new Date(pair.expiresAt).toLocaleTimeString()}。输入后需在新设备点击「授权此设备」。</p><button className="hosted-quiet" onClick={() => setPair(null)}>收起</button></div>}
       {devices.map(device => <div className="hosted-setting-row" key={device.id}><span>{device.name}{device.id === session.device?.id ? " · 此设备" : ""}</span><button className="hosted-quiet" disabled={busy} onClick={() => run(async revision => { await hostedClient.revokeDevice(device.id); if (!current(revision)) return; if (device.id === session.device?.id) expire(); else if (await refresh(revision) && current(revision)) setMessage("已撤销设备授权。"); })}>撤销</button></div>)}
-      <button className="hosted-quiet" disabled={busy} onClick={() => run(async revision => { await hostedClient.logout(); if (current(revision)) expire(); })}><HarkIcon name="sign-out" />退出登录</button>
+      <button className="hosted-quiet" disabled={busy} onClick={() => run(async revision => { await hostedClient.logout(); if (current(revision)) expire(); })}><SurfaceIcon name="sign-out" />退出登录</button>
     </section>{message && <p role="status" className="hosted-muted">{message}</p>}
   </div></HostedDialog>;
 }

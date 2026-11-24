@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { MotionConfig } from "motion/react";
 import { ScreenCanvas } from "@/canvas/ScreenCanvas";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { VivicCloud } from "@/components/vivic/VivicCloud";
 import { type DisplayCard } from "@/display/core/board";
 import { startDisplaySession } from "@/display/core/displaySession";
@@ -22,7 +22,7 @@ import { WebSettings } from "./settings/WebSettings";
 import { useWebTheme } from "./settings/useWebTheme";
 import { initialWorkspace, workspaceReducer } from "./workspaceState";
 import "@/display/screen/screen.css";
-import "@/control/hark-control.css";
+import "@/control/surface-control.css";
 import { ProjectApi } from "./projects/projectApi";
 import { useProjectRequest } from "./projects/useProjectRequest";
 import { AllCards, ChatSearch } from "./projects/ProjectNavigation";
@@ -99,7 +99,7 @@ export function Workspace({ base, token, onUnauthorized }: Session) {
     onRemoved: removeCard,
     onPersistent: ids => dispatch({ type: "persistent", ids }),
     onAction: () => {},
-    // The Hark-style web app is not a screen: reply cards live in the conversation, Vivic Space shows the stage.
+    // The web workspace is not a screen: reply cards live in the conversation, Vivic Space shows the stage.
   }), [base, token, onUnauthorized, removeCard]);
   const cardTitles = useMemo(() => new Map([...state.cards].map(([id, card]) => [id, card.record.displayProps.title])), [state.cards]);
   const view = screenView(state, false);
@@ -124,8 +124,8 @@ export function Workspace({ base, token, onUnauthorized }: Session) {
     if (!cards.length) return null;
     return <div className="web-chat-cards">
       <ScreenCanvas responsive layer="stage" nodes={projectPage(cards, false)} open={id => openReader(id, messageId)}
-        renderActions={id => <button type="button" className="hark-icon-button web-card-expand" aria-label={`展开 ${cardTitles.get(id) ?? "卡片"}`}
-          title="展开" onClick={event => openReader(id, messageId, event.currentTarget)}><HarkIcon name="expand" size={15} /></button>} />
+        renderActions={id => <button type="button" className="surface-icon-button web-card-expand" aria-label={`展开 ${cardTitles.get(id) ?? "卡片"}`}
+          title="展开" onClick={event => openReader(id, messageId, event.currentTarget)}><SurfaceIcon name="expand" size={15} /></button>} />
     </div>;
   };
   const readingCard = reading && (state.cards.get(reading.id) ?? reading.fallback);
@@ -136,11 +136,11 @@ export function Workspace({ base, token, onUnauthorized }: Session) {
       : { kind: "card", input: { replyTo: { cardId: reading.id } } }),
   } : undefined;
 
-  return <main className="vh-hark web-space web-hark" data-appearance={theme} data-home={homeOpen ? "open" : "closed"}>
+  return <main className="vh-surface web-space web-surface" data-appearance={theme} data-home={homeOpen ? "open" : "closed"}>
     <BackgroundLayer theme={theme} staticBackdrop={reduced} />
     <header className="web-top">
       <button ref={homeButton} className="web-round web-home-button" aria-label={homeOpen ? "折叠首页" : "展开首页"} aria-pressed={homeOpen} title="首页"
-        onClick={() => setDesktopHomeOpen(!homeOpen)}><HarkIcon name="home" />
+        onClick={() => setDesktopHomeOpen(!homeOpen)}><SurfaceIcon name="home" />
         <span className="web-online" role="status" data-connected={connected} title={connected ? "已连接" : "正在连接…"}>
           <span className="web-sr-only">{connected ? "已连接" : "正在连接…"}</span></span></button>
       {!homeOpen && <HomeClock />}
@@ -149,7 +149,7 @@ export function Workspace({ base, token, onUnauthorized }: Session) {
         <button type="button" aria-current={homeOpen ? "page" : undefined} onClick={() => setMobileHomeOpen(true)}>主页</button>
         <button type="button" aria-current={!homeOpen ? "page" : undefined} onClick={() => setMobileHomeOpen(false)}>聊天</button>
       </nav>
-      <button className="web-pill web-search-pill" aria-label="搜索对话" onClick={() => setPanel("search")}><HarkIcon name="search" size={15} /><span>搜索</span></button>
+      <button className="web-pill web-search-pill" aria-label="搜索对话" onClick={() => setPanel("search")}><SurfaceIcon name="search" size={15} /><span>搜索</span></button>
       <button ref={settingsButton} type="button" className="web-round web-avatar" aria-label="设置" title="设置" aria-haspopup="dialog"
         onClick={() => setSettingsOpen(true)}>
         <VivicCloud size={40} disc />

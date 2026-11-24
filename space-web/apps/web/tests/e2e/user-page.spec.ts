@@ -116,7 +116,7 @@ test("a numbered choice can be tapped or cancelled from the input area", async (
   await expect(page.locator("[data-vivic-command-feedback]")).toHaveText("已取消选择");
 });
 
-test("a palette choice changes the shared Hark sky tint on Display, user page and settings at once", async ({ page, context }, info) => {
+test("a palette choice changes the shared sky tint on Display, user page and settings at once", async ({ page, context }, info) => {
   await page.goto("/control");
   await expect(root(page)).toHaveAttribute("data-vivic-owner", "owner");
   // Auto follows local time; select a fixed theme before checking the palette.
@@ -130,7 +130,7 @@ test("a palette choice changes the shared Hark sky tint on Display, user page an
   await expect(root(page)).toHaveAttribute("data-appearance", "dark");
   await expect(atmosphere(page).locator("canvas")).toHaveCount(0);
   await expect(displayBackground.locator("canvas")).toHaveCount(0);
-  await expect(displayBackground.locator("[data-hark-sky=source-shader-frozen]")).toHaveCount(1);
+  await expect(displayBackground.locator("[data-surface-sky=static-backdrop]")).toHaveCount(1);
   const settings = page.locator("[data-vivic-background-settings]");
   const backgroundOptions = settings.locator(":scope > details").first();
   await backgroundOptions.locator(":scope > summary").click();

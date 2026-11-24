@@ -43,9 +43,9 @@
   height: 28px;
   padding: 0 12px;
   border-radius: 999px;
-  background: var(--hark-ink, #1d1d1f);
-  color: var(--hark-on-fill, #fff);
-  font: 500 13px/28px var(--hark-font, inherit);
+  background: var(--vh-ink, #1d1d1f);
+  color: var(--vh-on-fill, #fff);
+  font: 500 13px/28px var(--vh-font, inherit);
   pointer-events: none;
   translate: -100% 0;
 }

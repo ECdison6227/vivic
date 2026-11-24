@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { HarkBackdrop, HarkIcon, HarkSurface } from "@/components/hark/HarkPrimitives";
+import { SurfaceBackdrop, SurfaceIcon, Surface } from "@/components/surface/SurfacePrimitives";
 import { hostedAndroidBridge, parseServiceOrigin } from "./origin";
 import "./bootstrap.css";
 
@@ -25,16 +25,16 @@ export function HostedBootstrap() {
     try { bridge.connectSpace(confirmed); }
     catch { inFlight.current = false; setConnecting(false); setMessage("未能打开连接确认，请重试。"); }
   };
-  return <main className="hosted-bootstrap vh-hark" data-theme="light"><HarkBackdrop theme="light" /><HarkSurface as="section" className="hosted-bootstrap-card">
+  return <main className="hosted-bootstrap vh-surface" data-theme="light"><SurfaceBackdrop theme="light" /><Surface as="section" className="hosted-bootstrap-card">
     <span className="hosted-bootstrap-brand">Vivic</span><h1>连接你的 Space</h1>
     {!confirmed ? <form onSubmit={event => { event.preventDefault(); setMessage(""); try { setConfirmed(parseServiceOrigin(input)); } catch (error) { setMessage(error instanceof Error ? error.message : "服务地址无效。"); } }}>
       <label htmlFor="hosted-service-origin">服务地址</label><input id="hosted-service-origin" type="url" inputMode="url" value={input} onChange={event => setInput(event.target.value)} placeholder="https://space.example.com" autoCapitalize="none" autoCorrect="off" autoComplete="url" spellCheck={false} required aria-describedby="hosted-service-hint" />
-      <p id="hosted-service-hint" className="hosted-bootstrap-hint">输入你使用的 Vivic 服务域名。账号、设备码和模型连接在服务页面填写。</p><button className="hosted-bootstrap-primary" type="submit" disabled={!input.trim()}>检查地址<HarkIcon name="next" /></button>
+      <p id="hosted-service-hint" className="hosted-bootstrap-hint">输入你使用的 Vivic 服务域名。账号、设备码和模型连接在服务页面填写。</p><button className="hosted-bootstrap-primary" type="submit" disabled={!input.trim()}>检查地址<SurfaceIcon name="next" /></button>
     </form> : <div className="hosted-bootstrap-confirm"><p className="hosted-bootstrap-hint">将连接到这个服务</p><strong>{confirmed}</strong>
-      {bridge ? <button className="hosted-bootstrap-primary" disabled={connecting} onClick={connect}>{connecting ? "等待确认…" : "确认并连接"}<HarkIcon name="link" /></button>
-        : <><p className="hosted-bootstrap-hint">当前没有 App 连接桥。网页版请直接打开服务地址。</p><a className="hosted-bootstrap-primary" href={`${confirmed}/remote/`} target="_blank" rel="noopener noreferrer">打开服务页面<HarkIcon name="link-out" /></a></>}
+      {bridge ? <button className="hosted-bootstrap-primary" disabled={connecting} onClick={connect}>{connecting ? "等待确认…" : "确认并连接"}<SurfaceIcon name="link" /></button>
+        : <><p className="hosted-bootstrap-hint">当前没有 App 连接桥。网页版请直接打开服务地址。</p><a className="hosted-bootstrap-primary" href={`${confirmed}/remote/`} target="_blank" rel="noopener noreferrer">打开服务页面<SurfaceIcon name="link-out" /></a></>}
       <button className="hosted-bootstrap-quiet" disabled={connecting} onClick={() => { setConfirmed(null); setMessage(""); }}>修改地址</button>
     </div>}
     {message && <p className="hosted-bootstrap-message" role="status">{message}</p>}
-  </HarkSurface></main>;
+  </Surface></main>;
 }

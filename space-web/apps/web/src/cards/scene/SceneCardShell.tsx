@@ -4,13 +4,13 @@ import type { CardRecord } from "@/contracts";
 import { SCENE_CARD_KICKERS } from "./sceneMeta";
 import { useCardMode } from "./cardContext";
 import "./sceneCards.css";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 
 export type BadgeTone = "accent" | "positive" | "caution" | "danger" | "neutral";
 
 // D semantic mapping to retained source glyphs. Weather, chart types and other
 // domain symbols without a source equivalent retain the existing Lucide assets.
-const HARK_SCENE_GLYPHS: Partial<Record<CardRecord["type"], string>> = {
+const SURFACE_SCENE_GLYPHS: Partial<Record<CardRecord["type"], string>> = {
   TravelOffersCard: "search", ExtensionCard: "apps", TodoCard: "list", NoteCard: "file", FileCard: "file",
   SearchResultCard: "research", PaperCard: "file", GalleryCard: "photos", WeeklyScheduleCard: "calendar",
   NewsCard: "file", TimelineCard: "schedule", StoryCarouselCard: "photos", ActivityFeedCard: "list",
@@ -26,8 +26,8 @@ interface ShellProps {
   badge?: ReactNode;
   badgeTone?: BadgeTone;
   icon?: LucideIcon;
-  /** Exact source glyph, when this family has a matching Hark icon. */
-  harkIcon?: string;
+  /** Semantic icon name rendered via SurfaceIcon. */
+  surfaceIcon?: string;
   kicker?: string;
   footer?: ReactNode;
   /** Edge-to-edge media cards draw over the card padding. */
@@ -39,11 +39,11 @@ interface ShellProps {
 }
 
 /** Unified header/body/footer rhythm for every scene card. */
-export function SceneCardShell({ card, height, title, meta, badge, badgeTone = "accent", icon, harkIcon, kicker, footer, bleed, bare, className, children }: ShellProps) {
+export function SceneCardShell({ card, height, title, meta, badge, badgeTone = "accent", icon, surfaceIcon, kicker, footer, bleed, bare, className, children }: ShellProps) {
   const mode = useCardMode();
   const fallback = SCENE_CARD_KICKERS[card.type];
   const Icon = icon ?? fallback.icon;
-  const glyph = harkIcon ?? HARK_SCENE_GLYPHS[card.type];
+  const glyph = surfaceIcon ?? SURFACE_SCENE_GLYPHS[card.type];
   const fixedHeight = height === undefined ? undefined : Math.max(40, bleed ? height + 40 : height);
   return <section
     className={`vivic-scene${className ? ` ${className}` : ""}`}
@@ -55,7 +55,7 @@ export function SceneCardShell({ card, height, title, meta, badge, badgeTone = "
   >
     {!bare && <header className="vivic-scene-head">
       <div className="vivic-scene-heading">
-        <span className="vivic-scene-mark" title={kicker ?? fallback.label}>{glyph ? <HarkIcon name={glyph} size={16} aria-hidden /> : <Icon size={15} strokeWidth={1.75} aria-hidden />}</span>
+        <span className="vivic-scene-mark" title={kicker ?? fallback.label}>{glyph ? <SurfaceIcon name={glyph} size={16} aria-hidden /> : <Icon size={15} strokeWidth={1.75} aria-hidden />}</span>
         {title ? <><h3 className="vivic-scene-title">{title}</h3><span className="sr-only vivic-scene-kind">{kicker ?? fallback.label}</span></>
           : <span className="vivic-scene-kicker">{kicker ?? fallback.label}</span>}
       </div>

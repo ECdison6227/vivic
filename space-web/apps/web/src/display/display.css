@@ -17,7 +17,7 @@
 
 .vivic-space-loading-content {
   color: rgb(255 255 255 / .88);
-  font: 400 13px/20px var(--hark-font, sans-serif);
+  font: 400 13px/20px var(--vh-font, sans-serif);
 }
 
 .vivic-space-loading-spinner {

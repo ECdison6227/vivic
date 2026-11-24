@@ -1,12 +1,12 @@
 import { useState, useSyncExternalStore } from "react";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { ATMOSPHERE_PALETTES, DARK_PALETTE_IDS, LIGHT_PALETTE_IDS, paletteFor, type PaletteId } from "@/components/atmosphere/palettes";
 import type { ControlHost } from "@/sync/controlHost";
 import type { DisplayPreferences } from "@/sync/protocol";
 import { ambientMode, type AmbientMotion } from "@/motion/spaceMotion";
 
 /**
- * Control-only sky/light preferences. Composited Hark sky avoids a GPU context;
+ * Control-only sky/light preferences. Static backdrop mode avoids a GPU context;
  * choosing a palette also selects its appearance so the change is visible at
  * once on Display, the user page and here. "自动" keeps both choices.
  */
@@ -17,13 +17,13 @@ export const BackgroundSettings = ({ host, disabled = false, resolvedTheme, comp
   const preferences = snapshot.preferences;
   const motionMode = ambientMode(preferences.ambientMotion);
   const light = <details className="se-details" data-vivic-light-settings>
-    <summary><span>空间光效</span><span className="se-background-current">{motionMode === "off" ? "已暂停" : motionMode === "vivid" ? "灵动" : "柔和"}<HarkIcon name="chevron-down" /></span></summary>
+    <summary><span>空间光效</span><span className="se-background-current">{motionMode === "off" ? "已暂停" : motionMode === "vivid" ? "灵动" : "柔和"}<SurfaceIcon name="chevron-down" /></span></summary>
     <div className="se-detail-body">
       <div className="flex flex-wrap gap-2" role="group" aria-label="空间动效">
         {([['off', '暂停'], ['subtle', '柔和'], ['vivid', '灵动']] as const).map(([value, label]) => <button key={value} type="button" disabled={readonly}
           className="vivic-chip se-motion-choice" aria-pressed={motionMode === value} data-vivic-motion-mode={value}
           onClick={() => { const result = host.setPreferences({ ambientMotion: value as AmbientMotion }); setError(result.ok ? null : "动效尚未保存，请重试。"); }}>
-          <span className="se-motion-preview" aria-hidden="true"><i /></span>{label}{motionMode === value && <HarkIcon name="check" size={14} />}
+          <span className="se-motion-preview" aria-hidden="true"><i /></span>{label}{motionMode === value && <SurfaceIcon name="check" size={14} />}
         </button>)}
       </div>
       {preferences.reducedMotion && <p className="text-xs opacity-60">已启用减少动效，背景保持静止。</p>}
@@ -58,7 +58,7 @@ export const BackgroundSettings = ({ host, disabled = false, resolvedTheme, comp
   if (compact) return <section className="se-background" data-vivic-background-settings>
     <details className="se-details"><summary><span>背景</span><span className="se-background-current">
       <span className="se-swatch" style={{ background: `conic-gradient(${ATMOSPHERE_PALETTES[shown].swatch.join(",")})` }} />
-      {ATMOSPHERE_PALETTES[shown].name}<HarkIcon name="chevron-down" /></span></summary>
+      {ATMOSPHERE_PALETTES[shown].name}<SurfaceIcon name="chevron-down" /></span></summary>
       <div className="se-detail-body">{group("light", "浅色", LIGHT_PALETTE_IDS)}{group("dark", "深色", DARK_PALETTE_IDS)}</div>
     </details>
     {light}

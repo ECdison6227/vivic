@@ -1,6 +1,6 @@
 import { useRef, useState, useSyncExternalStore } from "react";
 import { Popover } from "radix-ui";
-import { HarkIcon, HarkSurface } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon, Surface } from "@/components/surface/SurfacePrimitives";
 import { Button } from "@/components/ui/button";
 import type { ControlHost } from "@/sync/controlHost";
 
@@ -23,16 +23,16 @@ export function SpaceTools({ host, onOpenDisplay }: { host: ControlHost; onOpenD
   return <Popover.Root open={menuOpen} onOpenChange={setMenuOpen}>
     <Popover.Trigger asChild>
       <Button ref={trigger} variant="outline" size="sm" aria-label="选择 Vivic Space" data-vivic-space-tools aria-haspopup="dialog" aria-expanded={menuOpen}>
-        <HarkIcon name="grid" size={15} />Space
+        <SurfaceIcon name="grid" size={15} />Space
       </Button>
     </Popover.Trigger>
     <Popover.Content forceMount asChild side="bottom" align="end" sideOffset={10}
       onEscapeKeyDown={event => { event.preventDefault(); closeMenu(); }}>
-      <HarkSurface as="div" className="vivic-space-menu" aria-label="Vivic Space" inert={menuOpen ? undefined : true} data-vivic-space-menu>
+      <Surface as="div" className="vivic-space-menu" aria-label="Vivic Space" inert={menuOpen ? undefined : true} data-vivic-space-menu>
         <div className="vivic-space-menu-header">
           <span>空间</span>
           <button type="button" className="vivic-space-menu-add" disabled={readonly} aria-label="添加新空间" title="添加新空间" data-vivic-canvas-create onClick={createSpace}>
-            <HarkIcon name="add" size={16} />
+            <SurfaceIcon name="add" size={16} />
           </button>
         </div>
         <ul className="vivic-space-menu-list" data-vivic-canvas-list>
@@ -44,12 +44,12 @@ export function SpaceTools({ host, onOpenDisplay }: { host: ControlHost; onOpenD
                 aria-current={active ? "true" : undefined} title="打开 Vivic Space 展示窗口"
                 onClick={() => openSpace(canvas.id)}>
                 <span>{canvas.title}</span>
-                {active && <HarkIcon name="check" size={14} />}
+                {active && <SurfaceIcon name="check" size={14} />}
               </button>
             </li>;
           })}
         </ul>
-      </HarkSurface>
+      </Surface>
     </Popover.Content>
   </Popover.Root>;
 }

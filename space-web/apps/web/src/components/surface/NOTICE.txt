@@ -1,0 +1,12 @@
+Vivic Surface Assets Notice
+
+Open-source assets used in this directory:
+- Typography: Inter, Instrument Serif, JetBrains Mono via @fontsource (SIL Open Font License 1.1).
+- Icons: lucide-react (ISC License).
+- Fluid background: LiquidEther from React Bits (see LIQUIDETHER-LICENSE.md).
+- Continuous-corner geometry: original Vivic implementation in corner-path.ts.
+
+Temporary placeholder assets pending replacement:
+- assets/sky-light.webp
+- assets/sky-dark.webp
+Both static backdrop files are referenced only in backdrop-assets.css and will be replaced with original Vivic artwork before public release (see SOURCE.json).

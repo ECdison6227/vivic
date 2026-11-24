@@ -10,7 +10,7 @@
 html, body { margin: 0; min-height: 100%; }
 body {
   min-height: 100vh; color: var(--ink); background: #141629; overflow-x: hidden;
-  font-family: "GT Standard L", -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 

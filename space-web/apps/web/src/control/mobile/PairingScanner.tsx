@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { Button } from "@/components/ui/button";
 import { NATIVE_ORIGIN } from "./pairing";
 
@@ -65,10 +65,10 @@ export function PairingScanner({ onResult, onClose }: { onResult(value: string):
   }, [onResult]);
   return <dialog ref={dialog} className="mobile-scanner" aria-labelledby="mobile-scanner-title" onCancel={event => { event.preventDefault(); onClose(); }} onClick={event => { if (event.target === dialog.current) onClose(); }}>
     <div className="mobile-sheet-handle" />
-    <div className="mobile-scanner-heading"><h2 id="mobile-scanner-title">扫描电脑二维码</h2><Button variant="ghost" size="icon" aria-label="关闭扫码" onClick={onClose}><HarkIcon name="x" size={20} /></Button></div>
+    <div className="mobile-scanner-heading"><h2 id="mobile-scanner-title">扫描电脑二维码</h2><Button variant="ghost" size="icon" aria-label="关闭扫码" onClick={onClose}><SurfaceIcon name="x" size={20} /></Button></div>
     <p className="mobile-hint">在电脑 Vivic 设置中开启手机控制，将一次性二维码放入取景框。</p>
-    {!error && <div className="mobile-camera-preview"><video ref={video} muted playsInline /><div className="mobile-camera-frame" />{starting && <span><HarkIcon name="loader-circle" className="mobile-spin" size={24} />正在打开相机</span>}</div>}
-    {error && <div className="mobile-scan-error" role="alert"><HarkIcon name="camera" size={28} /><p>{error}</p></div>}
+    {!error && <div className="mobile-camera-preview"><video ref={video} muted playsInline /><div className="mobile-camera-frame" />{starting && <span><SurfaceIcon name="loader-circle" className="mobile-spin" size={24} />正在打开相机</span>}</div>}
+    {error && <div className="mobile-scan-error" role="alert"><SurfaceIcon name="camera" size={28} /><p>{error}</p></div>}
     <Button className="mobile-primary" onClick={onClose}>{error ? "返回输入配对码" : "取消扫码"}</Button>
   </dialog>;
 }

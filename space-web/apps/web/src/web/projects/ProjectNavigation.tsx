@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import type { DisplayCard } from "@/display/core/board";
 import { ReadStatus } from "./ProjectDrawer";
 import { ProjectApi, type Project, type SearchHit } from "./projectApi";
@@ -7,7 +7,7 @@ import { useProjectRequest } from "./useProjectRequest";
 
 export function ProjectName({ project }: { project: Project }) {
   return <><span aria-hidden="true" className="web-project-icon" style={{ color: project.color || undefined }}>
-    {project.emoji || <HarkIcon name="folder" />}</span>{project.name}</>;
+    {project.emoji || <SurfaceIcon name="folder" />}</span>{project.name}</>;
 }
 
 export function ProjectMenu({ selected, projects, loading, error, refresh, select, open }: {
@@ -29,17 +29,17 @@ export function ProjectMenu({ selected, projects, loading, error, refresh, selec
   }} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setExpanded(false); }}>
     <h2><button className="web-project-trigger" ref={trigger} aria-expanded={expanded} aria-controls="web-project-choices"
       onClick={() => { if (!expanded) refresh(); setExpanded(!expanded); }}>
-      {selected ? <ProjectName project={selected} /> : "对话"}<HarkIcon name="down" size={13} /></button></h2>
+      {selected ? <ProjectName project={selected} /> : "对话"}<SurfaceIcon name="down" size={13} /></button></h2>
     {expanded && <nav id="web-project-choices" aria-label="切换对话" className="web-project-popover">
-      <button aria-current={!selected ? "page" : undefined} onClick={() => choose(() => select())}><HarkIcon name="chat" />对话</button>
+      <button aria-current={!selected ? "page" : undefined} onClick={() => choose(() => select())}><SurfaceIcon name="chat" />对话</button>
       <ReadStatus loading={loading} error={error} refresh={refresh} />
       {projects.map(p => <button key={p.id} aria-current={p.id === selected?.id ? "page" : undefined} onClick={() => choose(() => select(p))}>
         <span className="web-project-choice"><span><ProjectName project={p} /></span>{p.lastMessage && <small>{p.lastMessage}</small>}</span>
         {p.lastMessageAt && <time dateTime={new Date(p.lastMessageAt).toISOString()}>{new Date(p.lastMessageAt).toLocaleDateString(undefined, { month: "numeric", day: "numeric" })}</time>}</button>)}
-      <hr /><button onClick={() => choose(() => open("search"))}><HarkIcon name="search" />搜索对话</button>
-      {projects.length > 0 && <button onClick={() => choose(() => open("cards"))}><HarkIcon name="card" />全部卡片</button>}
-      <button onClick={() => choose(() => open("recovery"))}><HarkIcon name="history" />归档与回收站</button>
-      <button onClick={() => choose(() => open("create"))}><HarkIcon name="add" />新建项目</button>
+      <hr /><button onClick={() => choose(() => open("search"))}><SurfaceIcon name="search" />搜索对话</button>
+      {projects.length > 0 && <button onClick={() => choose(() => open("cards"))}><SurfaceIcon name="card" />全部卡片</button>}
+      <button onClick={() => choose(() => open("recovery"))}><SurfaceIcon name="history" />归档与回收站</button>
+      <button onClick={() => choose(() => open("create"))}><SurfaceIcon name="add" />新建项目</button>
     </nav>}
   </div>;
 }

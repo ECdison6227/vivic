@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { HarkCanvasBackdrop } from "@/components/hark/HarkCanvasBackdrop";
+import { CanvasBackdrop } from "@/components/surface/CanvasBackdrop";
 import { ambientMode, ambientStrength, emitSpaceFeedback } from "../spaceMotion";
 
 vi.mock("motion/react", () => ({ useReducedMotion: () => false }));
@@ -16,8 +16,8 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi
 
 it("keeps source sky when motion is paused, zero-intensity or reduced", async () => {
   for (const props of [{ motionMode: "off" as const }, { intensity: 0 }, { paused: true }]) {
-    await act(async () => root.render(<HarkCanvasBackdrop theme="light" palette="milk" {...props} />));
-    expect(host.querySelector('[data-hark-sky="source-shader-frozen"]')).not.toBeNull();
+    await act(async () => root.render(<CanvasBackdrop theme="light" palette="milk" {...props} />));
+    expect(host.querySelector('[data-surface-sky="static-backdrop"]')).not.toBeNull();
     expect(host.querySelector('[data-space-running="false"]')).not.toBeNull();
     await act(async () => emitSpaceFeedback({ kind: "saved" }));
     expect(host.querySelector('[data-space-receipt]')).toBeNull();
@@ -26,8 +26,8 @@ it("keeps source sky when motion is paused, zero-intensity or reduced", async ()
 });
 
 it("pauses while the document is hidden and resumes without reloading source assets", async () => {
-  await act(async () => root.render(<HarkCanvasBackdrop theme="dark" palette="ocean" motionMode="vivid" />));
-  const sky = host.querySelector('[data-hark-sky]');
+  await act(async () => root.render(<CanvasBackdrop theme="dark" palette="ocean" motionMode="vivid" />));
+  const sky = host.querySelector('[data-surface-sky]');
   expect(host.querySelector('[data-space-running="true"]')).not.toBeNull();
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
   await act(async () => document.dispatchEvent(new Event("visibilitychange")));
@@ -35,16 +35,16 @@ it("pauses while the document is hidden and resumes without reloading source ass
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
   await act(async () => document.dispatchEvent(new Event("visibilitychange")));
   expect(host.querySelector('[data-space-running="true"]')).not.toBeNull();
-  expect(host.querySelector('[data-hark-sky]')).toBe(sky);
+  expect(host.querySelector('[data-surface-sky]')).toBe(sky);
 });
 
 it("shows a receipt only following an explicit successful-operation signal", async () => {
-  await act(async () => root.render(<HarkCanvasBackdrop theme="light" palette="milk" phase="thinking" />));
+  await act(async () => root.render(<CanvasBackdrop theme="light" palette="milk" phase="thinking" />));
   expect(host.querySelector('[data-space-phase="thinking"]')).not.toBeNull();
   expect(host.querySelector('[data-space-receipt]')).toBeNull();
   await act(async () => emitSpaceFeedback({ kind: "transfer", cardIds: ["a"] }));
   expect(host.querySelector('[data-space-receipt="transfer"]')).not.toBeNull();
-  await act(async () => root.render(<HarkCanvasBackdrop theme="light" palette="milk" paused />));
+  await act(async () => root.render(<CanvasBackdrop theme="light" palette="milk" paused />));
   expect(host.querySelector('[data-space-receipt]')).toBeNull();
 });
 
@@ -62,7 +62,7 @@ it("honors a live OS reduced-motion change without reloading the page", async ()
   const listeners = new Set<() => void>();
   const query = { matches: false, addEventListener: (_: string, fn: () => void) => listeners.add(fn), removeEventListener: (_: string, fn: () => void) => listeners.delete(fn) };
   vi.stubGlobal("matchMedia", () => query);
-  await act(async () => root.render(<HarkCanvasBackdrop theme="light" palette="milk" motionMode="vivid" />));
+  await act(async () => root.render(<CanvasBackdrop theme="light" palette="milk" motionMode="vivid" />));
   expect(host.querySelector('[data-space-running="true"]')).not.toBeNull();
   await act(async () => { query.matches = true; listeners.forEach(fn => fn()); });
   expect(host.querySelector('[data-reduced-motion="true"]')).not.toBeNull();

@@ -1,5 +1,5 @@
 import { ViewportPortal } from "@xyflow/react";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import type { CardState } from "@/state/canvasStore";
 import { presentCards } from "./reminderPresentation";
 
@@ -18,7 +18,7 @@ export function CanvasSections({ cards, collapsed, onToggle, focusId }: { cards:
       return <button key={name} type="button" className="nodrag nopan flex items-center gap-2 rounded-full border border-border px-4 py-2 text-sm backdrop-blur-xl"
         style={{ position: "absolute", left: x, top: y - 46, pointerEvents: "auto", background: "var(--regular-bg)", color: "var(--text-primary)" }}
         aria-label={`${collapsed.has(name) ? "展开" : "收起"}分区：${name}`} aria-expanded={!collapsed.has(name)} onClick={() => onToggle(name)} data-space-section={name}>
-        <HarkIcon name={collapsed.has(name) ? "next" : "down"} size={12} />{name}<span className="opacity-50">{entries.length}</span>
+        <SurfaceIcon name={collapsed.has(name) ? "next" : "down"} size={12} />{name}<span className="opacity-50">{entries.length}</span>
       </button>;
     })}
   </div></ViewportPortal>;

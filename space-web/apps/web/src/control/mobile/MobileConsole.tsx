@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type TouchEvent } from "react";
-import { HarkBackdrop, HarkIcon, HarkSurface } from "@/components/hark/HarkPrimitives";
+import { SurfaceBackdrop, SurfaceIcon, Surface } from "@/components/surface/SurfacePrimitives";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { createMobileClient, type MobileClient, type MobileState } from "@vivic/mobile-console-prototype/client";
@@ -239,18 +239,18 @@ export function MobileConsole({ client: suppliedClient, initialRelayUrl }: Mobil
     if (requestId) { setPortal({ requestId, cardId: card.id, surface, canvasId: stage?.activeCanvasId ?? null }); setLocalError(null); }
     else setLocalError("未移动，请同步电脑状态后重试。");
   };
-  const renderCard = (card: CardSnapshot) => <li key={card.id}><HarkSurface as="article" className="mobile-space-card" data-mobile-card-id={card.id} data-mobile-card-surface={card.surface ?? "display"}
+  const renderCard = (card: CardSnapshot) => <li key={card.id}><Surface as="article" className="mobile-space-card" data-mobile-card-id={card.id} data-mobile-card-surface={card.surface ?? "display"}
     onClick={event => { if (card.file && state.permissions?.includes("file.read") && client.readFile && !(event.target as Element).closest("button,a,input,select")) setFileSelection({ cardId: card.id, canvasId: stage?.activeCanvasId ?? null }); }}>
     <MobileCardPreview card={card} client={client} online={online} action={<div className="mobile-card-controls">
-      {Boolean(card.subcards?.length) && <Button className="mobile-card-subcards" variant="ghost" size="icon" aria-label={`查看子卡片：${card.title || "未命名卡片"}`} onClick={() => setSubcardSelection({ cardId: card.id, canvasId: stage?.activeCanvasId ?? null })}><HarkIcon name="chat" size={16} /><span>{card.subcards!.length}</span></Button>}
-      <Button className="mobile-card-pin" variant="ghost" size="icon" disabled={!online || working || uncertain} aria-pressed={card.pinned} title={card.pinned ? "取消固定" : "固定"} aria-label={`${card.pinned ? "取消固定" : "固定"} ${card.title || "未命名卡片"}`} onClick={() => client.submit({ kind: "card.pin", cardId: card.id, pinned: !card.pinned })}><HarkIcon name="pin" size={16} /></Button>
-      {portalAllowed && <Button className="mobile-card-portal" variant="ghost" size="icon" disabled={!online || working || uncertain} title={card.surface === "user" ? "移回 Space" : "移到聊天"} aria-label={`${card.surface === "user" ? "移回 Space" : "移到聊天"}：${card.title || "未命名卡片"}`} onClick={() => moveCard(card)}><HarkIcon name={card.surface === "user" ? "card" : "chat"} size={17} /></Button>}
+      {Boolean(card.subcards?.length) && <Button className="mobile-card-subcards" variant="ghost" size="icon" aria-label={`查看子卡片：${card.title || "未命名卡片"}`} onClick={() => setSubcardSelection({ cardId: card.id, canvasId: stage?.activeCanvasId ?? null })}><SurfaceIcon name="chat" size={16} /><span>{card.subcards!.length}</span></Button>}
+      <Button className="mobile-card-pin" variant="ghost" size="icon" disabled={!online || working || uncertain} aria-pressed={card.pinned} title={card.pinned ? "取消固定" : "固定"} aria-label={`${card.pinned ? "取消固定" : "固定"} ${card.title || "未命名卡片"}`} onClick={() => client.submit({ kind: "card.pin", cardId: card.id, pinned: !card.pinned })}><SurfaceIcon name="pin" size={16} /></Button>
+      {portalAllowed && <Button className="mobile-card-portal" variant="ghost" size="icon" disabled={!online || working || uncertain} title={card.surface === "user" ? "移回 Space" : "移到聊天"} aria-label={`${card.surface === "user" ? "移回 Space" : "移到聊天"}：${card.title || "未命名卡片"}`} onClick={() => moveCard(card)}><SurfaceIcon name={card.surface === "user" ? "card" : "chat"} size={17} /></Button>}
     </div>} />
     {card.file && state.permissions?.includes("file.read") && client.readFile && <Button className="mobile-file-open" variant="ghost" size="sm" onClick={() => setFileSelection({ cardId: card.id, canvasId: stage?.activeCanvasId ?? null })}>打开文件</Button>}
-  </HarkSurface></li>;
+  </Surface></li>;
 
-  return <main className={`mobile-console vh-hark ${theme === "dark" ? "dark" : ""}`} data-mobile-theme={theme} data-hark-theme={theme} data-large-text={largeText} data-mobile-keyboard={keyboardOpen} data-mobile-page={paired ? page : "pair"}>
-    <HarkBackdrop theme={theme} className="mobile-atmosphere" />
+  return <main className={`mobile-console vh-surface ${theme === "dark" ? "dark" : ""}`} data-mobile-theme={theme} data-surface-theme={theme} data-large-text={largeText} data-mobile-keyboard={keyboardOpen} data-mobile-page={paired ? page : "pair"}>
+    <SurfaceBackdrop theme={theme} className="mobile-atmosphere" />
     <div className="mobile-shell">
       <header className={`mobile-header${paired ? " mobile-header-paired" : ""}`}>
         {paired ? <span aria-hidden="true" /> : <div className="mobile-wordmark" aria-label="Vivic">vivic</div>}
@@ -263,9 +263,9 @@ export function MobileConsole({ client: suppliedClient, initialRelayUrl }: Mobil
           <button id="mobile-tab-chat" type="button" role="tab" aria-selected={page === "chat"} aria-controls="mobile-chat" tabIndex={page === "chat" ? 0 : -1} onClick={() => switchPage("chat")}>聊天</button>
           <button id="mobile-tab-space" type="button" role="tab" aria-selected={page === "space"} aria-controls="mobile-space" tabIndex={page === "space" ? 0 : -1} onClick={() => switchPage("space")}>Space</button>
         </nav>}
-        <Button variant="ghost" size="icon" className="mobile-icon-button" aria-label="打开设置" onClick={() => setSettings(true)}><HarkIcon name="gear" size={20} /></Button>
+        <Button variant="ghost" size="icon" className="mobile-icon-button" aria-label="打开设置" onClick={() => setSettings(true)}><SurfaceIcon name="gear" size={20} /></Button>
       </header>
-      {(localError || state.error) && <div role="alert" className="mobile-alert"><HarkIcon name="info" size={18} /><p>{localError ?? state.error}</p></div>}
+      {(localError || state.error) && <div role="alert" className="mobile-alert"><SurfaceIcon name="info" size={18} /><p>{localError ?? state.error}</p></div>}
       {paired ? <>
         {!online && <div className="mobile-context" aria-label="连接状态" aria-live="polite"><span className="mobile-status-dot" /><span>{statusLabel}</span></div>}
         {page === "space" && portalRequest && <div className="mobile-portal-status" role="status"><p>{portalRequest.message}</p>{portalRequest.status === "unknown" && <Button variant="ghost" disabled={!online} onClick={() => client.query(portalRequest.requestId)}>查询执行结果</Button>}</div>}
@@ -278,53 +278,53 @@ export function MobileConsole({ client: suppliedClient, initialRelayUrl }: Mobil
             }}>
               {!state.requests.length ? null : <div className="mobile-requests" aria-label="聊天与执行反馈" aria-live="polite">
                 {state.requests.map(request => <article className={`mobile-request mobile-request-${request.status}`} key={request.requestId}>
-                  <HarkSurface as="div" className="mobile-user-message"><p>{operationLabel(request.operation)}</p></HarkSurface>
-                  <HarkSurface as="div" className="mobile-result">
-                    <div className={`mobile-result-heading${request.status === "succeeded" ? " sr-only" : ""}`}>{request.status === "succeeded" ? <HarkIcon name="check" size={16} /> : ["sending", "accepted", "executing"].includes(request.status) ? <HarkIcon name="refresh" size={16} className="mobile-spin" /> : request.status === "unknown" ? <HarkIcon name="info" size={16} /> : <HarkIcon name="close" size={16} />}<span>{resultLabels[request.status]}</span></div>
+                  <Surface as="div" className="mobile-user-message"><p>{operationLabel(request.operation)}</p></Surface>
+                  <Surface as="div" className="mobile-result">
+                    <div className={`mobile-result-heading${request.status === "succeeded" ? " sr-only" : ""}`}>{request.status === "succeeded" ? <SurfaceIcon name="check" size={16} /> : ["sending", "accepted", "executing"].includes(request.status) ? <SurfaceIcon name="refresh" size={16} className="mobile-spin" /> : request.status === "unknown" ? <SurfaceIcon name="info" size={16} /> : <SurfaceIcon name="close" size={16} />}<span>{resultLabels[request.status]}</span></div>
                     <p className="mobile-result-message">{request.message}</p>
-                    {request.status === "unknown" && <><p className="mobile-hint">先查询结果，不重复发送这条指令。</p><Button variant="ghost" disabled={!online} onClick={() => client.query(request.requestId)}><HarkIcon name="refresh" size={15} />查询执行结果</Button></>}
+                    {request.status === "unknown" && <><p className="mobile-hint">先查询结果，不重复发送这条指令。</p><Button variant="ghost" disabled={!online} onClick={() => client.query(request.requestId)}><SurfaceIcon name="refresh" size={15} />查询执行结果</Button></>}
                     {["sending", "accepted", "executing"].includes(request.status) && <Button variant="ghost" disabled={!online} onClick={() => client.cancel(request.requestId)}>请求取消</Button>}
                     {request.status === "rejected" && <Button variant="ghost" disabled={!online || working || uncertain} onClick={() => retry(request.operation)}>重新发送</Button>}
-                  </HarkSurface>
+                  </Surface>
                 </article>)}
               </div>}
               {Boolean(chatCards.length) && <ul className="mobile-card-list mobile-chat-cards" aria-label="聊天页面卡片">{chatCards.map(renderCard)}</ul>}
             </div>
             <form className="mobile-composer" onSubmit={submit}>
               {uncertain && <p role="status" className="mobile-composer-warning">有一条指令结果未知，请先查询执行结果。</p>}
-              <HarkSurface as="div" className="mobile-composer-bar"><textarea ref={composerInput} rows={1} aria-label="发送给电脑的文字指令" value={draft} onChange={event => setDraft(event.target.value)} placeholder={online ? "让 Vivic 做点什么…" : "电脑恢复连接后可输入指令"} maxLength={2000} disabled={!online}
+              <Surface as="div" className="mobile-composer-bar"><textarea ref={composerInput} rows={1} aria-label="发送给电脑的文字指令" value={draft} onChange={event => setDraft(event.target.value)} placeholder={online ? "让 Vivic 做点什么…" : "电脑恢复连接后可输入指令"} maxLength={2000} disabled={!online}
                 onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onBlur={() => { composing.current = false; }}
-                onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !composing.current && event.keyCode !== 229) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} /><Button type="submit" size="icon" className="mobile-send-button" aria-label="发送指令" disabled={!online || working || uncertain || !draft.trim()}><span className="mobile-send-disc"><HarkIcon name="up" size={16} /></span></Button></HarkSurface>
+                onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !composing.current && event.keyCode !== 229) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} /><Button type="submit" size="icon" className="mobile-send-button" aria-label="发送指令" disabled={!online || working || uncertain || !draft.trim()}><span className="mobile-send-disc"><SurfaceIcon name="up" size={16} /></span></Button></Surface>
             </form>
           </section>
           <section id="mobile-space" className="mobile-space mobile-page" role="tabpanel" aria-labelledby="mobile-tab-space" hidden={page !== "space"}>
             <div ref={spaceScroll} className="mobile-page-scroll mobile-space-scroll" onScroll={event => { if (page === "space") pageScroll.current.space = event.currentTarget.scrollTop; }}>
               <div className="mobile-space-context" hidden={(stage?.canvases.length ?? 0) < 2}><label className="sr-only" htmlFor="mobile-canvas">目标画布</label><div className="mobile-select-wrap"><select id="mobile-canvas" value={stage?.activeCanvasId ?? ""} disabled={!online || working || uncertain} onChange={event => client.submit({ kind: "canvas.switch", targetCanvasId: event.target.value })}>
                 {!stage?.canvases.length && <option value="">没有可用画布</option>}{stage?.canvases.map(canvas => <option value={canvas.id} key={canvas.id}>{canvas.title}</option>)}
-              </select><HarkIcon name="down" size={14} /></div></div>
+              </select><SurfaceIcon name="down" size={14} /></div></div>
               {spacePartial && <p className="mobile-space-limit" role="status">手机当前显示部分卡片，完整 Space 请在电脑查看。</p>}
-              {!spaceCards.length ? <div className="mobile-space-empty"><HarkIcon name="card" size={28} /><h2>{spacePartial ? "请在电脑查看完整 Space" : "这里还没有卡片"}</h2><Button variant="ghost" onClick={() => switchPage("chat")}>回到聊天</Button></div> : <ul className="mobile-card-list" aria-label="Vivic Space 卡片">{spaceCards.map((card, index) => <Fragment key={card.id}>{card.section && card.section !== spaceCards[index - 1]?.section && <li className="mobile-section-heading" role="presentation"><h2>{card.section}</h2></li>}{renderCard(card)}</Fragment>)}</ul>}
+              {!spaceCards.length ? <div className="mobile-space-empty"><SurfaceIcon name="card" size={28} /><h2>{spacePartial ? "请在电脑查看完整 Space" : "这里还没有卡片"}</h2><Button variant="ghost" onClick={() => switchPage("chat")}>回到聊天</Button></div> : <ul className="mobile-card-list" aria-label="Vivic Space 卡片">{spaceCards.map((card, index) => <Fragment key={card.id}>{card.section && card.section !== spaceCards[index - 1]?.section && <li className="mobile-section-heading" role="presentation"><h2>{card.section}</h2></li>}{renderCard(card)}</Fragment>)}</ul>}
             </div>
           </section>
         </div>
       </> : <div className="mobile-pair-scroll"><section className="mobile-pair" aria-labelledby="mobile-pair-title">
         <h1 id="mobile-pair-title">连接电脑</h1><p className="mobile-lead">先在电脑完成设置，再扫码连接。</p>
-        <Button className="mobile-primary mobile-scan-button" disabled={connecting} onClick={() => { setLocalError(null); setScanner(true); }}><HarkIcon name="expand" size={20} />扫描电脑二维码</Button>
-        {scanCandidate && <HarkSurface as="div" className="mobile-pair-confirm" role="region" aria-label="确认配对"><HarkIcon name="security" size={22} /><h2>连接这台电脑？</h2><p>配对服务：{scanCandidate.host}</p><p>连接后可以聊天、查看 Space 卡片。执行和保存由电脑完成。</p><Button className="mobile-primary" disabled={connecting} onClick={() => connect(scanCandidate.code, scanCandidate.transportUrl)}>确认连接电脑</Button><Button variant="ghost" onClick={() => setScanCandidate(null)}>取消</Button></HarkSurface>}
+        <Button className="mobile-primary mobile-scan-button" disabled={connecting} onClick={() => { setLocalError(null); setScanner(true); }}><SurfaceIcon name="expand" size={20} />扫描电脑二维码</Button>
+        {scanCandidate && <Surface as="div" className="mobile-pair-confirm" role="region" aria-label="确认配对"><SurfaceIcon name="security" size={22} /><h2>连接这台电脑？</h2><p>配对服务：{scanCandidate.host}</p><p>连接后可以聊天、查看 Space 卡片。执行和保存由电脑完成。</p><Button className="mobile-primary" disabled={connecting} onClick={() => connect(scanCandidate.code, scanCandidate.transportUrl)}>确认连接电脑</Button><Button variant="ghost" onClick={() => setScanCandidate(null)}>取消</Button></Surface>}
         <details className="mobile-manual-pair" open={developmentRelayEnabled || undefined}><summary>输入配对码</summary><form className="mobile-pair-form" onSubmit={pair}>
           {developmentRelayEnabled && <details className="mobile-relay-details"><summary>本机开发连接</summary><label htmlFor="mobile-relay-url">开发中继地址</label><Input id="mobile-relay-url" type="url" value={relayUrl} onChange={event => setRelayUrl(event.target.value)} spellCheck={false} autoCapitalize="none" autoCorrect="off" required disabled={connecting} /></details>}
           <label htmlFor="mobile-pair-code">电脑上的一次性配对码</label><Input id="mobile-pair-code" value={pairCode} onChange={event => setPairCode(event.target.value)} placeholder="输入配对码，或粘贴配对链接" maxLength={1024} autoComplete="off" autoCapitalize="characters" spellCheck={false} required disabled={connecting} className="mobile-code-input" />
-          <Button type="submit" variant="outline" className="mobile-pair-submit" disabled={connecting || !pairCode.trim()}>{connecting ? <HarkIcon name="refresh" size={18} className="mobile-spin" /> : <HarkIcon name="link" size={18} />}{connecting ? "正在连接电脑" : "连接我的电脑"}</Button>
+          <Button type="submit" variant="outline" className="mobile-pair-submit" disabled={connecting || !pairCode.trim()}>{connecting ? <SurfaceIcon name="refresh" size={18} className="mobile-spin" /> : <SurfaceIcon name="link" size={18} />}{connecting ? "正在连接电脑" : "连接我的电脑"}</Button>
         </form></details>
         {state.status !== "unpaired" && <p className="mobile-pair-status" role="status">{statusLabel}</p>}
       </section></div>}
     </div>
     {settings && <dialog ref={settingsDialog} className="mobile-settings-sheet" aria-labelledby="mobile-settings-title" onCancel={event => { event.preventDefault(); closeSettings(); }} onClick={event => { if (event.target === settingsDialog.current) closeSettings(); }}>
-      <div className="mobile-sheet-handle" /><header className="mobile-sheet-heading"><h2 id="mobile-settings-title">设置</h2><Button variant="ghost" size="icon" className="mobile-icon-button" aria-label="关闭设置" onClick={closeSettings}><HarkIcon name="close" size={20} /></Button></header>
+      <div className="mobile-sheet-handle" /><header className="mobile-sheet-heading"><h2 id="mobile-settings-title">设置</h2><Button variant="ghost" size="icon" className="mobile-icon-button" aria-label="关闭设置" onClick={closeSettings}><SurfaceIcon name="close" size={20} /></Button></header>
       <div className="mobile-setting-row"><label htmlFor="mobile-theme">外观</label><select id="mobile-theme" value={theme} onChange={event => setTheme(event.target.value as "dark" | "light")}><option value="light">浅色</option><option value="dark">深色</option></select></div>
       <div className="mobile-setting-row"><label htmlFor="mobile-text-size">文字</label><select id="mobile-text-size" value={largeText ? "large" : "normal"} onChange={event => setLargeText(event.target.value === "large")}><option value="normal">标准</option><option value="large">较大</option></select></div>
       <div className={`mobile-settings-connection ${online ? "is-online" : ""}`}><span className="mobile-status-dot" /><div>{paired && <strong>{stage?.computerName}</strong>}<p>{statusLabel}</p></div></div>
-      {paired && <div className="mobile-session-actions">{!online && <Button variant="outline" disabled={connecting} onClick={reconnect}><HarkIcon name="refresh" size={16} className={connecting ? "mobile-spin" : ""} />重新连接</Button>}<Button variant="ghost" onClick={() => { setDisconnectedByUser(true); client.disconnect(); closeSettings(); }}>断开连接</Button>
+      {paired && <div className="mobile-session-actions">{!online && <Button variant="outline" disabled={connecting} onClick={reconnect}><SurfaceIcon name="refresh" size={16} className={connecting ? "mobile-spin" : ""} />重新连接</Button>}<Button variant="ghost" onClick={() => { setDisconnectedByUser(true); client.disconnect(); closeSettings(); }}>断开连接</Button>
         {!confirmRevoke ? <Button variant="ghost" onClick={() => setConfirmRevoke(true)}>撤销手机授权</Button> : <div className="mobile-revoke-confirm"><p>撤销后需在电脑重新配对。</p><Button variant="destructive" onClick={() => { client.revoke(); setPage("chat"); closeSettings(); }}>确认撤销</Button><Button variant="ghost" onClick={() => setConfirmRevoke(false)}>返回</Button></div>}
       </div>}
       <p className="mobile-settings-note">其他设置请在电脑调整。</p>

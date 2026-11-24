@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { WebOverlay } from "../WebOverlay";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { CoreApiError } from "../coreApi";
 import { Drawer, ReadStatus } from "../projects/ProjectDrawer";
 import { useProjectRequest } from "../projects/useProjectRequest";
@@ -184,12 +184,12 @@ export function HomeActions({ api, visible, reply }: { api: ActionApi; visible: 
     const [icon, source] = sources[action.source.kind];
     const verb = action.suggestion.kind === "open_url" ? /^(报名|预约|查看|填写|登记|确认)/.exec(action.title)?.[0] ?? "打开" : labels[action.suggestion.kind][0];
     return <span className="web-action-meta"><span className="web-action-verb">{verb}</span>
-      <span className="web-action-source"><HarkIcon name={icon} size={13} /><span>{action.source.name || (action.source.provider === "feishu" ? "飞书" : source)}</span></span></span>;
+      <span className="web-action-source"><SurfaceIcon name={icon} size={13} /><span>{action.source.name || (action.source.provider === "feishu" ? "飞书" : source)}</span></span></span>;
   };
   return <section className="web-home-actions" aria-label="行动卡片">
     {(!rows.length || list.error) && <ReadStatus {...list} />}
     {expanded && rows.length > 3 && <div className="web-action-heading"><h2>现在</h2>
-      <button className="web-action-expand" type="button" aria-expanded onClick={() => setExpanded(false)}>折叠卡片<HarkIcon name="up" size={12} /></button>
+      <button className="web-action-expand" type="button" aria-expanded onClick={() => setExpanded(false)}>折叠卡片<SurfaceIcon name="up" size={12} /></button>
     </div>}
     <AnimatePresence initial={false}>{(expanded ? rows : rows.slice(0, 3)).map(action =>
       <motion.article className="web-action-card" key={action.id} data-stack={!expanded && rows.length > 3 && rows[2]?.id === action.id || undefined}
@@ -200,21 +200,21 @@ export function HomeActions({ api, visible, reply }: { api: ActionApi; visible: 
         </button>
       </motion.article>)}</AnimatePresence>
     {!expanded && rows.length > 3 && <button className="web-action-expand" type="button" aria-expanded={false} onClick={() => setExpanded(true)}>
-      显示全部 {rows.length} 张卡片<HarkIcon name="down" size={12} />
+      显示全部 {rows.length} 张卡片<SurfaceIcon name="down" size={12} />
     </button>}
     {undo && <div>
-      <button className="web-pill" type="button" disabled={!!working} onClick={restore}><HarkIcon name="undo" size={15} />撤销</button>
+      <button className="web-pill" type="button" disabled={!!working} onClick={restore}><SurfaceIcon name="undo" size={15} />撤销</button>
     </div>}
     {notice && <p className="web-action-message" role="status">{notice}</p>}
     {error && !preview && !detail && <p className="web-action-message" role="alert">{error}</p>}
     {detail && <WebOverlay title={detail.action.title} className="web-lift-overlay" close={() => setDetail(undefined)}>
       <div className="web-lift-content" style={{ left: detail.left, top: Math.max(12, Math.min(detail.top, innerHeight - 325)), width: detail.width }}>
         <div className="web-action-card web-action-detail">
-          <button type="button" className="hark-icon-button web-detail-close" aria-label="关闭" autoFocus onClick={() => setDetail(undefined)}><HarkIcon name="close" /></button>
+          <button type="button" className="surface-icon-button web-detail-close" aria-label="关闭" autoFocus onClick={() => setDetail(undefined)}><SurfaceIcon name="close" /></button>
           {meta(detail.action)}
           <h3>{detail.action.title}</h3><p>{detail.action.source.summary}</p>
           {detail.action.suggestion.kind === "open_url" && /^(报名|预约|登记)/.test(detail.action.title) &&
-            <a className="web-pill" href={detail.action.suggestion.params.url} target="_blank" rel="noopener noreferrer"><HarkIcon name="link-out" size={14} />看官网</a>}
+            <a className="web-pill" href={detail.action.suggestion.params.url} target="_blank" rel="noopener noreferrer"><SurfaceIcon name="link-out" size={14} />看官网</a>}
           <button className="web-pill" type="button" disabled={!!working || (detail.action.running && !attempts.current.has(detail.action.id))}
             onClick={() => select(detail.action)}>{detail.action.suggestion.kind === "open_url"
               ? /^(报名|预约|登记)/.exec(detail.action.title)?.[0] ?? "看官网" : detail.action.suggestion.kind === "reply_email" ? "回复邮件"
@@ -222,8 +222,8 @@ export function HomeActions({ api, visible, reply }: { api: ActionApi; visible: 
           {error && <p role="alert">{error}</p>}
         </div>
         <div className="web-pop-menu">
-          <button type="button" onClick={() => { setDetail(undefined); reply(detail.action); }}><HarkIcon name="reply" />回复</button>
-          <button type="button" disabled={!!working || detail.action.running} onClick={() => dismiss(detail.action)}><HarkIcon name="trash" />忽略</button>
+          <button type="button" onClick={() => { setDetail(undefined); reply(detail.action); }}><SurfaceIcon name="reply" />回复</button>
+          <button type="button" disabled={!!working || detail.action.running} onClick={() => dismiss(detail.action)}><SurfaceIcon name="trash" />忽略</button>
         </div>
       </div>
     </WebOverlay>}

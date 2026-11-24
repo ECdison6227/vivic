@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent, type ReactNode } from "react";
-import { HarkIcon, HarkSurface } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon, Surface } from "@/components/surface/SurfacePrimitives";
 import { Dialog } from "radix-ui";
 import { ControlDialogContent } from "@/control/ControlDialogContent";
 import { canonicalJson, isObject, validateInstance, type CardDefinition, type JsonObject } from "@vivic/card-runtime";
@@ -7,7 +7,7 @@ import { SceneCardShell, SceneEmpty } from "../scene/SceneCardShell";
 import { useCardEditor } from "../scene/cardContext";
 import type { CardViewProps } from "../scene/types";
 import { officePlannerKind, type OfficePlannerKind } from "./builtinOfficePackages";
-import "@/components/hark/hark.css";
+import "@/components/surface/surface.css";
 import "./officePlanner.css";
 
 const STATUS = ["待办", "进行中", "受阻", "完成"] as const;
@@ -62,34 +62,34 @@ export function OfficePlannerCardView({ card, height, definition, kind, preview 
   const groups = kind === "week" ? DAYS.map(day => ({ label: day, entries: items.map((item, index) => ({ item, index })).filter(({ item }) => (item.day || "待安排") === day) })).filter(group => group.entries.length)
     : [{ label: "", entries: items.map((item, index) => ({ item, index })) }];
   const title = text(props.config.title) || definition.manifest.name;
-  return <SceneCardShell card={card} height={height} title={title} kicker={definition.manifest.name} harkIcon={icon}
+  return <SceneCardShell card={card} height={height} title={title} kicker={definition.manifest.name} surfaceIcon={icon}
     badge={demo ? "DEMO · 虚构样例" : "用户输入"} badgeTone={demo ? "caution" : "neutral"}
     meta={kind === "week" ? text(props.config.period) : undefined}
-    footer={<><span>Space 内整理，未同步外部日历</span>{editor.editable && canUndo && <button type="button" className="vivic-scene-action nodrag nopan" onClick={() => { if (undo) commit(undo.before, false); }}><HarkIcon name="refresh" size={13} aria-hidden />撤销上次编辑</button>}</>}
-    className="vivic-office vh-hark">
-    {problem ? <SceneEmpty>{problem}</SceneEmpty> : <div className="vivic-office-content" data-office-planner={kind} data-extension-rendered={definition.manifest.id} data-hark-card="action-list">
+    footer={<><span>Space 内整理，未同步外部日历</span>{editor.editable && canUndo && <button type="button" className="vivic-scene-action nodrag nopan" onClick={() => { if (undo) commit(undo.before, false); }}><SurfaceIcon name="refresh" size={13} aria-hidden />撤销上次编辑</button>}</>}
+    className="vivic-office vh-surface">
+    {problem ? <SceneEmpty>{problem}</SceneEmpty> : <div className="vivic-office-content" data-office-planner={kind} data-extension-rendered={definition.manifest.id} data-surface-card="action-list">
       {text(props.config.context) && <p className="vivic-office-context">{text(props.config.context)}</p>}
       <div className="vivic-office-progress"><span><strong>{completed}</strong> / {items.length} 已完成</span>{blocked > 0 && <span className="vivic-office-blocked">{blocked} 项受阻</span>}<progress max={100} value={percent} aria-label="行动完成比例" /></div>
       <div className={`vivic-office-list${height !== undefined ? " vivic-scene-scroll nowheel" : ""}`}>
         {!items.length && <SceneEmpty>{kind === "meeting" ? "还没有行动项。先补充会议笔记中的下一步。" : "还没有行动项。先添加一件要推进的事。"}</SceneEmpty>}
         {groups.map(group => <section key={group.label || "all"} className="vivic-office-group">
           {group.label && <h4 className="vivic-office-day">{group.label}<span>{group.entries.length}</span></h4>}
-          {group.entries.map(({ item, index }) => <HarkSurface as="article" key={`${index}:${item.id}`} className="vivic-office-row" data-office-item={item.id} data-status={item.status}>
+          {group.entries.map(({ item, index }) => <Surface as="article" key={`${index}:${item.id}`} className="vivic-office-row" data-office-item={item.id} data-status={item.status}>
             {editor.editable ? <button type="button" className="vivic-office-check nodrag nopan" role="checkbox" aria-checked={item.status === "完成"} aria-label={`${item.title}：标记${item.status === "完成" ? "未完成" : "完成"}`}
-              onClick={() => saveItems(items.map((row, rowIndex) => rowIndex === index ? { ...row, status: row.status === "完成" ? "待办" : "完成" } : row))}><HarkIcon name="check" size={13} aria-hidden /></button>
-              : <span className="vivic-office-check" aria-label={item.status === "完成" ? "已完成" : item.status}><HarkIcon name="check" size={13} aria-hidden /></span>}
+              onClick={() => saveItems(items.map((row, rowIndex) => rowIndex === index ? { ...row, status: row.status === "完成" ? "待办" : "完成" } : row))}><SurfaceIcon name="check" size={13} aria-hidden /></button>
+              : <span className="vivic-office-check" aria-label={item.status === "完成" ? "已完成" : item.status}><SurfaceIcon name="check" size={13} aria-hidden /></span>}
             <div className="vivic-office-row-body"><h3 className="vivic-office-item-title">{item.title}</h3>
               <div className="vivic-office-row-meta">{item.owner && <span>{item.owner}</span>}{item.due && <span>截止：{item.due}</span>}{item.priority === "重点" && <span className="vivic-office-priority">重点</span>}<span className="vivic-office-status">{item.status}</span></div>
               {item.note && <p className="vivic-office-note">{item.note}</p>}
             </div>
-            {editor.editable && <button type="button" className="vivic-scene-icon-button nodrag nopan" aria-label={`编辑：${item.title}`} onClick={event => { opener.current = event.currentTarget; setEditing(index); setParameters(false); setError(null); }}><HarkIcon name="edit" size={14} aria-hidden /></button>}
-          </HarkSurface>)}
+            {editor.editable && <button type="button" className="vivic-scene-icon-button nodrag nopan" aria-label={`编辑：${item.title}`} onClick={event => { opener.current = event.currentTarget; setEditing(index); setParameters(false); setError(null); }}><SurfaceIcon name="edit" size={14} aria-hidden /></button>}
+          </Surface>)}
         </section>)}
       </div>
       {text(props.state.note) && <p className="vivic-office-note">备注：{text(props.state.note)}</p>}
       {editor.editable && <div className="vivic-office-toolbar nodrag nopan">
-        <button type="button" className="vivic-scene-action" disabled={items.length >= 40} onClick={event => { opener.current = event.currentTarget; setEditing("new"); setParameters(false); setError(null); }}><HarkIcon name="add" size={14} aria-hidden />添加行动</button>
-        <button type="button" className="vivic-scene-action" onClick={event => { opener.current = event.currentTarget; setParameters(value => !value); setEditing(null); setError(null); }}><HarkIcon name="edit" size={13} aria-hidden />编辑参数</button>
+        <button type="button" className="vivic-scene-action" disabled={items.length >= 40} onClick={event => { opener.current = event.currentTarget; setEditing("new"); setParameters(false); setError(null); }}><SurfaceIcon name="add" size={14} aria-hidden />添加行动</button>
+        <button type="button" className="vivic-scene-action" onClick={event => { opener.current = event.currentTarget; setParameters(value => !value); setEditing(null); setError(null); }}><SurfaceIcon name="edit" size={13} aria-hidden />编辑参数</button>
       </div>}
       <Dialog.Root open={editor.editable && (editing !== null || parameters)} onOpenChange={open => { if (!open) { setEditing(null); setParameters(false); setError(null); } }}>
       {(editing !== null || parameters) && <ControlDialogContent title={parameters ? "编辑卡片参数" : editing === "new" ? "添加行动" : "编辑行动"} description="保存后更新当前卡片；取消会保留原有内容。" className="vivic-office-editor" onCloseAutoFocus={event => { event.preventDefault(); if (opener.current?.isConnected) opener.current.focus(); }}>
@@ -126,7 +126,7 @@ function ItemForm({ kind, item, onSave, onCancel, onRemove }: { kind: OfficePlan
       {kind === "tasks" && <FormField label="优先级"><select name="priority" aria-label="优先级" defaultValue={item?.priority ?? "常规"} className="vivic-scene-input">{["重点", "常规", "稍后"].map(value => <option key={value}>{value}</option>)}</select></FormField>}
       {kind === "week" && <FormField label="星期"><select name="day" aria-label="星期" defaultValue={item?.day ?? "待安排"} className="vivic-scene-input">{DAYS.map(value => <option key={value}>{value}</option>)}</select></FormField>}</div>
     <FormField label="行动备注"><textarea name="note" aria-label="行动备注" defaultValue={item?.note ?? ""} maxLength={500} className="vivic-scene-input" rows={2} /></FormField>
-    <div className="vivic-office-form-actions"><button type="submit" className="vivic-scene-action"><HarkIcon name="check" size={14} aria-hidden />保存行动</button><button type="button" className="vivic-scene-action" onClick={onCancel}><HarkIcon name="close" size={14} aria-hidden />取消</button>{onRemove && <button type="button" className="vivic-scene-action vivic-office-remove" onClick={onRemove}>删除行动</button>}</div>
+    <div className="vivic-office-form-actions"><button type="submit" className="vivic-scene-action"><SurfaceIcon name="check" size={14} aria-hidden />保存行动</button><button type="button" className="vivic-scene-action" onClick={onCancel}><SurfaceIcon name="close" size={14} aria-hidden />取消</button>{onRemove && <button type="button" className="vivic-scene-action vivic-office-remove" onClick={onRemove}>删除行动</button>}</div>
   </form>;
 }
 function FormField({ label, children }: { label: string; children: ReactNode }) { return <label className="vivic-office-field"><span>{label}</span>{children}</label>; }

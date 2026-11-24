@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { HarkIcon } from "@/components/hark/HarkPrimitives";
+import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import type { ReactNode } from "react";
 import type { CoreApi } from "../coreApi";
 import {
@@ -83,22 +83,22 @@ export function WebSettings({ api, theme, setTheme, onClose, onProfile, cards, s
   }
   return <dialog ref={dialog} className="web-settings" aria-labelledby="web-settings-title"
     onCancel={event => { event.preventDefault(); close(); }}>
-    <div className="hark-backdrop" aria-hidden="true" />
-    <button type="button" className="web-round web-settings-close" aria-label="关闭设置" onClick={close}><HarkIcon name="close" /></button>
+    <div className="surface-backdrop" aria-hidden="true" />
+    <button type="button" className="web-round web-settings-close" aria-label="关闭设置" onClick={close}><SurfaceIcon name="close" /></button>
     <div className="web-settings-content">
       {page ? <header className="web-settings-header">
-        <button className="web-round" type="button" aria-label="返回" onClick={back}><HarkIcon name="back" /></button>
+        <button className="web-round" type="button" aria-label="返回" onClick={back}><SurfaceIcon name="back" /></button>
         <h2 id="web-settings-title" tabIndex={-1} ref={heading}>{items[page][0]}</h2>
       </header> : <>
         <h2 id="web-settings-title" className="web-sr-only">设置</h2>
         {searching ? <div className="web-settings-search-row">
-          <label className="web-settings-search"><HarkIcon name="search" />
+          <label className="web-settings-search"><SurfaceIcon name="search" />
             <input ref={search} type="search" aria-label="搜索设置" placeholder="搜索设置" value={query} onChange={e => setQuery(e.target.value)}
               onKeyDown={e => { if (e.key === "Escape" && !e.nativeEvent.isComposing) { e.preventDefault(); closeSearch(); } }} />
           </label>
-          <button type="button" className="web-round" aria-label="关闭搜索" onClick={closeSearch}><HarkIcon name="close" /></button>
+          <button type="button" className="web-round" aria-label="关闭搜索" onClick={closeSearch}><SurfaceIcon name="close" /></button>
         </div> : <button type="button" ref={searchToggle} className="web-settings-search" onClick={() => setSearching(true)}>
-          <HarkIcon name="search" />搜索设置
+          <SurfaceIcon name="search" />搜索设置
         </button>}
         {visible.every(group => !group.length) && <p role="status">没有与“{query.trim()}”匹配的设置。</p>}
         {visible.map((group, index) => !!group.length && <SettingsCard key={index}>
