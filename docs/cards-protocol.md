@@ -23,7 +23,7 @@
 
 - `sentence`：`{ type: "sentence", runs: [{ text, secondary? }], aside? }`。一句话说重点，`secondary` 的字淡显；`aside` 为底部小字备注。
 - `stats` 每项可带 `suffix`（如「当前」）。
-- `list` 每项可带 `value`（右侧状态或数值）、`lines`（灰色副行，字符串数组）、`day`（YYYY-MM-DD）、`url`（点开）；整块可带 `empty`（没有内容时显示的话）。
+- `list`：项带 `done`（true/false）时画勾选框、可点切换，不带 `done` 的是普通行。每项可带 `value`（右侧状态或数值）、`lines`（灰色副行，字符串数组）、`day`（YYYY-MM-DD）、`url`（点开）；整块可带 `empty`（没有内容时显示的话）。
 - 卡片级 `sources: [{ brand, label? }]`：数据来源，显示在标题旁。
 - 卡片级 `buttons`（最多 2 个）：`{ label, kind: "prompt", prompt, compose }` 点了把 `prompt` 填进输入框（`compose: true` 时不直接发送）；`{ label, kind: "url", url }` 打开网页。
 - 卡片级 `refresh`（面板自动更新的设定）：`{ rhythm: "none" | "hourly" | "daily", at?: "HH:mm", timezone, source: { type: "memory_file" | "url", ref }, use }`。`use` 记录用户怎么用它（如「只看一眼」）。
