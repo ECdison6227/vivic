@@ -31,7 +31,7 @@ vi.mock("motion/react", () => ({
 let root: Root, container: HTMLDivElement, hidden: boolean;
 const local = (hour: number, minute: number, second = 0, ms = 0, day = 15) => new Date(2026, 9, day, hour, minute, second, ms);
 beforeEach(() => {
-  vi.useFakeTimers(); vi.setSystemTime(local(6, 59, 45, 250));
+  vi.useFakeTimers(); vi.setSystemTime(local(7, 59, 45, 250));
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
@@ -64,7 +64,7 @@ describe("live local theme scheduling", () => {
     expect(vi.getTimerCount()).toBe(1);
     await advance(14749); assertTheme("dark");
     await advance(1); assertTheme("light");
-    vi.setSystemTime(local(18, 59, 59)); await visibility(); assertTheme("light");
+    vi.setSystemTime(local(16, 59, 59)); await visibility(); assertTheme("light");
     await advance(1000); assertTheme("dark");
   });
 

@@ -1,0 +1,381 @@
+/* Original Vivic cloud-sea backdrop with GPU-friendly transform/opacity motion.
+ * Compatible with Chrome 61+ TV WebViews (standard rgba, explicit top/right/bottom/left). */
+
+.cloud-sea {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  overflow: hidden;
+  pointer-events: none;
+  isolation: isolate;
+  --cloud-drift-duration: 180s;
+  --cloud-sky-duration: 120s;
+  --cloud-glow-duration: 12s;
+  --cloud-crossfade-duration: 60000ms;
+}
+
+.cloud-sea[data-cloud-motion="vivid"] {
+  --cloud-drift-duration: 144s;
+  --cloud-sky-duration: 96s;
+  --cloud-glow-duration: 10s;
+}
+
+.cloud-sea-scene {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  overflow: hidden;
+  background-color: var(--cloud-base-color, #0e1628);
+  background-image: var(--cloud-fallback-gradient);
+  background-size: cover;
+  background-position: center;
+}
+
+.cloud-sea-scene[data-cloud-layer-state="leaving"] {
+  z-index: 1;
+  opacity: 1;
+}
+
+.cloud-sea-scene[data-cloud-layer-state="active"] {
+  z-index: 2;
+  opacity: 1;
+}
+
+.cloud-sea-scene[data-cloud-layer-state="entering"] {
+  z-index: 3;
+  opacity: 0;
+  will-change: opacity;
+  animation: cloud-sea-crossfade var(--cloud-crossfade-duration, 60000ms) ease-in-out forwards;
+}
+
+/* Sky layer: almost still, with ultra-light horizontal parallax. */
+.cloud-sea-sky {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -1.5%;
+  width: 103%;
+  will-change: transform;
+  animation: cloud-sea-sky-parallax var(--cloud-sky-duration, 120s) ease-in-out infinite;
+}
+
+.cloud-sea-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 40%;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Cloud strip: masked softly along the horizon (~34%–49%) so only clouds drift. */
+.cloud-sea-clouds {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0) 0%,
+    rgba(0, 0, 0, 0) 34%,
+    rgba(0, 0, 0, 0.35) 39%,
+    rgba(0, 0, 0, 0.85) 44%,
+    rgba(0, 0, 0, 1) 49%,
+    rgba(0, 0, 0, 1) 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0) 0%,
+    rgba(0, 0, 0, 0) 34%,
+    rgba(0, 0, 0, 0.35) 39%,
+    rgba(0, 0, 0, 0.85) 44%,
+    rgba(0, 0, 0, 1) 49%,
+    rgba(0, 0, 0, 1) 100%
+  );
+}
+
+/* Three tiles [Normal, Mirrored, Normal] across 300% width; shifting -66.6667% loops seamlessly. */
+.cloud-sea-cloud-track {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 300%;
+  height: 100%;
+  will-change: transform;
+  animation: cloud-sea-drift var(--cloud-drift-duration, 180s) linear infinite;
+}
+
+.cloud-sea-cloud-tile {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  width: 33.4%;
+  overflow: hidden;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.cloud-sea-cloud-tile[data-tile="0"] {
+  left: 0;
+}
+
+.cloud-sea-cloud-tile[data-tile="1"] {
+  left: 33.333333%;
+  transform: scaleX(-1);
+}
+
+.cloud-sea-cloud-tile[data-tile="2"] {
+  left: 66.666667%;
+}
+
+/* Subtle breathing soft light along the horizon (~37% from top). */
+.cloud-sea-horizon-glow {
+  position: absolute;
+  top: 23%;
+  left: -8%;
+  width: 116%;
+  height: 28%;
+  will-change: transform, opacity;
+  animation: cloud-sea-horizon-breathe var(--cloud-glow-duration, 12s) ease-in-out infinite;
+}
+
+.cloud-sea-horizon-glow[data-scene="dawn"] {
+  background: radial-gradient(
+    ellipse 68% 46% at 50% 50%,
+    rgba(255, 200, 172, 0.42) 0%,
+    rgba(255, 178, 158, 0.18) 48%,
+    rgba(255, 178, 158, 0) 78%
+  );
+}
+
+.cloud-sea-horizon-glow[data-scene="day"] {
+  background: radial-gradient(
+    ellipse 66% 44% at 50% 50%,
+    rgba(255, 252, 240, 0.36) 0%,
+    rgba(210, 234, 255, 0.14) 48%,
+    rgba(210, 234, 255, 0) 78%
+  );
+}
+
+.cloud-sea-horizon-glow[data-scene="dusk"] {
+  background: radial-gradient(
+    ellipse 64% 44% at 62% 52%,
+    rgba(244, 174, 146, 0.28) 0%,
+    rgba(176, 128, 168, 0.11) 48%,
+    rgba(176, 128, 168, 0) 78%
+  );
+}
+
+.cloud-sea-horizon-glow[data-scene="night"] {
+  background: radial-gradient(
+    ellipse 64% 40% at 50% 52%,
+    rgba(156, 188, 232, 0.16) 0%,
+    rgba(116, 148, 204, 0.06) 46%,
+    rgba(116, 148, 204, 0) 76%
+  );
+}
+
+/* Night-only sparse, faint stars twinkling gently above the horizon. */
+.cloud-sea-stars {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 33%;
+  overflow: hidden;
+}
+
+.cloud-sea-star {
+  position: absolute;
+  border-radius: 50%;
+  background: #eef4ff;
+  box-shadow: 0 0 6px rgba(214, 230, 255, 0.55);
+  opacity: 0.12;
+  will-change: transform, opacity;
+  animation: cloud-sea-star-twinkle var(--star-duration, 7s) ease-in-out var(--star-delay, 0s) infinite;
+}
+
+/* Per-period × text-theme readability scrim ensuring crisp clock and card contrast. */
+.cloud-sea-scrim {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+}
+
+/* Dark text theme (light foreground ink) */
+.cloud-sea-scrim[data-scene="dawn"][data-theme="dark"] {
+  background: linear-gradient(
+    180deg,
+    rgba(18, 22, 38, 0.28) 0%,
+    rgba(26, 20, 36, 0.14) 33%,
+    rgba(18, 22, 38, 0.28) 56%,
+    rgba(12, 16, 30, 0.44) 100%
+  );
+}
+
+.cloud-sea-scrim[data-scene="day"][data-theme="dark"] {
+  background: linear-gradient(
+    180deg,
+    rgba(14, 24, 42, 0.56) 0%,
+    rgba(18, 28, 48, 0.46) 36%,
+    rgba(14, 24, 42, 0.54) 64%,
+    rgba(10, 18, 34, 0.66) 100%
+  );
+}
+
+.cloud-sea-scrim[data-scene="dusk"][data-theme="dark"] {
+  background: linear-gradient(
+    180deg,
+    rgba(10, 12, 26, 0.28) 0%,
+    rgba(14, 15, 30, 0.12) 36%,
+    rgba(10, 13, 28, 0.24) 64%,
+    rgba(8, 10, 22, 0.40) 100%
+  );
+}
+
+.cloud-sea-scrim[data-scene="night"][data-theme="dark"] {
+  background: linear-gradient(
+    180deg,
+    rgba(6, 10, 22, 0.24) 0%,
+    rgba(6, 10, 22, 0.08) 36%,
+    rgba(5, 9, 20, 0.18) 68%,
+    rgba(4, 7, 16, 0.36) 100%
+  );
+}
+
+/* Light text theme (dark foreground ink) */
+.cloud-sea-scrim[data-scene="dawn"][data-theme="light"] {
+  background: linear-gradient(
+    180deg,
+    rgba(250, 246, 248, 0.42) 0%,
+    rgba(255, 244, 240, 0.28) 36%,
+    rgba(246, 244, 250, 0.46) 66%,
+    rgba(236, 240, 248, 0.58) 100%
+  );
+}
+
+.cloud-sea-scrim[data-scene="day"][data-theme="light"] {
+  background: linear-gradient(
+    180deg,
+    rgba(244, 249, 255, 0.34) 0%,
+    rgba(248, 251, 255, 0.22) 38%,
+    rgba(242, 247, 253, 0.26) 72%,
+    rgba(234, 242, 251, 0.42) 100%
+  );
+}
+
+.cloud-sea-scrim[data-scene="dusk"][data-theme="light"] {
+  background: linear-gradient(
+    180deg,
+    rgba(244, 242, 250, 0.62) 0%,
+    rgba(250, 240, 244, 0.50) 37%,
+    rgba(240, 242, 250, 0.64) 68%,
+    rgba(232, 236, 248, 0.72) 100%
+  );
+}
+
+.cloud-sea-scrim[data-scene="night"][data-theme="light"] {
+  background: linear-gradient(
+    180deg,
+    rgba(236, 241, 250, 0.72) 0%,
+    rgba(240, 244, 252, 0.64) 37%,
+    rgba(234, 240, 250, 0.72) 68%,
+    rgba(226, 234, 246, 0.78) 100%
+  );
+}
+
+/* Pause cleanly when hidden or paused via spaceMotion. */
+.cloud-sea[data-cloud-running="false"] .cloud-sea-sky,
+.cloud-sea[data-cloud-running="false"] .cloud-sea-cloud-track,
+.cloud-sea[data-cloud-running="false"] .cloud-sea-horizon-glow,
+.cloud-sea[data-cloud-running="false"] .cloud-sea-star,
+.cloud-sea[data-cloud-running="false"] .cloud-sea-scene {
+  animation-play-state: paused;
+}
+
+/* Stop all motion completely when reduced motion or static mode is active. */
+.cloud-sea[data-reduced-motion="true"] .cloud-sea-sky,
+.cloud-sea[data-reduced-motion="true"] .cloud-sea-cloud-track,
+.cloud-sea[data-reduced-motion="true"] .cloud-sea-horizon-glow,
+.cloud-sea[data-reduced-motion="true"] .cloud-sea-star,
+.cloud-sea[data-reduced-motion="true"] .cloud-sea-scene {
+  animation: none !important;
+  transition: none !important;
+}
+
+.cloud-sea[data-reduced-motion="true"] .cloud-sea-scene[data-cloud-layer-state="entering"] {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cloud-sea .cloud-sea-sky,
+  .cloud-sea .cloud-sea-cloud-track,
+  .cloud-sea .cloud-sea-horizon-glow,
+  .cloud-sea .cloud-sea-star,
+  .cloud-sea .cloud-sea-scene {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .cloud-sea .cloud-sea-scene[data-cloud-layer-state="entering"] {
+    opacity: 1;
+  }
+}
+
+@keyframes cloud-sea-drift {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-66.666667%, 0, 0);
+  }
+}
+
+@keyframes cloud-sea-sky-parallax {
+  0%, 100% {
+    transform: translate3d(-0.9%, 0, 0);
+  }
+  50% {
+    transform: translate3d(0.9%, 0, 0);
+  }
+}
+
+@keyframes cloud-sea-horizon-breathe {
+  0%, 100% {
+    opacity: 0.58;
+    transform: scale3d(0.98, 0.94, 1);
+  }
+  50% {
+    opacity: 0.94;
+    transform: scale3d(1.03, 1.06, 1);
+  }
+}
+
+@keyframes cloud-sea-star-twinkle {
+  0%, 100% {
+    opacity: 0.1;
+    transform: scale3d(0.85, 0.85, 1);
+  }
+  50% {
+    opacity: var(--star-peak, 0.45);
+    transform: scale3d(1.12, 1.12, 1);
+  }
+}
+
+@keyframes cloud-sea-crossfade {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}

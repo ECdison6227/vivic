@@ -1,20 +1,20 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import QRCode from "qrcode";
 import { useScreenLayout } from "../screen/useScreenLayout";
+import { CloudSeaBackdrop } from "@/components/surface/CloudSeaBackdrop";
 import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { BreathingDots, VivicCloud } from "@/components/vivic/VivicCloud";
 import "./pair.css";
 import { lastWebCore, startDisplayPairing, type PairCode, type PairKind } from "./pairing";
 
-/** The shared Vivic welcome stage: ether sky, the cloud, and one glass panel. Laid out in 1920×1080 design pixels. */
+/** The shared Vivic welcome stage: cloud-sea sky, the cloud, and one glass panel. Laid out in 1920×1080 design pixels. */
 export function PairStage({ children, kind = "display", aside, busy = false }: {
   children: ReactNode; kind?: PairKind; aside?: ReactNode; busy?: boolean;
 }) {
-  const { ratio } = useScreenLayout();
+  const { ratio, simple } = useScreenLayout();
   // Portrait screens (a phone browser) use a 1080×1920 canvas instead.
   const scale = window.innerWidth < window.innerHeight ? Math.min(window.innerWidth / 1080, window.innerHeight / 1920) : ratio;
   return <main className="vivic-pair" data-pair-device={kind} data-busy={busy || undefined} style={{ "--screen-scale": scale } as CSSProperties}>
-    <div className="vivic-pair-sky" aria-hidden="true" />
     <div className="vivic-pair-stage" data-aside={aside ? "" : undefined}>
       <section className="vivic-pair-copy">
         <VivicCloud size={aside ? 150 : 190} state={busy ? "thinking" : "idle"} />
@@ -22,6 +22,7 @@ export function PairStage({ children, kind = "display", aside, busy = false }: {
       </section>
       {aside && <section className="vivic-pair-aside">{aside}</section>}
     </div>
+    <CloudSeaBackdrop theme="dark" staticBackdrop={simple} className="vivic-pair-sky" />
   </main>;
 }
 

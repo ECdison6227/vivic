@@ -1,4 +1,4 @@
-/* Vivic phase and operation feedback layers over the React Bits fluid background. */
+/* Vivic phase and operation feedback layers over the cloud-sea background. */
 .surface-canvas-backdrop { --space-light-strength:.55; }
 .surface-space-focus,.surface-space-activity,.surface-space-receipt { position:absolute;inset:0;pointer-events:none; }
 .surface-space-focus { opacity:0;background:radial-gradient(ellipse at 50% 47%,transparent 14%,rgb(10 19 35 / .38) 100%);transition:opacity 600ms ease; }

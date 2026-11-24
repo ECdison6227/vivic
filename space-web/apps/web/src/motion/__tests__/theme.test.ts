@@ -6,8 +6,8 @@ const local = (hour: number, minute: number, second = 0) => new Date(2026, 9, 15
 
 describe("scheduled Auto theme", () => {
   it.each([
-    [6, 59, "dark"], [7, 0, "light"], [18, 59, "light"], [19, 0, "dark"], [23, 59, "dark"],
-  ] as const)("legacy defaults resolve local %i:%i to %s", (hour, minute, expected) => {
+    [7, 59, "dark"], [8, 0, "light"], [16, 59, "light"], [17, 0, "dark"], [23, 59, "dark"],
+  ] as const)("cloud-sea daytime defaults resolve local %i:%i to %s", (hour, minute, expected) => {
     expect(resolveTheme("auto", local(hour, minute))).toBe(expected);
   });
 
@@ -24,14 +24,14 @@ describe("scheduled Auto theme", () => {
   });
 
   it("equal endpoints are an empty daylight interval", () => {
-    for (const hour of [0, 7, 12, 23]) expect(resolveTheme("auto", local(hour, 0), { dayStart: "07:00", dayEnd: "07:00" })).toBe("dark");
+    for (const hour of [0, 8, 12, 23]) expect(resolveTheme("auto", local(hour, 0), { dayStart: "08:00", dayEnd: "08:00" })).toBe("dark");
   });
 
-  it("omitted individual endpoints use their original defaults", () => {
+  it("omitted individual endpoints use their defaults", () => {
     expect(resolveTheme("auto", local(8, 0), { dayStart: "09:00" })).toBe("dark");
-    expect(resolveTheme("auto", local(18, 59), { dayStart: "09:00" })).toBe("light");
-    expect(resolveTheme("auto", local(6, 59), { dayEnd: "10:00" })).toBe("dark");
-    expect(resolveTheme("auto", local(7, 0), { dayEnd: "10:00" })).toBe("light");
+    expect(resolveTheme("auto", local(16, 59), { dayStart: "09:00" })).toBe("light");
+    expect(resolveTheme("auto", local(7, 59), { dayEnd: "10:00" })).toBe("dark");
+    expect(resolveTheme("auto", local(8, 0), { dayEnd: "10:00" })).toBe("light");
     expect(resolveTheme("auto", local(10, 0), { dayEnd: "10:00" })).toBe("dark");
   });
 
@@ -42,7 +42,7 @@ describe("scheduled Auto theme", () => {
   });
 
   it("malformed direct-call schedule values cannot produce invalid clock arithmetic", () => {
-    expect(resolveTheme("auto", local(7, 0), { dayStart: "24:00", dayEnd: "19:99" })).toBe("light");
-    expect(resolveTheme("auto", local(19, 0), { dayStart: "7:00", dayEnd: "" })).toBe("dark");
+    expect(resolveTheme("auto", local(8, 0), { dayStart: "24:00", dayEnd: "19:99" })).toBe("light");
+    expect(resolveTheme("auto", local(17, 0), { dayStart: "7:00", dayEnd: "" })).toBe("dark");
   });
 });

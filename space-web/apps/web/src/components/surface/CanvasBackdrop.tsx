@@ -1,23 +1,42 @@
-import { ATMOSPHERE_PALETTES, type PaletteId } from "@/components/atmosphere/palettes";
+import type { PaletteId } from "@/components/atmosphere/palettes";
 import { useEffect, useState, type CSSProperties } from "react";
 import { ambientMode, ambientStrength, SPACE_FEEDBACK_EVENT, type AmbientMotion, type SpaceFeedback, type SpacePhase } from "@/motion/spaceMotion";
 import { useMotionVisibility, useSystemReducedMotion } from "@/motion/useMotionVisibility";
-import LiquidEther from "./LiquidEther";
+import { CloudSeaBackdrop, type CloudSeaPeriod, type CloudSeaTheme } from "./CloudSeaBackdrop";
 import "./space-light.css";
 
-/** React Bits Liquid Ether fluid field with Vivic phase and feedback layers. */
-export function CanvasBackdrop({ theme, palette, paused = false, staticBackdrop = false, className = "absolute inset-0", layer, motionMode = "subtle", intensity = 0.55, phase = "idle" }: {
-  theme: "light" | "dark"; palette: PaletteId; paused?: boolean; staticBackdrop?: boolean; className?: string; layer?: string;
-  motionMode?: AmbientMotion; intensity?: number; phase?: SpacePhase;
+/** Vivic cloud-sea backdrop with spaceMotion phase and operation feedback layers. */
+export function CanvasBackdrop({
+  theme,
+  palette,
+  paused = false,
+  staticBackdrop = false,
+  className = "absolute inset-0",
+  layer,
+  motionMode = "subtle",
+  intensity = 0.55,
+  phase = "idle",
+  now,
+  scene,
+}: {
+  theme: CloudSeaTheme;
+  palette: PaletteId;
+  paused?: boolean;
+  staticBackdrop?: boolean;
+  className?: string;
+  layer?: string;
+  motionMode?: AmbientMotion;
+  intensity?: number;
+  phase?: SpacePhase;
+  now?: Date;
+  scene?: CloudSeaPeriod;
 }) {
   const { ref, visible } = useMotionVisibility<HTMLDivElement>();
   const systemReduced = useSystemReducedMotion();
-  const reduced = paused || !!systemReduced;
+  const reduced = paused || Boolean(systemReduced) || staticBackdrop;
   const mode = ambientMode(motionMode);
   const strength = ambientStrength(intensity);
   const running = !reduced && visible && mode !== "off" && strength > 0;
-  const vivid = mode === "vivid";
-  const colors = ATMOSPHERE_PALETTES[palette].colors;
   const [feedback, setFeedback] = useState<(SpaceFeedback & { sequence: number }) | null>(null);
 
   useEffect(() => {
@@ -34,42 +53,36 @@ export function CanvasBackdrop({ theme, palette, paused = false, staticBackdrop 
     return () => { clearTimeout(timer); window.removeEventListener(SPACE_FEEDBACK_EVENT, onFeedback); };
   }, [running]);
 
-  // Eight-digit hex colors do not parse on Chrome 61 TV WebViews.
-  const tint = (hex: string, opacity: number) => {
-    const rgb = parseInt(hex.slice(1), 16);
-    return `rgba(${rgb >> 16}, ${(rgb >> 8) & 255}, ${rgb & 255}, ${opacity})`;
-  };
   const style = {
     "--space-light-strength": strength,
-    background: `radial-gradient(ellipse 70% 60% at 22% 48%, ${tint(colors[1], 2 / 3)}, transparent 72%), radial-gradient(ellipse 60% 55% at 76% 40%, ${tint(colors[2], .6)}, transparent 70%), radial-gradient(ellipse 50% 40% at 52% 72%, ${tint(colors[3], .4)}, transparent 70%), ${colors[0]}`
   } as CSSProperties;
-  return <div ref={ref} className={`surface-canvas-backdrop pointer-events-none overflow-hidden ${className}`} aria-hidden="true" style={style}
-    data-vivic-layer={layer} data-vivic-atmosphere={palette} data-vivic-atmosphere-theme={theme} data-reduced-motion={reduced || undefined}
-    data-space-motion={mode} data-space-phase={phase} data-space-running={running}>
-    {!staticBackdrop && <LiquidEther
-      className="surface-liquid-ether"
-      style={{ position: "absolute", inset: 0, width: "100%", height: "100%" }}
-      colors={[...ATMOSPHERE_PALETTES[palette].swatch]}
-      intensity={running ? strength * (vivid ? 1.3 : 0.85) : 0}
-      mouseForce={running ? vivid ? 26 : 9 : 0}
-      cursorSize={vivid ? 140 : 96}
-      persistence={vivid ? 0.88 : 0.8}
-      viscosity={vivid ? 0.04 : 0.12}
-      resolution={0.42}
-      bounceEdges
-      clickBurst={false}
-      interactive={false}
-      autoDemo={running}
-      autoSpeed={vivid ? 0.62 : 0.22}
-      autoIntensity={vivid ? 2 : 0.65}
-      autoResumeDelay={1200}
-      intro={running && vivid}
-      lightMode={theme === "light"}
-      backgroundColor="transparent"
-      maxDevicePixelRatio={1.5}
-    />}
-    <div className="surface-space-focus" />
-    <div className="surface-space-activity" />
-    {feedback && running && <div key={feedback.sequence} className="surface-space-receipt" data-space-receipt={feedback.kind} />}
-  </div>;
+
+  return (
+    <div
+      ref={ref}
+      className={`surface-canvas-backdrop pointer-events-none overflow-hidden ${className}`}
+      aria-hidden="true"
+      style={style}
+      data-vivic-layer={layer}
+      data-vivic-atmosphere={palette}
+      data-vivic-atmosphere-theme={theme}
+      data-reduced-motion={reduced || undefined}
+      data-space-motion={mode}
+      data-space-phase={phase}
+      data-space-running={running}
+    >
+      <CloudSeaBackdrop
+        theme={theme}
+        paused={paused}
+        staticBackdrop={staticBackdrop}
+        motionMode={mode}
+        intensity={strength}
+        now={now}
+        scene={scene}
+      />
+      <div className="surface-space-focus" />
+      <div className="surface-space-activity" />
+      {feedback && running && <div key={feedback.sequence} className="surface-space-receipt" data-space-receipt={feedback.kind} />}
+    </div>
+  );
 }

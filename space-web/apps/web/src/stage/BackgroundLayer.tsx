@@ -4,7 +4,7 @@ import { useDisplayPreferences, useVivicState } from "@/state/canvasStore";
 import type { SpacePhase } from "@/motion/spaceMotion";
 import { useSystemReducedMotion } from "@/motion/useMotionVisibility";
 
-/** React Bits fluid backdrop stays outside React Flow and follows display preferences. */
+/** Original Vivic cloud-sea backdrop stays outside React Flow and follows display preferences. */
 export const BackgroundLayer = ({ theme, staticBackdrop }: { theme: "light" | "dark"; staticBackdrop?: boolean }) => {
   const preferences = useDisplayPreferences();
   const stage = useVivicState(state => state.stage);

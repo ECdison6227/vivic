@@ -9,6 +9,6 @@ export interface AtmosphereBackgroundProps {
   layer?: string;
 }
 
-/** Shared React Bits fluid background for hosted, landing and prototype surfaces. */
+/** Shared Vivic cloud-sea background for hosted, landing and prototype surfaces. */
 export const AtmosphereBackground = ({ theme, palette, paused = false, className, layer }: AtmosphereBackgroundProps) =>
   <CanvasBackdrop theme={theme} palette={palette} paused={paused} className={className ?? "absolute inset-0"} layer={layer} />;

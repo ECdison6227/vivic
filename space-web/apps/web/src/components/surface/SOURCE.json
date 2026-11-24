@@ -1,22 +1,42 @@
 {
-  "status": "pending-backdrop-replacement",
-  "note": "Fonts, icons, and continuous-corner geometry have been replaced with open-source or original implementations. Only the two static backdrop images below remain temporarily and are scheduled to be replaced by original Vivic background artwork via backdrop-assets.css.",
+  "status": "original-vivic-assets",
+  "note": "Fonts, icons, continuous-corner geometry, and cloud-sea backdrop artwork are open-source or original Vivic implementations. All four cloud-sea backdrop images below are Vivic original (AI-generated, 2026-11-24).",
   "items": [
     {
       "type": "backdrop",
-      "theme": "light",
-      "target": "components/surface/assets/sky-light.webp",
-      "bytes": 45792,
-      "sha256": "c2f9731a758b28cbd6b3e94933c89830ab96f50e1adaa137fc1e6f530685939f",
-      "status": "temporary placeholder; pending replacement with original artwork"
+      "period": "dawn",
+      "target": "components/surface/assets/sky-dawn.webp",
+      "bytes": 39354,
+      "sha256": "d218b528db8eca87cd2d7fdc4ec6b712a59b50c4c5262b44ef2871cb409d1c55",
+      "origin": "Vivic original (AI-generated, 2026-11-24)",
+      "status": "active"
     },
     {
       "type": "backdrop",
-      "theme": "dark",
-      "target": "components/surface/assets/sky-dark.webp",
-      "bytes": 36690,
-      "sha256": "dd5c6516a0ba98332a99a16b535fd47d250f49208d10a67eda453efe5899f218",
-      "status": "temporary placeholder; pending replacement with original artwork"
+      "period": "day",
+      "target": "components/surface/assets/sky-day.webp",
+      "bytes": 42364,
+      "sha256": "b4ca423bce3aad2e6eb21760cb96134efab1d7d828b4c7359d14bd7cc8d115d6",
+      "origin": "Vivic original (AI-generated, 2026-11-24)",
+      "status": "active"
+    },
+    {
+      "type": "backdrop",
+      "period": "dusk",
+      "target": "components/surface/assets/sky-dusk.webp",
+      "bytes": 36154,
+      "sha256": "01e65f0170743dbdee5125d1516520b8fc696bf124064e4e4b11cd0d29048477",
+      "origin": "Vivic original (AI-generated, 2026-11-24)",
+      "status": "active"
+    },
+    {
+      "type": "backdrop",
+      "period": "night",
+      "target": "components/surface/assets/sky-night.webp",
+      "bytes": 46270,
+      "sha256": "af376f3d4fb34ce41523b868a16806dc5519b669d6259fb37c313565fd787c7a",
+      "origin": "Vivic original (AI-generated, 2026-11-24)",
+      "status": "active"
     }
   ]
 }

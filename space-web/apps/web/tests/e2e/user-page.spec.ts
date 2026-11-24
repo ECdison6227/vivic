@@ -130,7 +130,7 @@ test("a palette choice changes the shared sky tint on Display, user page and set
   await expect(root(page)).toHaveAttribute("data-appearance", "dark");
   await expect(atmosphere(page).locator("canvas")).toHaveCount(0);
   await expect(displayBackground.locator("canvas")).toHaveCount(0);
-  await expect(displayBackground.locator("[data-surface-sky=static-backdrop]")).toHaveCount(1);
+  await expect(displayBackground.locator("[data-cloud-sea="true"]")).toHaveCount(1);
   const settings = page.locator("[data-vivic-background-settings]");
   const backgroundOptions = settings.locator(":scope > details").first();
   await backgroundOptions.locator(":scope > summary").click();

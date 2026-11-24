@@ -152,6 +152,8 @@
 .screen-scene[data-ambient] .screen-layer[data-screen-layer=persistent] .vivic-core-card > :nth-child(2) * { white-space: normal; }
 .screen-scene[data-ambient] .screen-layer[data-screen-layer=persistent] .vivic-core-card {
   gap: 10px; font-size: 26px; overflow: hidden;
+}
+.screen-scene[data-ambient] .screen-layer[data-screen-layer=persistent] .screen-tile[data-overflow="true"] .vivic-core-card {
   -webkit-mask-image: linear-gradient(#000 78%, transparent); mask-image: linear-gradient(#000 78%, transparent);
 }
 .screen-scene[data-ambient] .screen-layer[data-screen-layer=persistent] .vivic-core-title { font-size: 38px; }

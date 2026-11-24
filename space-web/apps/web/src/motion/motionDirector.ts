@@ -18,9 +18,9 @@ export interface OrbDirective {
   feedback: boolean;
 }
 
-export const DAY_START_HOUR = 7;
-export const DEFAULT_DAY_START = "07:00";
-export const DEFAULT_DAY_END = "19:00";
+export const DAY_START_HOUR = 8;
+export const DEFAULT_DAY_START = "08:00";
+export const DEFAULT_DAY_END = "17:00";
 
 export const deriveStage = (state: VivicState): DerivedStage => {
   if (state.stage !== "WORKSPACE") return state.stage;
