@@ -1,56 +1,31 @@
-import http from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spacePath, staticPage } from './display.js';
+import { SpaceError } from './errors.js';
 import { openCards } from './cards.js';
-import { HttpError, openPairing } from './pairing.js';
+import { openPairing } from './pairing.js';
 import { eventStream } from './streams.js';
-import { localStores } from './storage.js';
 
 const health = { ok: true, app: 'vivicloud', version: '0.1.0' };
-const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.webp': 'image/webp', '.woff2': 'font/woff2' };
-
 function json(res, value, status = 200) {
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify(value));
 }
 
-async function staticPage(req, res, path, root) {
-    let file;
-    if (['/', '/index.html', '/display', '/display/', '/display/index.html'].includes(path)) file = 'index.html';
-    else {
-        const asset = /^\/(?:display\/)?assets\/([\w.-]+\.(?:js|css|woff2|webp))$/.exec(path);
-        if (!asset) throw new HttpError(404, '未找到');
-        file = 'assets/' + asset[1];
-    }
-    let data;
-    try { data = await readFile(join(root, file)); }
-    catch (error) {
-        if (error.code === 'ENOENT') throw new HttpError(404, '未找到');
-        throw error;
-    }
-    res.writeHead(200, {
-        'Content-Type': mime[extname(file)], 'Content-Length': data.length,
-        'Cache-Control': file === 'index.html' ? 'no-store' : 'public, max-age=31536000, immutable',
-    });
-    res.end(req.method === 'HEAD' ? undefined : data);
-}
-
 async function body(req, limit, tooLarge = '请求太大', start = false) {
-    if (Number(req.headers['content-length']) > limit) throw new HttpError(413, tooLarge);
+    if (Number(req.headers['content-length']) > limit) throw new SpaceError(413, tooLarge);
     let length = 0;
     const chunks = [];
     for await (const chunk of req.iterator({ destroyOnReturn: false })) {
         length += chunk.length;
-        if (length > limit) throw new HttpError(413, tooLarge);
+        if (length > limit) throw new SpaceError(413, tooLarge);
         chunks.push(chunk);
     }
     const text = Buffer.concat(chunks).toString();
     if (start && !text) return {};
     try { return JSON.parse(text); }
     catch {
-        if (start) throw new HttpError(400, '配对参数无效');
+        if (start) throw new SpaceError(400, '配对参数无效');
         return null;
     }
 }
@@ -69,7 +44,7 @@ function diagnostic(data) {
         !Number.isSafeInteger(data.timestamp) || data.timestamp < 0 || !string(data.version, 1, 80) || !string(data.route, 0, 512) ||
         typeof data.isFatal !== 'boolean' || !string(data.message, 0, 4096) || !string(data.ua, 0, 1024) || !string(data.webview, 0, 120) ||
         (data.status !== undefined && (!Number.isInteger(data.status) || data.status < 0 || data.status > 599)))
-        throw new HttpError(400, '诊断记录格式有误');
+        throw new SpaceError(400, '诊断记录格式有误');
     const { id, timestamp, version, route, isFatal, kind, message, ua, webview, status } = data;
     return { id, timestamp, version, route, isFatal, kind, message, ua, webview, ...(status !== undefined && { status }) };
 }
@@ -80,12 +55,11 @@ function* replayCards(feed) {
     yield ['ready', { version: feed.version }];
 }
 
-// createSpace initializes the service, listen binds the HTTP port, close drains
-// accepted writes. OpenClaw tools call the same instance that owns the streams.
-export async function createSpace({ stores, stateDir, host = '0.0.0.0', port = 19310, logger = console,
-    staticRoot = fileURLToPath(new URL('../space/', import.meta.url)) } = {}) {
-    stores ??= await localStores(stateDir);
-    const clients = new Set(), screens = new Map(), requests = new Set();
+export async function createSpace({ stores, gatewayEvents, logger = console,
+    clock = { now: Date.now, setInterval, clearInterval },
+    staticRoot = fileURLToPath(new URL('../space/', import.meta.url)) }) {
+    const clients = new Set(), screens = new Map(), requests = new Map();
+    const { now } = clock;
     const epoch = randomBytes(12).toString('hex');
     let closing = false, timer;
     const state = device => ({ focus: null, zoom: 1, mode: device.mode ?? 'board' });
@@ -94,6 +68,12 @@ export async function createSpace({ stores, stateDir, host = '0.0.0.0', port = 1
         return screens.get(device.id);
     }
     function changed({ card, removed }) {
+        const { id, version } = card ?? removed;
+        // The SDK bounds event payloads more tightly than rich card data.
+        // A version notice lets every reader fetch the same durable delta.
+        try { gatewayEvents?.emit('cards-changed', { id, version }, { scope: 'operator.read' }); }
+        catch (error) { logger.error(error); }
+
         for (const client of clients) {
             if (client.kind === 'cards') client.send(card ? 'card' : 'removed', card ?? removed);
             if (client.kind === 'events') {
@@ -105,12 +85,14 @@ export async function createSpace({ stores, stateDir, host = '0.0.0.0', port = 1
 
     let cards, pairing;
     try {
-        cards = await openCards(stores.cards, changed);
+        cards = await openCards(stores.cards, changed, now);
         pairing = await openPairing(stores.devices, id => {
             for (const client of clients) if (client.id === id) client.close();
             screens.delete(id);
-        });
+        }, now);
         await cards.sweep();
+        timer = clock.setInterval(() => cards.sweep().catch(error => logger.error(error)), 10 * 60_000);
+        timer.unref();
     } catch (error) {
         stores.close?.();
         throw error;
@@ -121,20 +103,22 @@ export async function createSpace({ stores, stateDir, host = '0.0.0.0', port = 1
         const active = feed.cards.filter(c => c.status === 'active');
         const persistent = active.filter(c => c.pinned).sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)).map(c => c.id);
         const { say } = screen(device);
-        return { persistent, stage: null, ...(say && say.at + 8000 > Date.now() && { say }), version: feed.version,
+        return { persistent, stage: null, ...(say && say.at + 8000 > now() && { say }), version: feed.version,
             cards: active, epoch, seq: 0, commands: [], state: state(device) };
     }
 
     function stream(res, device, kind, initial) {
         screen(device);
         const client = { id: device.id, kind, ...eventStream(res, initial, {
-            cards: kind === 'cards', device, onClose: () => clients.delete(client),
+            cards: kind === 'cards', device, now, onClose: () => clients.delete(client),
         }) };
         clients.add(client);
     }
 
     async function route(req, res) {
-        const { pathname: path, searchParams } = new URL(req.url, 'http://localhost');
+        const { pathname, searchParams } = new URL(req.url, 'http://localhost');
+        if (pathname !== spacePath && !pathname.startsWith(spacePath + '/')) throw new SpaceError(404, '未找到');
+        const path = pathname.slice(spacePath.length) || '/';
         const method = req.method;
         res.setHeader('Cache-Control', 'no-store');
         res.setHeader('Access-Control-Allow-Origin', '*');
@@ -152,7 +136,7 @@ export async function createSpace({ stores, stateDir, host = '0.0.0.0', port = 1
         if (method === 'GET' && path === '/api/health') return json(res, health);
         if (!path.startsWith('/api/')) {
             if (method === 'GET' || method === 'HEAD') return staticPage(req, res, path, staticRoot);
-            throw new HttpError(404, '未找到');
+            throw new SpaceError(404, '未找到');
         }
         const action = {
             '/api/display/pair/start': 'start', '/api/display/pair/poll': 'poll',
@@ -171,12 +155,12 @@ export async function createSpace({ stores, stateDir, host = '0.0.0.0', port = 1
         }
         const token = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '');
         const device = pairing.authenticate(token);
-        if (!device) throw new HttpError(401, '这台手机还没有配对，或已被移除');
+        if (!device) throw new SpaceError(401, '这台手机还没有配对，或已被移除');
         switch (method + ' ' + path.replace(/^\/api\/core\/cards(?=\/|$)/, '/api/cards')) {
             case 'GET /api/display/me':
                 return json(res, { display: { id: device.id, name: device.name }, kind: device.kind, server: { name: 'OpenClaw', version: health.version } });
             case 'GET /api/display/state':
-                screen(device).lastPoll = Date.now();
+                screen(device).lastPoll = now();
                 return json(res, snapshot(device));
             case 'POST /api/display/stream-token':
                 return json(res, pairing.ticket(device));
@@ -184,29 +168,28 @@ export async function createSpace({ stores, stateDir, host = '0.0.0.0', port = 1
                 return stream(res, device, 'stream', [['state', state(device)], ['ready', {}]]);
             case 'POST /api/display/view': {
                 const view = await body(req, 64 * 1024);
-                if (!validView(view)) throw new HttpError(400, '屏幕状态无效');
+                if (!validView(view)) throw new SpaceError(400, '屏幕状态无效');
                 screen(device).view = view;
                 return json(res, { ok: true });
             }
             case 'POST /api/display/diagnostics': {
                 const entry = diagnostic(await body(req, 256 * 1024, '诊断记录过大'));
-                await stores.diagnostics.registerIfAbsent(device.id + '/' + entry.id, { ...entry, deviceId: device.id, receivedAt: Date.now() });
+                await stores.diagnostics.registerIfAbsent(device.id + '/' + entry.id, { ...entry, deviceId: device.id, receivedAt: now() });
                 return json(res, { ok: true });
             }
             case 'GET /api/cards': {
                 const since = searchParams.get('since');
-                if (since !== null && !/^\d{1,15}$/.test(since)) throw new HttpError(400, 'since 要是版本号');
+                if (since !== null && !/^\d{1,15}$/.test(since)) throw new SpaceError(400, 'since 要是版本号');
                 const ids = searchParams.get('ids'), times = searchParams.get('include') === 'replyTimes';
-                if ((ids !== null || times) && device.kind === 'display') throw new HttpError(403, '需要手机设备');
+                if ((ids !== null || times) && device.kind === 'display') throw new SpaceError(403, '需要手机设备');
                 if (ids !== null) {
                     const refs = ids.split(',');
-                    if (refs.length > 100 || refs.some(ref => !/^[\w:-]{1,256}$/.test(ref))) throw new HttpError(400, '卡片 ID 无效');
+                    if (refs.length > 100 || refs.some(ref => !/^[\w:-]{1,256}$/.test(ref))) throw new SpaceError(400, '卡片 ID 无效');
                     return json(res, { cards: [...new Set(refs)].map(id => cards.get(id)).filter(c => c?.status && c.status !== 'deleted') });
                 }
                 if (times && searchParams.has('threadId') && searchParams.get('threadId') !== 'main')
-                    throw new HttpError(404, '对话不存在');
-                const feed = cards.feed(since === null ? undefined : Number(since));
-                return json(res, { ...feed, removed: feed.removed.map(row => row.id), ...(times && { replyTimes: {} }) });
+                    throw new SpaceError(404, '对话不存在');
+                return json(res, { ...cards.list(since === null ? undefined : Number(since)), ...(times && { replyTimes: {} }) });
             }
             case 'GET /api/cards/stream': {
                 const since = searchParams.get('since');
@@ -214,53 +197,48 @@ export async function createSpace({ stores, stateDir, host = '0.0.0.0', port = 1
                 return stream(res, device, 'cards', replayCards(feed));
             }
             default:
-                throw new HttpError(403, device.kind === 'display' ? '显示设备只能查看卡片和接收遥控指令' : '此操作需要在手机上完成');
+                throw new SpaceError(403, device.kind === 'display' ? '显示设备只能查看卡片和接收遥控指令' : '此操作需要在手机上完成');
         }
     }
 
-    const server = http.createServer((req, res) => {
-        const pending = route(req, res).catch(error => {
-            if (!(error instanceof HttpError)) logger.error(error);
-            if (res.headersSent) res.destroy();
-            else json(res, { error: error instanceof HttpError ? error.message : '服务出了点问题，请稍后再试' }, error.status ?? 500);
-        });
-        requests.add(pending);
-        pending.finally(() => requests.delete(pending));
-    });
-
     function running() {
-        if (closing) throw new Error('大屏服务已停止');
+        if (closing) throw new SpaceError(503, '大屏服务已停止');
     }
     return {
-        server,
-        async listen() {
+        async handle(req, res) {
             running();
-            await new Promise((resolve, reject) => {
-                server.once('error', reject);
-                server.listen(port, host, () => { server.off('error', reject); resolve(); });
-            });
-            timer = setInterval(() => cards.sweep().catch(error => logger.error(error)), 10 * 60_000);
-            timer.unref();
-            return server.address();
+            const pending = route(req, res);
+            requests.set(pending, res);
+            try { await pending; }
+            catch (error) {
+                if (!(error instanceof SpaceError)) logger.error(error);
+                if (res.headersSent) res.destroy();
+                else json(res, { error: error instanceof SpaceError ? error.message : '服务出了点问题，请稍后再试' }, error.status ?? 500);
+            } finally { requests.delete(pending); }
         },
         async close() {
             closing = true;
-            clearInterval(timer);
-            const stopped = server.listening ? new Promise(resolve => server.close(resolve)) : Promise.resolve();
+            clock.clearInterval(timer);
             for (const client of clients) client.close();
-            server.closeAllConnections();
-            await stopped;
-            await Promise.allSettled([...requests]);
+            for (const res of requests.values()) res.destroy();
+            await Promise.allSettled(requests.keys());
             await Promise.all([cards.drain(), pairing.drain()]);
             stores.close?.();
         },
-        editCard(input) { running(); return cards.edit(input); },
+        listCards(since) { running(); return cards.list(since); },
+        writeCard(action, input, assertWriter) { running(); return cards.write(action, input, 'phone', assertWriter); },
+        async editCard(input) {
+            running();
+            const card = await cards.write(input.action, { ...input, kind: input.kind ?? 'reply' });
+            if (!card) throw new SpaceError(404, '卡片不存在');
+            return { id: card.id };
+        },
         approve(input) { running(); return pairing.approve(input); },
         createInvite(input) { running(); return pairing.invite(input); },
         say(text) {
             running();
             if (typeof text !== 'string' || !text.trim()) throw new Error('需要字幕文字');
-            const say = { text: Array.from(text.trim()).slice(0, 120).join(''), at: Date.now() };
+            const say = { text: Array.from(text.trim()).slice(0, 120).join(''), at: now() };
             const online = new Set([...clients].filter(c => c.kind !== 'cards').map(c => c.id));
             let delivered = 0;
             for (const [id, screen] of screens) {

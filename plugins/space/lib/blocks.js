@@ -1,8 +1,10 @@
 // Card components and checklist identity follow vivic-core/panels.js and cards.js.
 import { randomUUID } from 'node:crypto';
+import { SpaceError } from './errors.js';
 
 const TONES = ['neutral', 'accent', 'green', 'orange', 'red', 'blue'];
-class PanelError extends Error {
+class PanelError extends SpaceError {
+    constructor(message, status = 400) { super(status, message); }
 }
 // ── Validation: turn whatever the model sent into components the phone can draw ──
 const str = (v, max, what, required = true) => {
@@ -273,7 +275,7 @@ export function checkRich(type, data) {
         throw new PanelError('type 要是 64 字以内的字母数字名，例如 TodoCard');
     const text = JSON.stringify(data ?? null);
     if (Buffer.byteLength(text) > 256 * 1024)
-        throw new PanelError('data 超过 256KB');
+        throw new PanelError('data 超过 256KB', 413);
     if (type === 'TodoCard') {
         const items = data?.record?.displayProps?.items;
         if (Array.isArray(items)) {

@@ -1,4 +1,4 @@
-// The gateway supplies plugin-scoped stores. Standalone runs use the same small
+// Gateway stores are scoped to the plugin. The offline test uses the same
 // interface over SQLite, including one atomic write per card and its version.
 export function pluginStores(state) {
     return {
@@ -21,7 +21,10 @@ export async function localStores(directory) {
     function store(namespace) {
         return {
             entries: () => select.all(namespace).map(({ key, value }) => ({ key, value: JSON.parse(value) })),
-            register: (key, value) => put.run(namespace, key, JSON.stringify(value)),
+            register(key, value, options) {
+                options?.assertCurrent();
+                return put.run(namespace, key, JSON.stringify(value));
+            },
             registerIfAbsent(key, value) {
                 const added = insert.run(namespace, key, JSON.stringify(value)).changes > 0;
                 if (added && namespace === 'diagnostics')

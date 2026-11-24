@@ -1,34 +1,43 @@
 # Vivic Space
 
-## 安装
+## 安装和配对
 
-在本目录使用 OpenClaw 2026.11.7 安装并启用插件。
+在本目录用 OpenClaw 2026.11.7 安装并启用插件。
 
 ```sh
 openclaw plugins install --link "$PWD"
 ```
 
-## 配置
+在大屏浏览器打开 **`http://<电脑>:<Gateway端口>/space/`**。从局域网访问时，填写大屏能访问的电脑地址和 Gateway 监听端口。在所有者的 OpenClaw 对话中给出屏上的六位配对码，让它调用 `vivic_space_pair` 批准。更换地址或端口后，新地址下的浏览器可能需要重新配对。
 
-默认监听 `0.0.0.0:19310`。要更换监听地址或端口，在 OpenClaw 配置中设置以下字段。
+插件使用 Gateway 的监听设置。升级旧配置时，删除 `plugins.entries.vivic-space.config` 里的 `host` 和 `port`，保留 `enabled: true`。
 
-```json
-{
-  "plugins": {
-    "entries": {
-      "vivic-space": {
-        "enabled": true,
-        "config": { "host": "0.0.0.0", "port": 19310 }
-      }
-    }
-  }
-}
-```
+插件通过 `registerHttpRoute` 注册 `/space`，使用 `match: "prefix"` 和 `auth: "plugin"`。现代浏览器和旧电视使用的脚本、样式、字体和图片都从 `/space/assets/` 加载。大屏配对和状态在 `/space/api/display/*`，卡片快照和事件流在 `/space/api/cards`、`/space/api/cards/stream`，也可使用 `/space/api/core/cards` 前缀。大屏和网页使用原有配对凭证读取卡片。根路径下的接口由 Gateway 继续分发。
 
-在大屏浏览器打开 `http://电脑的局域网地址:19310/`。在所有者的 OpenClaw 对话中提供屏上的六位配对码，让它调用 `vivic_space_pair` 批准。
+## 安卓端 Gateway 方法
+
+在已经认证的 Gateway 连接上调用。读取使用 `operator.read`，写入使用 `operator.write`，管理员权限包含两者。只有 Gateway 确认的所有者或已配对的操作者可写。参数使用 JSON 对象，成功结果在响应的 `payload` 中。
+
+| 方法 | 参数 | 成功结果 |
+| --- | --- | --- |
+| `vivic.space.cards.list` | `{}` 或 `{ since }`，since 为非负整数版本号，最多 15 位 | `{ version, cards, removed }`。快照包含全部活动卡和最近 50 张归档卡。增量包含变更后的整卡，回收站中的卡隐藏正文，彻底清除的卡在 removed 中返回编号 |
+| `vivic.space.cards.create` | 必需 `kind, title, blocks`。可选 `icon, type, data, pinned, saved, ref` | `{ card }`。手机重复提交同一 ref 返回原卡。若原卡在回收站，用新内容恢复原编号 |
+| `vivic.space.cards.patch` | 必需 `id`。可选 `title, blocks, type, data, icon, pinned, saved, status, expectedVersion` | `{ card }`。status 可设为 active 或 archived |
+| `vivic.space.cards.delete` | 必需 `id`，可选 `expectedVersion` | `{ removed: true }` 表示已移入回收站。卡片不存在或已删除时返回 `{ removed: false }` |
+
+`kind` 为 `reply`、`task`、`pinned` 或 `doc`。`blocks` 是卡片组件数组，富卡片还可提供 `type` 和最多 256 KiB 的 JSON `data`。更新或删除时传入所见卡片的 `version` 作为 `expectedVersion`。版本冲突返回失败响应，`error.details.status` 为 `409`，`error.details.card` 为当前卡。参数有误、找不到要更新的卡和富数据超限分别返回 `400`、`404`、`413`。
+
+订阅 Gateway 连接上的事件 **`plugin.vivic-space.cards-changed`**，载荷为 `{ id, version }`，按 `operator.read` 权限广播。安卓端先监听事件，再取快照。收到比本地游标新的通知或断线重连后，用本地**最后已应用**的版本调用 `list({ since })`。应用本批卡片和移除记录后，将游标更新为响应的 `version`。工具写入、自动归档和回收站清除也会触发通知。
+
+## 去留规则
+
+- 回复卡从创建起 24 小时后归档。
+- 任务生产者在 `kind: "task"` 卡的富数据中沿用旧任务的状态。例如，成功时写入 `type: "Task", data: { status: "done", updated_at: 1795500000000 }`。其中 `updated_at` 为成功完成时的毫秒时间戳。省略时，从插件首次收到这次完成状态起算。24 小时后归档。运行、等待、失败、取消或没有完成状态的任务继续保留。
+- 固定或保存的卡跳过自动归档。取消保护后，已到期的卡会在下次检查时归档。资料卡和固定类型卡没有自动归档期限。
+- 删除的卡进入回收站。满 30 天清除内容，保留编号和版本供离线客户端补同步。
+
+卡片、版本和到期时间随 Gateway 插件状态持久化。服务启动时补做离线期间到期的处理，运行中每 10 分钟检查一次。
 
 ## 自测
 
-```sh
-node scripts/selftest.mjs
-```
+在本目录运行 `npm test`。测试使用进程内 HTTP 连接和可注入的时钟。

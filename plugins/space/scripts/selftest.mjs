@@ -1,32 +1,80 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import http from 'node:http';
 import { join } from 'node:path';
 import { duplexPair } from 'node:stream';
-import { createSpace } from '../lib/server.js';
+import { runInNewContext } from 'node:vm';
+import { registerSpaceGateway } from '../lib/gateway.js';
+import { localStores } from '../lib/storage.js';
 
-// Default exercises the real loopback listener. In a sandbox that denies bind(2),
-// feed the same Node HTTP client and server parsers through an in-memory duplex.
-let inProcess = false;
 const directory = await mkdtemp(join(process.cwd(), '.vivic-selftest-'));
-let space, port;
 const sockets = new Set();
-async function start() {
-    space = await createSpace({ stateDir: directory, host: '127.0.0.1', port: 0 });
-    if (!inProcess) {
-        try { port = (await space.listen()).port; }
-        catch (error) {
-            if (error.code !== 'EPERM' || error.syscall !== 'listen') throw error;
-            inProcess = true;
-            console.log('沙箱禁止监听回环端口，使用进程内 HTTP 连接执行相同断言。');
-        }
+const methods = new Map(), notices = [];
+const day = 86_400_000;
+let at = Date.now(), tick, service, route, stores, space;
+const clock = {
+    now: () => at,
+    setInterval(fn, delay) {
+        assert.equal(delay, 10 * 60_000);
+        assert.equal(tick, undefined);
+        tick = fn;
+        return { unref() {} };
+    },
+    clearInterval() { tick = undefined; },
+};
+const getSpace = registerSpaceGateway({
+    registerService(value) { service = value; },
+    registerHttpRoute(value) { assert.equal(route, undefined); route = value; },
+    registerGatewayMethod(name, handler, options) {
+        assert.ok(!methods.has(name));
+        methods.set(name, { handler, ...options });
+    },
+    runtime: { state: { openKeyedStoreV2: ({ namespace }) => stores[namespace] } },
+}, clock);
+
+// The host owns this HTTP parser. The plugin only supplies its registered
+// handler. In-memory sockets exercise streaming without opening a network port.
+const host = http.createServer(async (req, res) => {
+    const { pathname } = new URL(req.url, 'http://localhost');
+    if (pathname === route.path || pathname.startsWith(route.path + '/')) {
+        assert.equal(await route.handler(req, res), true);
+    } else {
+        res.writeHead(404);
+        res.end('unclaimed');
     }
+});
+async function start() {
+    stores = await localStores(directory);
+    await service.start({ logger: console, gatewayEvents: {
+        emit(event, payload, { scope }) {
+            assert.equal(event, 'cards-changed');
+            assert.equal(scope, 'operator.read');
+            notices.push(payload);
+        },
+    } });
+    space = getSpace();
 }
 async function stop() {
+    await service.stop();
+    assert.equal(tick, undefined);
     for (const socket of sockets) socket.destroy();
-    await space?.close();
-    space = undefined;
+    stores?.close();
+    stores = space = undefined;
+}
+const owner = { connect: { role: 'operator', scopes: ['operator.admin'] },
+    internal: { authenticatedOperator: true, operatorRoleActor: { kind: 'system' } } };
+const paired = { connect: { role: 'operator', scopes: ['operator.write'] },
+    internal: { authenticatedOperator: true, operatorDeviceTokenIdentity: { deviceId: 'phone' } } };
+
+async function rpc(name, params = {}, client = paired, expectedStatus, hasCurrentClientAuthority) {
+    const method = methods.get('vivic.space.cards.' + name);
+    let reply;
+    await method.handler({ params, client, hasCurrentClientAuthority, respond(ok, result, error) { reply = { ok, result, error }; } });
+    assert.equal(reply.ok, expectedStatus === undefined, JSON.stringify(reply.error));
+    if (reply.ok) return reply.result;
+    assert.equal(reply.error.details.status, expectedStatus);
+    return reply.error.details;
 }
 function connect() {
     const [client, server] = duplexPair();
@@ -34,15 +82,14 @@ function connect() {
     sockets.add(client);
     client.on('close', () => { sockets.delete(client); server.destroy(); });
     server.on('close', () => client.destroy());
-    space.server.emit('connection', server);
+    host.emit('connection', server);
     return client;
 }
 function request(path, { token, method = 'GET', payload, headers, raw } = {}) {
     const content = raw ?? (payload === undefined ? undefined : JSON.stringify(payload));
     return new Promise((resolve, reject) => {
         const req = http.request({
-            host: '127.0.0.1', port, path, method,
-            ...(inProcess ? { createConnection: connect } : { agent: false }),
+            host: '127.0.0.1', path, method, createConnection: connect,
             headers: {
                 ...(token && { Authorization: 'Bearer ' + token }),
                 ...(content !== undefined && { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(content) }),
@@ -89,19 +136,167 @@ async function events(path, token) {
     };
 }
 
-const display = '/api/display';
-try {
+async function testMethodInputs() {
+    const input = { kind: 'reply', title: '幂等', blocks: [{ type: 'text', text: '你好' }], ref: 'phone-ref' };
+    const unpaired = { connect: { role: 'operator', scopes: ['operator.write'] }, internal: { authenticatedOperator: true } };
+    const node = { ...paired, connect: { role: 'node', scopes: ['operator.admin'] } };
+    const before = await rpc('list');
+    for (const client of [null, unpaired, node]) {
+        for (const method of ['create', 'patch', 'delete'])
+            await rpc(method, { ...input, id: 'c_fake', client: owner }, client, 403);
+    }
+    let current = true;
+    const delayedWrite = rpc('create', input, paired, 403, () => current);
+    current = false;
+    await delayedWrite;
+    for (const since of [-1, 0.5, '1', null, 1e15]) await rpc('list', { since }, paired, 400);
+    await rpc('create', { ...input, kind: undefined }, paired, 400);
+    await rpc('create', { ...input, type: 'Rich', data: 'x'.repeat(256 * 1024) }, paired, 413);
+    await rpc('patch', { id: 'missing', title: '无' }, paired, 404);
+    assert.deepEqual(await rpc('list'), before);
+
+    const [first, duplicate] = await Promise.all([rpc('create', input), rpc('create', input)]);
+    assert.deepEqual(first, duplicate);
+    assert.equal(first.card.version, before.version + 1);
+    const toolCard = await space.editCard({ ...input, action: 'create' });
+    assert.notEqual(toolCard.id, first.card.id);
+    const patch = { id: first.card.id, expectedVersion: first.card.version };
+    const [winner, stale] = await Promise.all([
+        rpc('patch', { ...patch, title: '先写' }),
+        rpc('patch', { ...patch, title: '后写' }, paired, 409),
+    ]);
+    assert.deepEqual(stale.card, winner.card);
+    await rpc('delete', { id: first.card.id });
+    const restored = await rpc('create', { ...input, title: '新内容' });
+    assert.equal(restored.card.id, first.card.id);
+    assert.equal(restored.card.title, '新内容');
+    assert.equal(restored.card.status, 'active');
+}
+
+async function testRetention() {
+    const blocks = [{ type: 'text', text: '保留内容' }];
+    const make = async (kind, fields = {}) => (await rpc('create', { kind, title: kind, blocks, ...fields })).card;
+    const task = (status, fields = {}) => make('task', { type: 'Task', data: { status }, ...fields });
+    const reply = await make('reply'), pinned = await make('reply', { pinned: true });
+    const saved = await task('done', { saved: true });
+    const doc = await make('doc', { saved: false }), fixed = await make('pinned');
+    const running = await task('running'), waiting = await task('waiting'), failed = await task('failed');
+    const cancelled = await task('cancelled'), later = await task('starting');
+    const reopened = await task('done');
+    const deleted = await make('doc');
+    await rpc('delete', { id: deleted.id });
+    const deletedAt = at;
+    const status = async id => (await rpc('list')).cards.find(c => c.id === id)?.status;
+    at += day / 2;
+    const completed = await rpc('patch', { id: later.id, data: { status: 'done' } });
+    assert.equal(completed.card.expiresAt, at + day);
+    const imported = await task('done', { data: { status: 'done', updated_at: at - day / 2 } });
+    assert.equal(imported.expiresAt, reply.expiresAt);
+    await rpc('patch', { id: reopened.id, data: { status: 'waiting' } });
+    at = reply.expiresAt - 1;
+    await tick();
+    assert.equal(await status(reply.id), 'active');
+    const edited = await rpc('patch', { id: later.id, title: '补充说明', data: { status: 'done' } });
+    assert.equal(edited.card.expiresAt, completed.card.expiresAt);
+    at++;
+    await tick();
+    assert.equal(await status(reply.id), 'archived');
+    assert.equal(await status(imported.id), 'archived');
+    for (const card of [later, pinned, saved, doc, fixed, running, waiting, failed, cancelled, reopened])
+        assert.equal(await status(card.id), 'active', card.title);
+
+    // Simulate the existing store format (task rows written with no expiresAt)
+    // and a deadline reached while the Gateway was offline.
+    const legacy = await task('done');
+    stores.cards.register(legacy.id, { ...legacy, expiresAt: null });
+    await stop();
+    at += day;
     await start();
-    const html = await bytes(await request('/'));
-    assert.deepEqual(html, await readFile(new URL('../space/index.html', import.meta.url)));
-    for (const [, path] of html.toString().matchAll(/(?:src|href)="(\/display\/assets\/[^"]+)"/g)) {
+    assert.equal(await status(later.id), 'archived');
+    assert.equal(await status(legacy.id), 'archived');
+    assert.equal(await status(pinned.id), 'active');
+    assert.equal(await status(saved.id), 'active');
+    assert.equal(await status(reopened.id), 'active');
+    await rpc('patch', { id: pinned.id, pinned: false });
+    await rpc('patch', { id: saved.id, saved: false });
+    await tick();
+    assert.equal(await status(pinned.id), 'archived');
+    assert.equal(await status(saved.id), 'archived');
+
+    at = deletedAt + 30 * day - 1;
+    await tick();
+    const binRow = () => stores.cards.entries().find(row => row.key === deleted.id).value;
+    assert.equal(binRow().status, 'deleted');
+    assert.deepEqual(binRow().blocks, blocks);
+    const { version } = await rpc('list');
+    at++;
+    await tick();
+    const removal = { id: deleted.id, version: version + 1 };
+    assert.deepEqual(binRow(), removal);
+    assert.deepEqual(notices.at(-1), removal);
+    assert.deepEqual(await rpc('list', { since: version }), { version: removal.version, cards: [], removed: [deleted.id] });
+    await tick();
+    assert.deepEqual(await rpc('list', { since: removal.version }), { version: removal.version, cards: [], removed: [] });
+}
+
+const display = '/space/api/display';
+try {
+    assert.equal(route.path, '/space');
+    assert.equal(route.match, 'prefix');
+    assert.equal(route.auth, 'plugin');
+    assert.deepEqual([...methods].map(([name, method]) => [name, method.scope]), [
+        ['vivic.space.cards.list', 'operator.read'], ['vivic.space.cards.create', 'operator.write'],
+        ['vivic.space.cards.patch', 'operator.write'], ['vivic.space.cards.delete', 'operator.write'],
+    ]);
+    await get('/space/api/health', undefined, 503);
+    await start();
+    for (const path of ['/', '/display/', '/api/cards', '/api/core/cards', '/api/display/state', '/spaceman/']) {
+        assert.equal((await request(path)).statusCode, 404, path);
+    }
+    const htmlResponse = await request('/space/');
+    assert.equal(htmlResponse.statusCode, 200);
+    const html = (await bytes(htmlResponse)).toString();
+    assert.match(html, /<title>Vivic Space<\/title>/);
+    assert.doesNotMatch(html, /\/display\/assets\//);
+    const head = await request('/space/', { method: 'HEAD' });
+    assert.equal(head.statusCode, 200);
+    assert.equal(Number(head.headers['content-length']), Buffer.byteLength(html));
+    assert.equal((await bytes(head)).length, 0);
+    const assets = await readdir(new URL('../space/assets/', import.meta.url));
+    const linked = [...html.matchAll(/(?:src|href)="(\/[^"]+)"/g)].map(match => match[1]);
+    assert.ok(linked.length > 8);
+    for (const path of linked) {
+        assert.ok(path.startsWith('/space/assets/'), path);
+        assert.ok(assets.includes(path.slice('/space/assets/'.length)), path);
+    }
+    for (const file of assets) {
+        const path = '/space/assets/' + file;
         const res = await request(path);
         assert.equal(res.statusCode, 200, path);
-        assert.deepEqual(await bytes(res), await readFile(new URL('../space/' + path.slice('/display/'.length), import.meta.url)));
+        const buf = await bytes(res);
+        assert.equal(Number(res.headers['content-length']), buf.length);
+        if (file.endsWith('.css') || /^display-.*\.js$/.test(file)) {
+            const source = buf.toString();
+            assert.doesNotMatch(source, /\/display\/assets\//);
+            for (const [, asset] of source.matchAll(/url\(\/space\/assets\/([\w.-]+)\)/g))
+                assert.ok(assets.includes(asset), asset);
+            if (file.endsWith('.js')) {
+                assert.match(source, /`\/space\/api\/display\/pair\/start`/);
+                assert.match(source, /`\/space\/api\/display\/pair\/poll`/);
+                const helper = source.match(/function [\w$]+\([\w$]+,[\w$]+\)\{return \([^{};]*?\|\|"\/space"\)\+[\w$]+\}/)?.[0];
+                assert.ok(helper, file + ' 必须使用本地接口前缀');
+                const coreUrl = runInNewContext('(' + helper + ')');
+                assert.equal(coreUrl('', '/api/display/events?ticket=t'), '/space/api/display/events?ticket=t');
+                assert.equal(coreUrl('', '/api/cards'), '/space/api/cards');
+                assert.equal(coreUrl('https://relay.invalid/core/', '/api/cards'), 'https://relay.invalid/core/api/cards');
+            }
+        } else {
+            assert.deepEqual(buf, await readFile(new URL('../space/assets/' + file, import.meta.url)));
+        }
     }
-    assert.deepEqual(await get('/api/health'), { ok: true, app: 'vivicloud', version: '0.1.0' });
-    assert.deepEqual(await get('/health'), { ok: true, app: 'vivicloud', version: '0.1.0', name: 'OpenClaw' });
-    for (const path of [display + '/state', display + '/stream', display + '/events', '/api/cards', '/api/core/cards/stream'])
+    assert.deepEqual(await get('/space/api/health'), { ok: true, app: 'vivicloud', version: '0.1.0' });
+    assert.deepEqual(await get('/space/health'), { ok: true, app: 'vivicloud', version: '0.1.0', name: 'OpenClaw' });
+    for (const path of [display + '/state', display + '/stream', display + '/events', '/space/api/cards', '/space/api/core/cards/stream'])
         await get(path, undefined, 401);
     await post(display + '/stream-token', {}, undefined, 401);
     await api(display + '/pair/start', { method: 'POST', raw: '{' }, 400);
@@ -109,7 +304,7 @@ try {
     assert.match(offer.code, /^\d{6}$/);
     assert.match(offer.pollToken, /^[\da-f]{64}$/);
     assert.equal(offer.kind, 'display');
-    assert.ok(offer.expiresAt > Date.now());
+    assert.ok(offer.expiresAt > at);
     const poll = () => post(display + '/pair/poll', { pollToken: offer.pollToken });
     assert.deepEqual(await poll(), { status: 'pending' });
     const approved = space.approve({ code: offer.code, name: '客厅' });
@@ -134,42 +329,55 @@ try {
     assert.deepEqual(await displayEvent('ready'), {});
     await get(eventPath(current), undefined, 401);
 
-    const cardEvent = await events('/api/core/cards/stream?since=0', token);
+    const cardEvent = await events('/space/api/core/cards/stream?since=0', token);
     assert.deepEqual(await cardEvent('ready'), { version: 0 });
     const remote = await events(display + '/stream', token);
     assert.deepEqual(await remote('state'), initial.state);
     assert.deepEqual(await remote('ready'), {});
 
     const blocks = [{ type: 'countdown', items: [{ label: '开幕', date: '2026-12-01' }] }];
-    const { id } = await space.editCard({ action: 'create', title: '日程', kind: 'doc', blocks, pinned: true });
+    const created = await rpc('create', { title: '日程', kind: 'doc', blocks, pinned: true }, owner);
+    const { id } = created.card;
     const card = await displayEvent('card');
     assert.match(id, /^c_[\w-]{12}$/);
     assert.deepEqual(card, {
         id, kind: 'doc', projectId: null, title: '日程', blocks: [{ type: 'countdown', items: [
             { label: '开幕', date: { at: new Date(2026, 11, 1, 23, 59).getTime(), allDay: true } },
         ] }], version: 1, refresh: null, stale: null, saved: true, pinned: true, status: 'active',
-        origin: { app: 'openclaw', ref: null }, createdAt: card.createdAt, updatedAt: card.createdAt, expiresAt: null,
+        origin: { app: 'phone', ref: null }, createdAt: card.createdAt, updatedAt: card.createdAt, expiresAt: null,
     });
+    assert.deepEqual(created.card, card);
     assert.deepEqual(await cardEvent('card'), card);
+    assert.deepEqual(await rpc('list'), { version: 1, cards: [card], removed: [] });
     assert.deepEqual((await board()).persistent, [id]);
-    assert.deepEqual(await get('/api/core/cards', token), { version: 1, cards: [card], removed: [] });
-    assert.deepEqual(await get('/api/cards', token), await get('/api/core/cards', token));
-    await get('/api/core/cards?ids=' + id, token, 403);
-    await get('/api/cards?since=x', token, 400);
-    await post('/api/cards', {}, token, 403);
-    await space.editCard({ action: 'update', id, pinned: false, expectedVersion: card.version });
+    assert.deepEqual(await get('/space/api/core/cards', token), { version: 1, cards: [card], removed: [] });
+    assert.deepEqual(await get('/space/api/cards', token), await get('/space/api/core/cards', token));
+    await get('/space/api/core/cards?ids=' + id, token, 403);
+    await get('/space/api/cards?since=x', token, 400);
+    await post('/space/api/cards', {}, token, 403);
+    await api('/space/api/core/cards/' + id, { method: 'PATCH', payload: { title: '越权修改' }, token }, 403);
+    await api('/space/api/cards/' + id, { method: 'DELETE', token }, 403);
+    const updated = await rpc('patch', { id, pinned: false, expectedVersion: card.version });
     assert.equal((await displayEvent('card')).pinned, false);
     assert.equal((await cardEvent('card')).version, 2);
     await assert.rejects(space.editCard({ action: 'update', id, title: '过期的修改', expectedVersion: 1 }));
     assert.deepEqual((await board()).persistent, []);
-    await space.editCard({ action: 'delete', id });
+    for (const method of ['patch', 'delete']) {
+        const conflict = await rpc(method, { id, expectedVersion: 1 }, paired, 409);
+        assert.deepEqual(conflict.card, updated.card);
+    }
+    assert.deepEqual(await rpc('delete', { id, expectedVersion: 2 }), { removed: true });
+    assert.deepEqual(await rpc('delete', { id }), { removed: false });
+    await rpc('patch', { id, pinned: true }, paired, 404);
+    assert.deepEqual(notices, [1, 2, 3].map(version => ({ id, version })));
     assert.equal(await displayEvent('removed'), id);
     // Vivic deletes native cards into the bin. Only permanent removal (purge)
     // produces an {id,version} removed frame on the generic cards stream.
     const tombstone = await cardEvent('card');
     assert.deepEqual(tombstone, { ...card, title: '', blocks: [], pinned: false, status: 'deleted', version: 3, updatedAt: tombstone.updatedAt });
-    assert.deepEqual(await get('/api/cards?since=2', token), { version: 3, cards: [tombstone], removed: [] });
-    const replay = await events('/api/cards/stream?since=2', token);
+    assert.deepEqual(await get('/space/api/cards?since=2', token), { version: 3, cards: [tombstone], removed: [] });
+    const replay = await events('/space/api/cards/stream?since=2', token);
+    assert.deepEqual(await rpc('list', { since: 2 }), await get('/space/api/cards?since=2', token));
     assert.deepEqual(await replay('card'), tombstone);
     assert.deepEqual(await replay('ready'), { version: 3 });
 
@@ -206,7 +414,7 @@ try {
     assert.equal(webRes.statusCode, 200);
     const webGrant = JSON.parse((await bytes(webRes)).toString());
     assert.equal(webGrant.kind, 'web');
-    assert.match(webRes.headers['set-cookie'][0], /HttpOnly; SameSite=Strict/);
+    assert.match(webRes.headers['set-cookie'][0], /Path=\/space\/api\/display\/web-session;.*HttpOnly; SameSite=Strict/);
     assert.match(webGrant.token, /^[\da-f]{64}$/);
     await get(display + '/state', webGrant.token);
 
@@ -214,6 +422,7 @@ try {
     const last = await board();
     await stop();
     await start();
+    assert.equal(notices.at(-1).id, saved.id);
     const restored = await board();
     assert.notEqual(restored.epoch, last.epoch);
     assert.deepEqual(restored.cards, last.cards);
@@ -222,21 +431,19 @@ try {
     await stop();
 
     // The startup sweep after 30 days is the native card's permanent removal.
-    const now = Date.now;
-    try {
-        Date.now = () => now() + 31 * 86_400_000;
-        await start();
-        const purged = await events('/api/cards/stream?since=' + last.version, token);
-        assert.deepEqual(await purged('removed'), { id, version: last.version + 1 });
-        assert.deepEqual(await purged('ready'), { version: last.version + 1 });
-        assert.deepEqual(await get('/api/core/cards?since=' + last.version, token),
-            { version: last.version + 1, cards: [], removed: [id] });
-        await get(display + '/state', webGrant.token, 401);
-    } finally {
-        Date.now = now;
-    }
-    console.log('配对、鉴权、静态资源、双路卡片地址、三条事件流、字幕、邀请和重启持久化断言通过（' +
-        (inProcess ? '进程内 HTTP' : '本地 TCP') + '）。');
+    at += 31 * day;
+    await start();
+    const purged = await events('/space/api/cards/stream?since=' + last.version, token);
+    assert.deepEqual(await purged('removed'), { id, version: last.version + 1 });
+    assert.deepEqual(await purged('ready'), { version: last.version + 1 });
+    assert.deepEqual(await get('/space/api/core/cards?since=' + last.version, token),
+        { version: last.version + 1, cards: [], removed: [id] });
+    await get(display + '/state', webGrant.token, 401);
+    assert.deepEqual(await rpc('list', { since: last.version }), { version: last.version + 1, cards: [], removed: [id] });
+    assert.deepEqual(notices.at(-1), { id, version: last.version + 1 });
+    await testMethodInputs();
+    await testRetention();
+    console.log('大屏路由、现代和旧版静态资源、配对、三条事件流、网关方法与广播、去留规则和重启持久化通过。');
 } finally {
     try { await stop(); }
     finally { await rm(directory, { recursive: true, force: true }); }

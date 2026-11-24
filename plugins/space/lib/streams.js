@@ -1,6 +1,6 @@
 // Replay is read lazily. Live events arriving while a reader is backpressured
 // queue behind replay, so ready/version is always followed by newer changes.
-export function eventStream(res, initial, { cards, device, onClose }) {
+export function eventStream(res, initial, { cards, device, onClose, now }) {
     res.writeHead(200, {
         'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache',
         'Connection': 'keep-alive', 'X-Accel-Buffering': 'no',
@@ -30,7 +30,7 @@ export function eventStream(res, initial, { cards, device, onClose }) {
 
     function send(event, value) {
         if (res.destroyed) return;
-        if (device.expiresAt && device.expiresAt <= Date.now()) return res.destroy();
+        if (device.expiresAt && device.expiresAt <= now()) return res.destroy();
         const frame = encode(event, value);
         const length = Buffer.byteLength(frame);
         if (blocked && (queue.length >= (cards ? 500 : 64) || bytes + length > 8_000_000)) return res.destroy();
