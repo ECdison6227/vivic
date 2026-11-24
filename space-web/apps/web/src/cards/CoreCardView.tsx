@@ -9,7 +9,7 @@ import "./coreCard.css";
  */
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
 // Values written by plugins/space lib/refresh.js: ok | needs_reconnect | limited | failed.
-const REFRESH_STATUS_TEXT: Record<string, string> = { needs_reconnect: "需要重新连接", limited: "额度不足", failed: "更新失败" };
+const REFRESH_STATUS_TEXT: Record<string, string> = { needs_reconnect: "需要重新连接", limited: "额度不足" };
 
 const parseLocal = (date: string) => {
   const [d, t = "23:59"] = date.split(" ");
@@ -49,14 +49,14 @@ export function formatUrlDomain(url: string): string | null {
 
 export function formatRefreshStatus(status?: string | null): string | null {
   if (!status || status === "ok") return null;
-  return REFRESH_STATUS_TEXT[status] ?? "更新失败";
+  return REFRESH_STATUS_TEXT[status] ?? "检查失败";
 }
 
-export function formatRefreshedAt(value?: number | string | null): string | null {
+export function formatRefreshedAt(value?: number | string | null, label = "更新"): string | null {
   if (value === undefined || value === null) return null;
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return null;
-  return `${date.getHours()}:${String(date.getMinutes()).padStart(2, "0")} 更新`;
+  return `${date.getHours()}:${String(date.getMinutes()).padStart(2, "0")} ${label}`;
 }
 
 const Title = ({ text }: { text?: string }) => text ? <div className="vivic-core-block-title">{text}</div> : null;
@@ -160,7 +160,12 @@ export const CoreCardView = ({ card }: { card: CoreCard }) => {
   }, [timed]);
   const sources = card.displayProps.sources;
   const refreshNotice = formatRefreshStatus(card.displayProps.refreshStatus);
-  const refreshedLabel = formatRefreshedAt(card.displayProps.refreshedAt);
+  const { refreshedAt, refreshCheckedAt, refreshError } = card.displayProps;
+  // Older failed cards used refreshedAt for the failed check, with no known content time.
+  const legacyFailure = Boolean(refreshNotice) && refreshCheckedAt === undefined;
+  const refreshedLabel = legacyFailure ? null : formatRefreshedAt(refreshedAt);
+  const checkLabel = refreshNotice && (formatRefreshedAt(refreshCheckedAt ?? refreshedAt, "检查失败") ?? "检查失败");
+  const reason = refreshError || (refreshNotice !== "检查失败" ? refreshNotice : null);
   return (
     <div className="vivic-core-card" style={{ maxHeight: Math.max(56, card.layout.height - CARD_INNER_HEIGHT) }} data-vivic-core-card={card.sourceData.coreId}>
       <div className="vivic-core-head">
@@ -173,7 +178,7 @@ export const CoreCardView = ({ card }: { card: CoreCard }) => {
       </div>
       {card.displayProps.blocks.map((block, i) => <Block key={i} block={block} />)}
       {refreshNotice || refreshedLabel ? <div className="vivic-core-footer vivic-core-muted">
-        {refreshNotice ? <span className="vivic-core-refresh-status">{refreshNotice}</span> : null}
+        {checkLabel ? <span className="vivic-core-refresh-status">{checkLabel}{reason && ` · ${reason}`}</span> : null}
         {refreshedLabel ? <span className="vivic-core-refreshed-at">{refreshedLabel}</span> : null}
       </div> : null}
     </div>

@@ -1,7 +1,7 @@
 // Card components and checklist identity follow vivic-core/panels.js and cards.js.
 import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
-import { SpaceError } from './errors.js';
+import { ChecklistMatchError, SpaceError } from './errors.js';
 
 const TONES = ['neutral', 'accent', 'green', 'orange', 'red', 'blue'];
 class PanelError extends SpaceError {
@@ -224,12 +224,14 @@ function block(raw, i, zone) {
             };
         case 'list': {
             const ids = new Set();
-            return { type: 'list', title, empty: str(b.empty, 80, '空清单说明', false), ordered: b.ordered === true || undefined, items: items(12, true).map((x) => {
+            if (b.id !== undefined && (typeof b.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(b.id)))
+                throw new ChecklistMatchError('清单块 id 需要 1～64 个字母、数字、下划线或短横线');
+            return { type: 'list', id: b.id, title, empty: str(b.empty, 80, '空清单说明', false), ordered: b.ordered === true || undefined, items: items(12, true).map((x) => {
                     if (x.id !== undefined && (typeof x.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(x.id)))
-                        throw new PanelError('清单项 id 需要 1～64 个字母、数字、下划线或短横线');
+                        throw new ChecklistMatchError('清单项 id 需要 1～64 个字母、数字、下划线或短横线');
                     if (x.id !== undefined) {
                         if (ids.has(x.id))
-                            throw new PanelError('同一清单内的条目 id 不能重复');
+                            throw new ChecklistMatchError('同一清单内的条目 id 不能重复');
                         ids.add(x.id);
                     }
                     return { id: x.id, title: str(x.title, 40, '条目'), note: str(x.note, 80, '说明', false), tag: str(x.tag, 8, '标签', false), tone: tone(x.tone), date: when(x.date, where, false, zone), done: typeof x.done === 'boolean' ? x.done : undefined,
@@ -276,16 +278,20 @@ function validateBlocks(raw, zone) {
     catch {
         throw new PanelError('blocks 不是合法的 JSON');
     } })() : raw;
-    return list(value, 6, '面板组件').map((value, index) => block(value, index, zone));
+    const blocks = list(value, 6, '面板组件').map((value, index) => block(value, index, zone));
+    const ids = blocks.flatMap(b => b.type === 'list' && b.id ? [b.id] : []);
+    if (new Set(ids).size !== ids.length) throw new ChecklistMatchError('清单块 id 重复');
+    return blocks;
 }
-function checklistItems(blocks) {
-    return blocks.flatMap(b => b.type === 'list' && !b.ordered && b.items.some(item => typeof item.done === 'boolean') ? b.items : []);
+export function checklistKey(block, index) {
+    return block.id ? 'id:' + block.id : 'slot:' + index + ':' + (block.title ?? '');
 }
-/** Keep explicit IDs, and carry forward IDs for unambiguous items when a refresh omits them. */
-function identifyChecklistItems(blocks, previous = []) {
-    const items = checklistItems(blocks);
-    const old = checklistItems(previous);
-    const used = new Set(blocks.flatMap(b => b.type === 'list' ? b.items.flatMap(item => item.id ? [item.id] : []) : []));
+
+function identifyChecklistItems(block, previous) {
+    const items = block.items;
+    if (!items.some(item => typeof item.done === 'boolean')) return block;
+    const old = previous?.items ?? [];
+    const used = new Set(items.map(item => item.id));
     const sameDetails = (left, right) => left.title === right.title &&
         left.note === right.note && left.tag === right.tag && left.date?.at === right.date?.at && left.date?.allDay === right.date?.allDay &&
         left.day === right.day && left.url === right.url;
@@ -304,8 +310,8 @@ function identifyChecklistItems(blocks, previous = []) {
         identified.set(item, { ...item, id });
     }
     if (!identified.size)
-        return blocks;
-    return blocks.map(b => b.type === 'list' ? { ...b, items: b.items.map(item => identified.get(item) ?? item) } : b);
+        return block;
+    return { ...block, items: items.map(item => identified.get(item) ?? item) };
 }
 const sourceLabel = /^(?:数据来源|来源|source)\s*[:：]?$/iu;
 const sourceLine = /^[*_`]*(?:数据来源|来源|source)[*_`]*\s*(?:[:：]|$)/iu;
@@ -346,6 +352,7 @@ function checkBlocks(raw, kind, zone) {
         return blocks;
     }
     catch (e) {
+        if (e instanceof ChecklistMatchError) throw e;
         throw new PanelError(e instanceof PanelError ? e.message : 'blocks 格式不对');
     }
 }
@@ -357,49 +364,34 @@ export function checkRich(type, data) {
     const text = JSON.stringify(data ?? null);
     if (Buffer.byteLength(text) > 256 * 1024)
         throw new PanelError('data 超过 256KB', 413);
-    if (type === 'TodoCard') {
-        const items = data?.record?.displayProps?.items;
-        if (Array.isArray(items)) {
-            const ids = items.map(item => item?.id).filter(id => typeof id === 'string');
-            if (new Set(ids).size !== ids.length)
-                throw new PanelError('同一清单内的条目 id 不能重复');
-        }
-    }
     return { type, data: JSON.parse(text) };
 }
 /** A to-do card is a checklist even before anything is ticked (Space only sends done once it is true). */
 const todoBlocks = (blocks, type) => type !== 'TodoCard' ? blocks
     : blocks.map(b => b.type !== 'list' || b.ordered ? b : { ...b, items: b.items.map(x => ({ ...x, done: x.done === true })) });
-function todoItemTitle(item) {
-    const text = item?.text ?? item?.title;
-    if (typeof text !== 'string')
-        return;
-    const title = text.trim();
-    return title.length > 40 ? `${title.slice(0, 39)}…` : title;
-}
-function identifyCardLists(blocks, type, data, previous = []) {
-    const rich = type === 'TodoCard' ? data?.record?.displayProps?.items : undefined;
-    if (Array.isArray(rich)) {
-        const lists = blocks.filter(b => b.type === 'list').filter(b => !b.ordered);
-        const all = lists.flatMap(b => b.items);
-        const ids = new Set(all.flatMap(item => item.id ? [item.id] : []));
-        blocks = blocks.map(b => b.type !== 'list' || b.ordered ? b : { ...b, items: b.items.map((item, index) => {
-                if (item.id)
-                    return item;
-                const titled = rich.filter(x => todoItemTitle(x) === item.title);
-                const singleList = lists.length === 1 && b.items.length === rich.length;
-                const byTitle = titled.length === 1 && all.filter(x => x.title === item.title).length === 1 ? titled[0].id : undefined;
-                const legacyId = !previous.length && singleList && todoItemTitle(rich[index]) === undefined ? rich[index]?.id : undefined;
-                const id = byTitle ?? legacyId;
-                if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id) || ids.has(id))
-                    return item;
-                ids.add(id);
-                return { ...item, id };
-            }) });
-    }
-    return identifyChecklistItems(blocks, previous);
+export function cardBlocks(raw, kind, type, previous = [], zone, refreshing = false) {
+    const blocks = todoBlocks(checkBlocks(raw, kind, zone), type);
+    // Refresh matching must see missing IDs, before the normal writer allocates any.
+    if (refreshing) return blocks;
+    const old = new Map(previous.flatMap((b, i) => b.type === 'list' ? [[checklistKey(b, i), b]] : []));
+    return blocks.map((b, i) => b.type === 'list' ? identifyChecklistItems(b, old.get(checklistKey(b, i))) : b);
 }
 
-export function cardBlocks(raw, kind, type, data, previous = [], zone) {
-    return identifyCardLists(todoBlocks(checkBlocks(raw, kind, zone), type), type, data, previous);
+// The native TodoCard client addresses displayProps.items by item ID. Regenerate
+// its flat copy (including deletions and order) from the same committed blocks.
+export function checklistData(type, data, blocks) {
+    if (!data?.record || typeof data.record !== 'object') return data;
+    const props = data.record.displayProps ?? {};
+    const copiesList = Array.isArray(props.blocks) && (props.blocks.some(b => b?.type === 'list') || blocks.some(b => b.type === 'list'));
+    if (type !== 'TodoCard' && !copiesList) return data;
+    const display = { ...props };
+    if (type === 'TodoCard') {
+        const rows = blocks.filter(b => b.type === 'list' && !b.ordered).flatMap(b => b.items);
+        if (new Set(rows.map(item => item.id)).size !== rows.length)
+            throw new ChecklistMatchError('待办详情中的条目编号需要在整张卡内唯一');
+        const usesText = !Array.isArray(props.items) || !props.items.length || props.items.some(item => item?.text !== undefined);
+        display.items = rows.map(item => usesText ? { ...item, text: item.title } : { ...item });
+    }
+    if (copiesList) display.blocks = blocks;
+    return checkRich(type, { ...data, record: { ...data.record, displayProps: display } }).data;
 }

@@ -4,6 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CoreCardSchema, type CoreCard } from "@vivic/contracts";
 import { coreToRecord } from "../../sync/coreMirror";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { CoreCardView, formatCalendarDay, formatRefreshedAt, formatRefreshStatus, formatUrlDomain } from "../CoreCardView";
 
 function makeCard(displayProps: Partial<CoreCard["displayProps"]> & Pick<CoreCard["displayProps"], "blocks">): CoreCard {
@@ -148,6 +150,19 @@ describe("CoreCardView panel extensions", () => {
     expect(el.textContent).toContain("优先");
   });
 
+  it("lays out plain screen rows in two columns alongside three-column checklist rows", async () => {
+    const el = await renderCard(makeCard({ blocks: [{ type: "list", items: [
+      { title: "普通行", value: "右侧" }, { id: "task", title: "待办", done: true },
+    ] }] }));
+    el.className = "screen-scene";
+    const style = document.createElement("style");
+    style.textContent = readFileSync(resolve(import.meta.dirname, "../../display/screen/screen.css"), "utf8");
+    el.append(style);
+    const [plain, checked] = el.querySelectorAll("li");
+    expect(getComputedStyle(plain).gridTemplateColumns).toBe("1fr auto");
+    expect(getComputedStyle(checked).gridTemplateColumns).toBe("28px 1fr auto");
+  });
+
   it("uses the New York deadline on a Shanghai display for countdowns and dated list rows", async () => {
     vi.stubEnv("TZ", "Asia/Shanghai");
     try {
@@ -205,20 +220,26 @@ describe("CoreCardView panel extensions", () => {
     expect(okEl.querySelector(".vivic-core-refreshed-at")?.textContent).toBe("8:00 更新");
 
     const cases: Array<[string, string]> = [
-      ["needs_reconnect", "需要重新连接"],
-      ["limited", "额度不足"],
-      ["failed", "更新失败"],
+      ["needs_reconnect", "8:00 检查失败 · 需要重新连接"],
+      ["limited", "8:00 检查失败 · 额度不足"],
+      ["failed", "8:00 检查失败"],
     ];
     for (const [status, expected] of cases) {
       const el = await renderCard(makeCard({
         title: "异常面板",
         refreshStatus: status,
-        refreshedAt: eightAm,
+        refreshedAt: eightAm - 3_600_000,
+        refreshCheckedAt: eightAm,
         blocks: [{ type: "text", text: "保留的旧内容" }],
       }));
       expect(el.querySelector(".vivic-core-text")?.textContent).toBe("保留的旧内容");
       expect(el.querySelector(".vivic-core-refresh-status")?.textContent).toBe(expected);
-      expect(el.querySelector(".vivic-core-refreshed-at")?.textContent).toBe("8:00 更新");
+      expect(el.querySelector(".vivic-core-refreshed-at")?.textContent).toBe("7:00 更新");
+    }
+    for (const stamp of [{ refreshedAt: eightAm }, { refreshCheckedAt: eightAm }]) {
+      const el = await renderCard(makeCard({ refreshStatus: "failed", ...stamp, blocks: [{ type: "text", text: "旧内容" }] }));
+      expect(el.querySelector(".vivic-core-refresh-status")?.textContent).toBe("8:00 检查失败");
+      expect(el.querySelector(".vivic-core-refreshed-at")).toBeNull();
     }
   });
 
@@ -252,7 +273,7 @@ describe("CoreCardView formatting helpers", () => {
     expect(formatRefreshStatus("ok")).toBeNull();
     expect(formatRefreshStatus("needs_reconnect")).toBe("需要重新连接");
     expect(formatRefreshStatus("limited")).toBe("额度不足");
-    expect(formatRefreshStatus("failed")).toBe("更新失败");
+    expect(formatRefreshStatus("failed")).toBe("检查失败");
     expect(formatRefreshedAt(new Date(2026, 10, 16, 8, 5).getTime())).toBe("8:05 更新");
     expect(formatRefreshedAt("invalid")).toBeNull();
   });

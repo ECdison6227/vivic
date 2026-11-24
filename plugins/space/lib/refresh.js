@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { parts } from './blocks.js';
-import { SpaceError } from './errors.js';
+import { ChecklistMatchError, SpaceError } from './errors.js';
 
 const minute = 60_000;
 const sessionPrefix = 'subagent:vivic-panel-';
@@ -16,7 +16,7 @@ function dailySlot(p, scheduledMinute) {
 function due(card, now) {
     const { rhythm, at = '00:00', timezone } = card.refresh;
     if (rhythm === 'none') return false;
-    const last = Math.max(card.refreshedAt ?? 0, card.refreshSince ?? card.createdAt);
+    const last = Math.max(card.refreshCheckedAt ?? 0, card.refreshSince ?? card.createdAt);
     if (last >= now) return false;
     const [h, m] = at.split(':').map(Number);
     const local = parts(now, timezone);
@@ -57,7 +57,7 @@ export function createPanelRefresh(cards, host, now) {
     async function update(id) {
         current();
         const card = cards.panel(id);
-        let hash = card.refreshHash, staged, status = 'ok', sessionKey;
+        let hash = card.refreshHash, staged, status = 'ok', sessionKey, session, refreshError;
         try {
             const agentId = card.refreshAgentId ?? await host.defaultAgentId();
             const source = await host.readSource(card.refresh.source, agentId, lifetime.signal);
@@ -65,7 +65,7 @@ export function createPanelRefresh(cards, host, now) {
             const digest = createHash('sha256').update(source).digest('hex');
             if (digest !== hash) {
                 sessionKey = `agent:${agentId}:${sessionPrefix}${randomUUID()}`;
-                const session = { card, content: source.toString('utf8') };
+                session = { card, content: source.toString('utf8') };
                 sessions.set(sessionKey, session);
                 const message = JSON.stringify({ id, title: card.title, blocks: card.blocks, type: card.type, data: card.data,
                     use: card.refresh.use, content: session.content });
@@ -73,17 +73,22 @@ export function createPanelRefresh(cards, host, now) {
                     current();
                     if (cards.panel(id) !== card) throw new SpaceError(409, '面板已被改动');
                 } });
+                if (session.failure) throw session.failure;
                 if (!session.staged) throw new Error('助手没有更新指定的面板');
                 staged = session.staged;
                 hash = digest;
             }
         } catch (error) {
-            status = failureStatus(error);
+            if (session?.failure) {
+                status = 'failed';
+                refreshError = session.failure.message;
+            } else status = failureStatus(error);
         } finally {
             if (sessionKey) sessions.delete(sessionKey);
         }
-        const { refreshedAt } = await cards.finishRefresh(card, staged, status, hash, current);
-        return { id, refreshStatus: status, refreshedAt, updated: Boolean(staged) };
+        const { refreshedAt, refreshCheckedAt } = await cards.finishRefresh(card, staged, status, hash, current, refreshError);
+        return { id, refreshStatus: status, refreshCheckedAt, ...(refreshedAt !== undefined && { refreshedAt }),
+            ...(refreshError && { refreshError }), updated: Boolean(staged) };
     }
 
     function refresh(id, manual = false) {
@@ -117,7 +122,12 @@ export function createPanelRefresh(cards, host, now) {
                 throw new SpaceError(400, '刷新必须提交完整的新 blocks，只可同时更新 title 和 data');
             if (input.expectedVersion !== undefined && input.expectedVersion !== session.card.version)
                 throw new SpaceError(409, '面板版本不符');
-            session.staged = cards.prepareRefresh(session.card, input, session.content);
+            if (session.failure) throw session.failure;
+            try { session.staged = cards.prepareRefresh(session.card, input, session.content); }
+            catch (error) {
+                if (error instanceof ChecklistMatchError) session.failure = error;
+                throw error;
+            }
             return { id: input.id };
         },
         stop() { lifetime.abort(); },

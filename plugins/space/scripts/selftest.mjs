@@ -351,7 +351,7 @@ async function testPanelFields() {
     await rpc('delete', { id: card.id });
     const deleted = await readHttp();
     assert.equal(deleted.refresh, null);
-    for (const key of ['sources', 'buttons', 'refreshedAt', 'refreshStatus']) assert.ok(!(key in deleted));
+    for (const key of ['sources', 'buttons', 'refreshedAt', 'refreshCheckedAt', 'refreshStatus', 'refreshError']) assert.ok(!(key in deleted));
     await rpc('create', base, paired, 403);
     const { card: restored } = await rpc('create', { kind: 'pinned', title: '恢复', blocks: panelBlocks, ref: base.ref });
     assert.equal(restored.id, card.id);
@@ -532,12 +532,21 @@ async function testRefreshEngine() {
         await panelTick();
         assert.equal(reads, 2);
         assert.equal(runs, 1);
-        assert.deepEqual(await read(), first);
+        assert.deepEqual(await read(), { ...first, refreshCheckedAt: at });
         await writeFile(path, '第二版');
         const results = await Promise.all([immediate(), immediate()]);
         assert.equal(results.filter(r => r.updated).length, 1);
         assert.equal(runs, 2);
         assert.equal((await read()).blocks[0].text, '第二版');
+        const secondApplied = at;
+        const normalRead = onRead;
+        at += 1_000;
+        onRead = async () => { throw new Error('来源暂时无法读取'); };
+        assert.equal((await immediate()).refreshStatus, 'failed');
+        at += 1_000;
+        onRead = normalRead;
+        const recovered = await immediate();
+        assert.deepEqual(recovered, { id, refreshStatus: 'ok', refreshCheckedAt: at, refreshedAt: secondApplied, updated: false });
 
         await rpc('patch', { id, refresh: { rhythm: 'hourly', at: '09:15' } });
         await writeFile(path, '第三版');
@@ -550,7 +559,8 @@ async function testRefreshEngine() {
         assert.equal(runs, 3);
         let current = await read();
         assert.equal(current.refreshStatus, 'limited');
-        assert.equal(current.refreshedAt, at);
+        assert.equal(current.refreshCheckedAt, at);
+        assert.equal(current.refreshedAt, secondApplied);
         assert.equal(current.blocks[0].text, '第二版');
         for (const error of ['no-tool', 'stopped', 'data-only']) {
             outcome = error;
@@ -562,6 +572,7 @@ async function testRefreshEngine() {
         outcome = 'ok';
         assert.equal((await immediate()).updated, true);
         assert.equal((await read()).blocks[0].text, '第三版');
+        const thirdApplied = at;
         await assert.rejects(useTool('vivic_card', { id, action: 'update', blocks: panelBlocks }, lastSession), /指定的面板/);
 
         // A foreground change wins even if the worker has already submitted its tool update.
@@ -577,7 +588,8 @@ async function testRefreshEngine() {
         assert.equal(reads, lastRead);
         assert.equal((await immediate()).refreshStatus, 'needs_reconnect');
         current = await read();
-        assert.equal(current.refreshedAt, at);
+        assert.equal(current.refreshCheckedAt, at);
+        assert.equal(current.refreshedAt, thirdApplied);
         assert.equal(current.blocks[0].text, '手动编辑');
         await rpc('patch', { id, refresh, pinned: false }, owner);
         await assert.rejects(immediate(), /可刷新的固定面板/);
@@ -653,6 +665,100 @@ async function testRefreshChecklist() {
     content = '- [ ] 改过标题 ^a\n- [x] 新增项 {#b}';
     await immediate();
     await check([renamed, b]);
+
+    // The worker submits blocks alone. A native client resolves the new ID in
+    // its rich detail, then toggles the corresponding row through the Gateway.
+    const fresh = { id: 'new-task', title: '换成新任务', done: false };
+    await rpc('patch', { id, data: { record: { displayProps: { caption: '待办详情',
+        items: [{ id: a.id, text: a.title }, { id: b.id, text: b.title }], blocks: blocks([a, b]) } } } });
+    content = JSON.stringify([fresh]);
+    onRun = async ({ sessionKey }) => {
+        await useTool('vivic_card', { id, action: 'update', blocks: blocks([fresh]) }, { sessionKey });
+        return { runId: 'blocks-only' };
+    };
+    assert.equal((await immediate()).refreshStatus, 'ok');
+    const replacement = await read();
+    const detail = replacement.data.record.displayProps;
+    assert.deepEqual(detail.items, [{ ...fresh, text: fresh.title }]);
+    assert.deepEqual(detail.blocks, replacement.blocks);
+    assert.equal(detail.caption, '待办详情');
+    const taskId = replacement.blocks[0].items[0].id;
+    const detailItem = replacement.data.record.displayProps.items.find(item => item.id === taskId);
+    assert.ok(detailItem);
+    detailItem.done = true;
+    const toggled = replacement.blocks.map(block => ({ ...block, items: block.items.map(item =>
+        item.id === taskId ? { ...item, done: true } : item) }));
+    await rpc('patch', { id, expectedVersion: replacement.version, blocks: toggled, data: replacement.data });
+    const clicked = await read();
+    assert.deepEqual(clicked.blocks, toggled);
+    assert.deepEqual(clicked.data.record.displayProps.blocks, toggled);
+    assert.deepEqual(clicked.data.record.displayProps.items, [{ ...fresh, text: fresh.title, done: true }]);
+    content = '已清空';
+    onRun = async ({ sessionKey }) => {
+        await useTool('vivic_card', { id, action: 'update', blocks: blocks([]), data: data([fresh]) }, { sessionKey });
+        return { runId: 'empty' };
+    };
+    assert.equal((await immediate()).refreshStatus, 'ok');
+    await check([]);
+    await rpc('delete', { id });
+}
+
+async function testChecklistIdentity() {
+    const list = (title, done, id) => ({ type: 'list', ...(id && { id }), items: [{ id: 'task', title, done }] });
+    const old = [list('买药', true), list('取快递', false)];
+    const { card } = await rpc('create', { kind: 'pinned', title: '两张清单', blocks: old, refresh: { ...refresh, rhythm: 'none' } }, owner);
+    const id = card.id;
+    const read = async () => (await rpc('list')).cards.find(row => row.id === id);
+    const immediate = () => useTool('vivic_panel_refresh', { id });
+    let proposal = [old[1], old[0]], content = '清单换序';
+    onRead = async () => Buffer.from(content);
+    onRun = async ({ sessionKey }) => {
+        // A real agent may swallow a rejected tool invocation and finish its run.
+        try { await useTool('vivic_card', { id, action: 'update', blocks: proposal }, { sessionKey }); }
+        catch (error) { assert.match(error.message, /无法唯一匹配/); }
+        return { runId: 'two-lists' };
+    };
+    onWait = () => ({ status: 'ok' });
+    async function mustFail(previous) {
+        const result = await immediate();
+        assert.equal(result.refreshStatus, 'failed');
+        assert.match(result.refreshError, /无法唯一匹配/);
+        const row = await read();
+        assert.equal(row.refreshError, result.refreshError);
+        assert.deepEqual(row.blocks, previous.blocks);
+        assert.equal(row.refreshedAt, previous.refreshedAt);
+        assert.equal(row.refreshCheckedAt, at);
+    }
+    await mustFail(card);
+    const named = [list('买药', true, 'home'), list('取快递', false, 'work')];
+    await rpc('patch', { id, blocks: named });
+    proposal = [list('取快递', true, 'work'), list('买药', false, 'home')];
+    content = JSON.stringify({ blocks: [list('买药', false, 'home'), list('取快递', false, 'work')] });
+    assert.equal((await immediate()).refreshStatus, 'ok');
+    let row = await read();
+    assert.deepEqual(row.blocks, [named[1], named[0]]);
+    assert.ok(!('refreshError' in row));
+    content = JSON.stringify({ blocks: [list('买药', false, 'home'), list('取快递', true, 'work')] });
+    await immediate();
+    row = await read();
+    assert.deepEqual(row.blocks, [list('取快递', true, 'work'), named[0]]);
+    content = JSON.stringify([{ id: 'task', done: false }]); // No source block to distinguish the two IDs.
+    await mustFail(row);
+    content = '正文缺编号';
+    proposal = [{ ...named[0], items: [{ title: '买药', done: false }] }];
+    await mustFail(row);
+    proposal = [named[0], named[0]];
+    await mustFail(row);
+    const a = { ...old[0], title: '家里' }, b = { ...old[1], title: '工作' };
+    await rpc('patch', { id, blocks: [a, b] });
+    row = await read();
+    proposal = [b, a];
+    await mustFail(row);
+    // Positions in fallback keys count all blocks, including non-list blocks.
+    proposal = [{ type: 'text', text: '前言' }, a, b];
+    await mustFail(row);
+    proposal = [a, b];
+    assert.equal((await immediate()).refreshStatus, 'ok');
     await rpc('delete', { id });
 }
 
@@ -1130,6 +1236,7 @@ try {
     await testPanelWriteAuthority();
     await testRefreshEngine();
     await testRefreshChecklist();
+    await testChecklistIdentity();
     await testHourlyWeek();
     console.log('大屏路由、静态资源、配对、事件流、卡片字段与去留、网关和工具写入权限、按钮草稿、清单勾选合并、跨时区调度、哈希去重、立即刷新、失败保旧和重启持久化通过。');
 } finally {

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { cardBlocks, checkRich, panelFields, sourceBadgeText } from './blocks.js';
+import { cardBlocks, checklistData, checkRich, panelFields, sourceBadgeText } from './blocks.js';
 import { mergeRefreshChecklist } from './checklist-refresh.js';
 import { writeQueue } from './storage.js';
 import { SpaceError } from './errors.js';
@@ -52,7 +52,7 @@ function checkedFields(input, previous, isOwner) {
 export function outward({ manuallyActive, lastCompletion, refreshHash, refreshAgentId, refreshSince, refreshSourceDone, refresh, ...card }) {
     if (manuallyActive) card.expiresAt = null;
     if (card.status === 'deleted') {
-        const { icon, type, data, sources, buttons, refreshStatus, refreshedAt, ...rest } = card;
+        const { icon, type, data, sources, buttons, refreshStatus, refreshError, refreshCheckedAt, refreshedAt, ...rest } = card;
         return { ...rest, ...(refresh !== undefined && { refresh: null }), title: '', blocks: [] };
     }
     if (refresh === null) card.refresh = null;
@@ -115,7 +115,13 @@ export async function openCards(store, publish, now, validateMemoryFile) {
     const rows = new Map();
     let version = 0;
     for (const { key, value } of await store.entries()) {
-        rows.set(key, value);
+        let row = value;
+        if (value.refreshCheckedAt === undefined && value.refreshedAt !== undefined) {
+            // Old refreshedAt could describe a failed check or recovery without new content.
+            row = { ...value, refreshCheckedAt: value.refreshedAt };
+            if (value.refreshStatus !== 'ok' || value.updatedAt !== value.refreshedAt) delete row.refreshedAt;
+        }
+        rows.set(key, row);
         version = Math.max(version, value.version);
     }
     const queue = writeQueue();
@@ -142,10 +148,11 @@ export async function openCards(store, publish, now, validateMemoryFile) {
         const at = now();
         const { type, data, icon, pinned = kind === 'pinned', saved = kind === 'doc', sources, buttons, refresh = null } = { ...previous, ...fields };
         const refreshAgentId = sourceAgent(input, previous, agentId);
+        const blocks = cardBlocks(input.blocks, kind, type, previous?.blocks, refresh?.timezone);
         return {
             id: previous?.id ?? 'c_' + randomBytes(9).toString('base64url'), projectId: null, kind,
-            title: titleOf(input.title), icon, type, data,
-            blocks: cardBlocks(input.blocks, kind, type, data, previous?.blocks, refresh?.timezone), pinned, saved,
+            title: titleOf(input.title), icon, type, data: checklistData(type, data, blocks),
+            blocks, pinned, saved,
             sources, buttons, refresh, refreshAgentId,
             refreshSourceDone: sameSource(previous, refresh, refreshAgentId) ? previous?.refreshSourceDone : undefined,
             refreshSince: refresh ? at : undefined,
@@ -156,7 +163,7 @@ export async function openCards(store, publish, now, validateMemoryFile) {
         };
     }
 
-    function change(action, input, agentId, isOwner) {
+    function change(action, input, { agentId, isOwner, refreshing } = {}) {
         if (typeof input.id !== 'string' || !input.id) throw new SpaceError(400, '需要卡片 id');
         const card = rows.get(input.id);
         if (!card?.status || card.status === 'deleted') {
@@ -173,11 +180,14 @@ export async function openCards(store, publish, now, validateMemoryFile) {
             patch.status = input.status;
         }
         if (input.blocks !== undefined || input.type !== undefined) {
-            const { type = card.type, data = card.data } = patch;
+            const { type = card.type } = patch;
             const { blocks = card.blocks } = input;
             const refresh = patch.refresh === undefined ? card.refresh : patch.refresh;
-            patch.blocks = cardBlocks(blocks, card.kind, type, data, card.blocks, refresh?.timezone);
+            patch.blocks = cardBlocks(blocks, card.kind, type, card.blocks, refresh?.timezone, refreshing);
         }
+        if (!refreshing && (patch.blocks || input.data !== undefined))
+            patch.data = checklistData(patch.type === undefined ? card.type : patch.type,
+                patch.data === undefined ? card.data : patch.data, patch.blocks ?? card.blocks);
         if (!Object.keys(patch).length) return card;
         const at = now();
         const refreshAgentId = sourceAgent(input, card, agentId);
@@ -186,7 +196,8 @@ export async function openCards(store, publish, now, validateMemoryFile) {
             const sourceChanged = !sameSource(card, patch.refresh, refreshAgentId);
             if (sourceChanged) patch.refreshSourceDone = undefined;
             if (sourceChanged || card.refresh?.use !== patch.refresh?.use) {
-                patch.refreshHash = patch.refreshStatus = patch.refreshedAt = undefined;
+                patch.refreshHash = patch.refreshStatus = patch.refreshError = undefined;
+                if (!patch.refresh) patch.refreshedAt = patch.refreshCheckedAt = undefined;
             }
             patch.refreshAgentId = refreshAgentId;
         }
@@ -230,7 +241,7 @@ export async function openCards(store, publish, now, validateMemoryFile) {
                 const isOwner = checkAuthority();
                 if (mainOnly && (!isMainCard(input) || !isMainCard(rows.get(input.id))))
                     throw new SpaceError(404, '卡片不存在');
-                const card = action === 'create' ? make(input, app, agentId, previous, isOwner) : change(action, input, agentId, isOwner);
+                const card = action === 'create' ? make(input, app, agentId, previous, isOwner) : change(action, input, { agentId, isOwner });
                 if (!card) return null;
                 if (rows.get(card.id) === card) return card;
                 if (card.refresh?.source?.type === 'memory_file' && (action === 'create' || input.refresh?.source !== undefined))
@@ -253,21 +264,23 @@ export async function openCards(store, publish, now, validateMemoryFile) {
             return card;
         },
         prepareRefresh(card, input, sourceContent) {
-            const staged = change('update', { ...input, id: card.id, expectedVersion: card.version });
+            const staged = change('update', { ...input, id: card.id, expectedVersion: card.version }, { refreshing: true });
             return mergeRefreshChecklist(card, staged, sourceContent);
         },
-        finishRefresh(card, staged, refreshStatus, hash, assertCurrent) {
+        finishRefresh(card, staged, refreshStatus, hash, assertCurrent, refreshError) {
             return queue.run(async () => {
                 assertCurrent();
                 if (rows.get(card.id) !== card) throw new SpaceError(409, '面板已被改动，本次刷新已放弃');
+                const refreshCheckedAt = now();
                 if (!staged && refreshStatus === 'ok' && card.refreshStatus === 'ok' && hash === card.refreshHash) {
                     // Advance scheduling without creating another client-visible snapshot.
-                    const row = { ...card, refreshSince: now() };
+                    const row = { ...card, refreshCheckedAt };
                     await store.register(card.id, row, { assertCurrent });
                     rows.set(card.id, row);
                     return row;
                 }
-                return commit({ ...(staged ?? card), refreshStatus, refreshedAt: now(), refreshHash: hash }, assertCurrent);
+                return commit({ ...(staged ?? card), refreshStatus, refreshError, refreshCheckedAt,
+                    refreshedAt: staged ? refreshCheckedAt : card.refreshedAt, refreshHash: hash }, assertCurrent);
             });
         },
         feed,

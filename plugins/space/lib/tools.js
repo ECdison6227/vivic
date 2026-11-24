@@ -11,6 +11,7 @@ const blocks = {
         type: 'object', required: ['type'], additionalProperties: false,
         properties: {
             type: choice(['text', 'sentence', 'stats', 'countdown', 'progress', 'stages', 'list', 'table', 'links', 'mindmap'], '组件类型'),
+            id: string('list 块的稳定编号，在同一卡片内唯一。刷新时沿用原块和勾选项编号。'),
             title: string('可选的组件标题'), text: string('text 的正文'), ordered: { type: 'boolean' },
             runs: { type: 'array', minItems: 1, items: object({ text: string('片段文字'), secondary: { type: 'boolean', description: '次要文字淡显' } }, ['text']) },
             aside: string('sentence 底部的小字备注'), empty: string('list 没有条目时显示的文字，此时 items 传 []'),

@@ -70,6 +70,8 @@ export const CoreCardSchema = z.strictObject({
     buttons: PanelButtonsSchema.optional(),
     refreshStatus: RefreshStatusSchema.optional(),
     refreshedAt: RefreshedAtSchema.optional(),
+    refreshCheckedAt: RefreshedAtSchema.optional(),
+    refreshError: z.string().max(160).optional(),
   }),
   sourceData: z.looseObject({ coreId: z.string().min(1).max(128) }),
 });

@@ -32,13 +32,15 @@ describe("Vivic Core mirror", () => {
         source: { type: "memory_file", ref: "memory/today.md" },
         use: "早上看一眼",
       },
-      refreshStatus: "ok",
+      refreshStatus: "failed",
+      refreshError: "无法唯一匹配清单或条目",
+      refreshCheckedAt: refreshedAt + 60_000,
       refreshedAt,
       blocks: [
         { type: "sentence", runs: [{ text: "今日晴 " }, { text: "22°C", secondary: true }], aside: "空气优" },
         { type: "stats", items: [{ label: "气温", value: "22", unit: "°C", suffix: "当前" }] },
         {
-          type: "list",
+          type: "list", id: "meetings",
           empty: "暂无安排",
           items: [{
             title: "周会",
@@ -58,7 +60,10 @@ describe("Vivic Core mirror", () => {
     expect(record.displayProps.sources).toEqual([{ brand: "calendar", label: "日历" }]);
     expect(record.displayProps.buttons).toHaveLength(2);
     expect(record.displayProps).not.toHaveProperty("refresh");
-    expect(record.displayProps.refreshStatus).toBe("ok");
+    expect(record.displayProps.refreshStatus).toBe("failed");
+    expect(record.displayProps.refreshCheckedAt).toBe(panel.refreshCheckedAt);
+    expect(record.displayProps.refreshError).toBe(panel.refreshError);
+    expect(record.displayProps.blocks[2]).toMatchObject({ id: "meetings" });
     expect(record.displayProps.refreshedAt).toBe(refreshedAt);
     expect(record.displayProps.blocks).toHaveLength(5);
     expect(coreToRecord({ ...core, blocks: [{ type: "sentence", runs: [] }] })).toBeNull();

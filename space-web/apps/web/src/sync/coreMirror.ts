@@ -65,6 +65,7 @@ export const coreToRecord = (card: Json, now = new Date()): CoreCard | null => {
   const buttons = PanelButtonsSchema.safeParse(card.buttons);
   const refreshStatus = RefreshStatusSchema.safeParse(card.refreshStatus);
   const refreshedAt = RefreshedAtSchema.safeParse(card.refreshedAt);
+  const checkedAt = RefreshedAtSchema.safeParse(card.refreshCheckedAt);
   const height = Math.min(560, 64 + blocks.data.reduce((h, b) => h + blockHeight(b) + 12, 0));
   return {
     id: canvasIdForCore(card.id), type: "CoreCard", variant: "standard", sources: [],
@@ -76,6 +77,8 @@ export const coreToRecord = (card: Json, now = new Date()): CoreCard | null => {
       ...(sources.success ? { sources: sources.data } : {}),
       ...(buttons.success ? { buttons: buttons.data } : {}),
       ...(refreshStatus.success ? { refreshStatus: refreshStatus.data } : {}),
+      ...(checkedAt.success ? { refreshCheckedAt: checkedAt.data } : {}),
+      ...(typeof card.refreshError === "string" && card.refreshError.length <= 160 ? { refreshError: card.refreshError } : {}),
       ...(refreshedAt.success ? { refreshedAt: refreshedAt.data } : {}),
     },
     sourceData: { coreId: card.id, version: Number(card.version) || 0 },

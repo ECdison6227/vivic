@@ -50,7 +50,7 @@
 .screen-scene .vivic-core-stat-value { font-size: 50px; font-weight: 500; }
 .screen-scene .vivic-core-stat-suffix { font-size: 20px; padding: 2px 10px; }
 .screen-scene .vivic-core-list li { grid-template-columns: 28px 1fr auto; padding: 9px 0; }
-.screen-scene .vivic-core-list[data-plain] li { grid-template-columns: 1fr auto; }
+.screen-scene .vivic-core-list li[data-plain] { grid-template-columns: 1fr auto; }
 .screen-scene .vivic-core-check { width: 22px; height: 22px; margin-top: 6px; border: 1.5px solid var(--vh-stroke); }
 .screen-scene .vivic-core-table td { padding: 12px 14px 12px 0; border-top: 1px solid var(--vh-stroke); }
 .screen-scene .vivic-core-track { background: var(--vh-wash); height: 9px; }

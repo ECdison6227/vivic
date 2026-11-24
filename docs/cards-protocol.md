@@ -23,9 +23,9 @@
 
 - `sentence`：`{ type: "sentence", runs: [{ text, secondary? }], aside? }`。一句话说重点，`secondary` 的字淡显；`aside` 是一段文字（120 字内），显示为句子下方的小字备注。
 - `stats` 每项可带 `suffix`（如「当前」）。
-- `list`：项带 `done`（true/false）时画勾选框、可点切换，不带 `done` 的是普通行。每项可带 `value`（右侧状态或数值）、`lines`（灰色副行，字符串数组）、`day`（YYYY-MM-DD）、`url`（点开）；整块可带 `empty`（没有内容时显示的话）。
+- `list`：项带 `done`（true/false）时画勾选框、可点切换，不带 `done` 的是普通行。每项可带 `value`（右侧状态或数值）、`lines`（灰色副行，字符串数组）、`day`（YYYY-MM-DD）、`url`（点开）；整块可带 `empty`（没有内容时显示的话）。清单块可带卡片内唯一的稳定 `id`，勾选项的 `id` 在块内唯一。刷新按块和条目编号匹配，没有块编号时使用该块在整张卡里的位置和标题。匹配有歧义时保留原卡。待办详情中的条目从最终的 `blocks` 生成。
 - 卡片级 `sources: [{ brand, label? }]`：数据来源，显示在标题旁。
 - 卡片级 `buttons`（最多 2 个）：`{ label, kind: "prompt", prompt, compose }` 点了把 `prompt` 填进输入框。只有所有者能设 `compose: false` 直接发送，其他操作者写入的提示词按钮一律保存为 `compose: true` 草稿。`{ label, kind: "url", url }` 打开网页。
-- 卡片级 `refresh`（面板自动更新的设定）：`{ rhythm: "none" | "hourly" | "daily", at?: "HH:mm", timezone, source: { type: "memory_file" | "url", ref }, use }`。`use` 记录用户怎么用它（如「只看一眼」）。只有所有者能设置或修改 `source`、`use` 或移除已有设定。服务端在卡片顶层返回 `refreshStatus`，取值为 `ok`（检查成功）、`needs_reconnect`（需要重新认证）、`limited`（额度或频率受限）、`failed`（其他失败）。首次检查前此字段可缺省。
+- 卡片级 `refresh`（面板自动更新的设定）：`{ rhythm: "none" | "hourly" | "daily", at?: "HH:mm", timezone, source: { type: "memory_file" | "url", ref }, use }`。`use` 记录用户怎么用它（如「只看一眼」）。只有所有者能设置或修改 `source`、`use` 或移除已有设定。服务端在卡片顶层返回 `refreshStatus`，取值为 `ok`（检查成功）、`needs_reconnect`（需要重新认证）、`limited`（额度或频率受限）、`failed`（其他失败）。首次检查前此字段可缺省。卡片顶层的 `refreshCheckedAt` 是最近一次检查完成的时间，`refreshedAt` 是最近一次成功应用新正文的时间，均为 Unix 毫秒时间戳。未应用过新正文时省略 `refreshedAt`。失败时用 `refreshCheckedAt` 显示「8:00 检查失败」，卡片可带 `refreshError` 说明清单匹配失败的原因。来源未变时仅推进检查时间，正常状态下不推送新版本。
 
 倒计时、剩余天数一律由渲染端按用户时区现算，不写死在内容里。

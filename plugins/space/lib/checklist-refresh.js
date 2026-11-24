@@ -1,18 +1,57 @@
-import { checkRich } from './blocks.js';
+import { checklistData, checklistKey } from './blocks.js';
+import { ChecklistMatchError } from './errors.js';
 
-// The same ID can appear in two lists. Conflicting values do not establish a state.
-function recordState(states, id, done) {
-    if (id && typeof done === 'boolean')
-        states.set(id, states.has(id) && states.get(id) !== done ? undefined : done);
+function indexLists(blocks, previous) {
+    const byList = new Map(), byItem = new Map();
+    blocks.forEach((block, index) => {
+        if (block.type !== 'list') return;
+        const key = checklistKey(block, index);
+        if (byList.has(key)) throw new ChecklistMatchError('清单块编号重复');
+        const rows = new Map();
+        byList.set(key, rows);
+        const hasChecks = block.items.some(item => typeof item.done === 'boolean') ||
+            [...(previous?.byList.get(key)?.values() ?? [])].some(item => typeof item.done === 'boolean');
+        for (const item of block.items) {
+            if (!item.id) {
+                if (hasChecks) throw new ChecklistMatchError('勾选清单中的条目缺少稳定编号');
+                continue;
+            }
+            if (rows.has(item.id)) throw new ChecklistMatchError('清单内的条目编号重复');
+            const matches = byItem.get(item.id) ?? [];
+            if (!block.id && matches.some(row => !row.block.id && row.block.title === block.title))
+                throw new ChecklistMatchError('同名或无标题清单中有相同条目编号，请给清单设置不同的块 id');
+            rows.set(item.id, item);
+            matches.push({ key, block, item });
+            byItem.set(item.id, matches);
+        }
+    });
+    return { byList, byItem };
 }
 
-function sourceStates(content, ids) {
+function readSourceStates(content, lists) {
     const states = new Map();
+    function record(id, done, scope) {
+        if (typeof done !== 'boolean') return;
+        const matches = lists.byItem.get(id);
+        if (!matches) return;
+        if (scope === undefined && matches.length > 1)
+            throw new ChecklistMatchError('来源中的条目编号属于多个清单，需要清单块 id');
+        const list = scope ?? matches[0].key;
+        if (!lists.byList.get(list)?.has(id)) {
+            // Distinct named lists may legitimately reuse a row ID. With a
+            // positional key on either side, a moved list is indistinguishable.
+            if (list.startsWith('slot:') || matches.some(row => !row.block.id))
+                throw new ChecklistMatchError('来源中的清单位置或标题与正文不符');
+            return;
+        }
+        const key = JSON.stringify([list, id]);
+        if (states.has(key)) throw new ChecklistMatchError('来源重复提供了同一条目编号');
+        states.set(key, done);
+    }
+
     let source;
     try { source = JSON.parse(content); }
     catch {
-        // Markdown task lists can supply explicit block IDs (^id) or anchors ({#id}).
-        // Titles and line numbers cannot identify a task across edits.
         let fence;
         for (const line of content.split(/\r?\n/)) {
             const text = line.trim();
@@ -24,61 +63,51 @@ function sourceStates(content, ids) {
             }
             const task = /^(?:[-+*]|\d+[.)])\s+\[([ xX])\]\s/u.exec(text);
             const anchor = task && /\s(?:\^([\w-]{1,64})|\{#([\w-]{1,64})\})$/u.exec(text);
-            if (anchor) {
-                const id = anchor[1] ?? anchor[2];
-                if (ids.has(id)) recordState(states, id, task[1] !== ' ');
-            }
+            if (anchor) record(anchor[1] ?? anchor[2], task[1] !== ' ');
         }
         return states;
     }
-    const pending = [source];
+    const pending = [{ node: source }];
     while (pending.length) {
-        const node = pending.pop();
+        const { node, scope, position } = pending.pop();
         if (!node || typeof node !== 'object') continue;
-        if (ids.has(node.id)) recordState(states, node.id, node.done);
-        for (const value of Object.values(node))
-            if (value && typeof value === 'object') pending.push(value);
+        if (Array.isArray(node)) {
+            node.forEach((child, i) => pending.push({ node: child, scope, position: i }));
+            continue;
+        }
+        record(node.id, node.done, scope);
+        for (const [name, child] of Object.entries(node)) {
+            if (!child || typeof child !== 'object') continue;
+            let childScope = scope;
+            if (name === 'items' && Array.isArray(child) && (node.type === 'list' || typeof node.id === 'string'))
+                childScope = checklistKey(node, position ?? 0);
+            pending.push({ node: child, scope: childScope });
+        }
     }
     return states;
 }
 
 export function mergeRefreshChecklist(previous, staged, content) {
-    // cardBlocks has already validated the rows and resolved their stable IDs.
-    const lists = staged.blocks.filter(block => block.type === 'list');
-    const ids = new Set(lists.flatMap(list => list.items.map(item => item.id)).filter(Boolean));
-    if (!ids.size) return { ...staged, refreshSourceDone: undefined };
-    const current = sourceStates(content, ids);
+    const hasChecks = blocks => blocks.some(b => b.type === 'list' && b.items.some(item => typeof item.done === 'boolean'));
+    if (!hasChecks(previous.blocks) && !hasChecks(staged.blocks))
+        return { ...staged, data: checklistData(staged.type, staged.data, staged.blocks), refreshSourceDone: undefined };
+    const old = indexLists(previous.blocks), next = indexLists(staged.blocks, old);
+    const current = next.byItem.size ? readSourceStates(content, next) : new Map();
     const baseline = new Map(previous.refreshSourceDone);
-    const oldLists = previous.blocks.filter(block => block.type === 'list');
-    const saved = new Map();
-    for (const list of oldLists)
-        for (const { id, done } of list.items) recordState(saved, id, done);
-    const merged = new Map();
-    lists.forEach((list, index) => {
-        // IDs are unique within a list. Disambiguate repeats across lists by their block.
-        const titled = oldLists.filter(old => old.title === list.title);
-        const old = titled.length === 1 ? titled[0] : oldLists[index];
-        for (const item of list.items) {
-            const state = current.get(item.id);
-            const changed = state !== undefined && baseline.has(item.id) && baseline.get(item.id) !== state;
-            const local = item.id && old?.items.find(row => row.id === item.id)?.done;
-            item.done = changed ? state : local ?? saved.get(item.id) ?? state ?? item.done;
-            recordState(merged, item.id, item.done);
-        }
-    });
-    // A native TodoCard can also carry the same rows in its rich representation.
-    let data = staged.data;
-    const props = staged.type === 'TodoCard' && data?.record?.displayProps;
-    if (Array.isArray(props?.items)) {
-        const rows = props.items.map(row => {
-            const done = merged.get(row?.id);
-            return done === undefined || row.done === done ? row : { ...row, done };
-        });
-        if (rows.some((row, index) => row !== props.items[index])) {
-            const updated = { ...data, record: { ...data.record, displayProps: { ...props, items: rows } } };
-            data = checkRich(staged.type, updated).data;
+    for (const [id, matches] of next.byItem) {
+        const previousMatches = old.byItem.get(id) ?? [];
+        for (const { key, block, item } of matches) {
+            const saved = old.byList.get(key)?.get(id);
+            if (!saved && previousMatches.some(row => !row.block.id || !block.id))
+                throw new ChecklistMatchError('没有块 id 的清单位置或标题已改变');
+            const scopedId = JSON.stringify([key, id]);
+            const state = current.get(scopedId);
+            // Older snapshots used bare item IDs. Only an unambiguous original row can use one.
+            const before = baseline.get(scopedId) ?? (saved && previousMatches.length === 1 && matches.length === 1 ? baseline.get(id) : undefined);
+            const changed = state !== undefined && before !== undefined && before !== state;
+            item.done = changed ? state : saved?.done ?? state ?? item.done;
         }
     }
-    const snapshot = [...current].filter(([, done]) => done !== undefined);
-    return { ...staged, data, refreshSourceDone: snapshot.length ? snapshot : undefined };
+    return { ...staged, data: checklistData(staged.type, staged.data, staged.blocks),
+        refreshSourceDone: current.size ? [...current] : undefined };
 }
