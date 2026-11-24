@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { createSpace } from './server.js';
+import { isMainCard } from './cards.js';
 import { pluginStores } from './storage.js';
 import { SpaceError } from './errors.js';
 import { spacePath } from './display.js';
@@ -12,7 +13,11 @@ export function registerSpaceGateway(api, clock) {
         async start(ctx) {
             space = await createSpace({
                 stores: pluginStores(api.runtime.state), logger: ctx.logger, clock,
-                gatewayEvents: ctx.gatewayEvents, staticRoot: api.rootDir && join(api.rootDir, 'space'),
+                staticRoot: api.rootDir && join(api.rootDir, 'space'),
+                onCardChange(row) {
+                    if (isMainCard(row))
+                        ctx.gatewayEvents?.emit('cards-changed', { id: row.id, version: row.version }, { scope: 'operator.read' });
+                },
             });
         },
         async stop() {
@@ -60,10 +65,10 @@ export function registerSpaceGateway(api, clock) {
             }
         }, { scope });
     }
-    method('list', false, (s, { since }) => s.listCards(since));
-    method('create', true, async (s, params, assertWriter) => ({ card: await s.writeCard('create', params, assertWriter) }));
-    method('patch', true, async (s, params, assertWriter) => ({ card: await s.writeCard('update', params, assertWriter) }));
-    method('delete', true, async (s, params, assertWriter) => ({ removed: Boolean(await s.writeCard('delete', params, assertWriter)) }));
+    method('list', false, (s, { since }) => s.listMainCards(since));
+    method('create', true, async (s, params, assertWriter) => ({ card: await s.writeMainCard('create', params, assertWriter) }));
+    method('patch', true, async (s, params, assertWriter) => ({ card: await s.writeMainCard('update', params, assertWriter) }));
+    method('delete', true, async (s, params, assertWriter) => ({ removed: Boolean(await s.writeMainCard('delete', params, assertWriter)) }));
 
     return () => {
         if (!space) throw new Error('Vivic Space 大屏服务尚未启动');

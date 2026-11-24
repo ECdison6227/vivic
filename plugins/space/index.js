@@ -49,11 +49,11 @@ export default definePluginEntry({
                 kind: choice(['reply', 'task', 'pinned', 'doc'], '新建卡片的种类，默认 reply'), title: string('卡片标题'), blocks,
                 pinned: { type: 'boolean', description: '钉在大屏上' }, saved: { type: 'boolean', description: '保留此卡片' },
                 icon: nullableString('图标名称，传 null 可清除'), type: nullableString('富卡片类型，例如 TodoCard，传 null 可清除'),
-                data: { description: '富卡片的 JSON 数据，与 type 一起使用。task 卡在 data.status 为 done 时开始一天的归档倒计时', anyOf: [
+                data: { description: '富卡片的 JSON 数据，与 type 一起使用。task 完成时传 status: done，可用 updated_at 指定完成时间（毫秒）、run_id 标识本次执行。每次新完成后一天归档。', anyOf: [
                     { type: 'object', additionalProperties: true }, { type: 'array', items: {} },
                     { type: 'string' }, { type: 'number' }, { type: 'boolean' }, { type: 'null' },
                 ] },
-                ref: string('新建时可传稳定的来源标识，重复创建返回同一 id'),
+                ref: string('新建时可传稳定的来源标识，必须含非空白字符，最长 100 个 UTF-16 码元。重复创建返回同一 id'),
                 expectedVersion: { type: 'integer', minimum: 0, description: '更新或删除时可校验版本号' },
                 status: choice(['active', 'archived'], '更新卡片状态'),
             }, ['action']), (service, input) => service.editCard(input)));

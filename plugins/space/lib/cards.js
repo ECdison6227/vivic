@@ -6,6 +6,10 @@ import { SpaceError } from './errors.js';
 const day = 86_400_000;
 const kinds = ['reply', 'task', 'pinned', 'doc'];
 
+export function isMainCard(card) {
+    return card?.projectId == null;
+}
+
 function titleOf(value) {
     if (typeof value !== 'string' || !value.trim()) throw new SpaceError(400, '需要标题');
     return value.trim().slice(0, 60);
@@ -13,6 +17,8 @@ function titleOf(value) {
 
 function checkedFields(input, previous) {
     const fields = {};
+    if (input.ref !== undefined && (typeof input.ref !== 'string' || !input.ref.trim() || input.ref.length > 100))
+        throw new SpaceError(400, 'ref 需要非空字符串，最长 100 个字符');
     for (const key of ['pinned', 'saved']) {
         const value = input[key] === undefined ? previous?.[key] : input[key];
         if (value !== undefined && typeof value !== 'boolean') throw new SpaceError(400, key + ' 需要布尔值');
@@ -29,9 +35,7 @@ function checkedFields(input, previous) {
     return fields;
 }
 
-function outward({ manuallyActive, ...card }) {
-    // Keep the original completion deadline internally to distinguish a replay
-    // of the same task result from a later completion.
+function outward({ manuallyActive, lastCompletion, ...card }) {
     if (manuallyActive) card.expiresAt = null;
     if (card.status !== 'deleted') return card;
     const { icon, type, data, ...rest } = card;
@@ -40,13 +44,46 @@ function outward({ manuallyActive, ...card }) {
 
 // Old Core used Task.status and Task.updated_at (milliseconds). With native
 // Space task cards the producer carries that task state in the existing rich data.
-function taskExpiry(data, at) {
-    if (data?.status !== 'done') return null;
-    return (Number.isSafeInteger(data.updated_at) && data.updated_at >= 0 ? data.updated_at : at) + day;
+function reportedTime(data) {
+    return Number.isSafeInteger(data?.updated_at) && data.updated_at >= 0 ? data.updated_at : undefined;
+}
+
+function reportedRun(data) {
+    if (typeof data?.run_id === 'string' && data.run_id.trim()) return data.run_id;
+}
+
+function recordedCompletion(card) {
+    if (card?.lastCompletion || card?.data?.status !== 'done') return card?.lastCompletion;
+    // Earlier rows recorded completion as their deadline, before run IDs were tracked.
+    const at = card.expiresAt != null ? card.expiresAt - day : reportedTime(card.data) ?? card.updatedAt;
+    const run = reportedRun(card.data);
+    return { completedAt: at, latestAt: at, runIds: run === undefined ? [] : [run] };
+}
+
+function taskTiming(data, at, card) {
+    const previous = recordedCompletion(card);
+    if (data?.status !== 'done')
+        return { expiresAt: null, lastCompletion: previous, manuallyActive: card?.manuallyActive };
+    const runId = reportedRun(data);
+    const runIds = previous?.runIds ?? [];
+    const newRun = runId !== undefined && !runIds.includes(runId);
+    const replay = !newRun && (card?.data?.status === 'done' || runId !== undefined);
+    const completedAt = reportedTime(data) ?? (replay && previous ? previous.completedAt : at);
+    if (previous && !newRun && completedAt <= previous.latestAt)
+        return { expiresAt: previous.completedAt + day, lastCompletion: previous, manuallyActive: card.manuallyActive };
+    // A new execution may have an older timestamp. Its own time sets the
+    // deadline, but it cannot lower the timestamp used to detect replays.
+    return {
+        expiresAt: completedAt + day, manuallyActive: undefined,
+        lastCompletion: {
+            completedAt, latestAt: Math.max(previous?.latestAt ?? completedAt, completedAt),
+            runIds: newRun ? [...runIds, runId] : runIds,
+        },
+    };
 }
 
 export async function openCards(store, publish, now) {
-    // After the recycle-bin period only {id, version} survives for delta replay.
+    // Purged rows keep their ID, version and conversation scope for delta replay.
     const rows = new Map();
     let version = 0;
     for (const { key, value } of await store.entries()) {
@@ -70,10 +107,10 @@ export async function openCards(store, publish, now) {
     function make(input, app) {
         const kind = input.kind;
         if (!kinds.includes(kind)) throw new SpaceError(400, 'kind 只能是 reply / task / pinned / doc');
-        if (input.projectId != null) throw new SpaceError(400, '卡片需属于主对话');
-        const ref = input.ref == null || !String(input.ref).trim() ? null : String(input.ref);
-        if (ref && ref.length > 100) throw new SpaceError(400, 'ref 最长 100 个字符');
+        if (!isMainCard(input)) throw new SpaceError(400, '卡片需属于主对话');
+        const ref = input.ref;
         const previous = ref && [...rows.values()].find(c => c.origin?.app === app && c.origin.ref === ref);
+        if (!isMainCard(previous)) throw new SpaceError(404, '卡片不存在');
         const fields = checkedFields(input, previous);
         if (previous && previous.status !== 'deleted') return previous;
         const at = now();
@@ -82,9 +119,10 @@ export async function openCards(store, publish, now) {
             id: previous?.id ?? 'c_' + randomBytes(9).toString('base64url'), projectId: null, kind,
             title: titleOf(input.title), icon, type, data,
             blocks: cardBlocks(input.blocks, kind, type, data, previous?.blocks), pinned, saved,
-            refresh: null, stale: null, status: 'active', origin: { app, ref },
+            refresh: null, stale: null, status: 'active', origin: { app, ref: ref ?? null },
             createdAt: previous?.createdAt ?? at, updatedAt: at,
-            expiresAt: kind === 'reply' ? at + day : kind === 'task' ? taskExpiry(data, at) : null,
+            ...(kind === 'task' ? taskTiming(data, at, previous?.kind === 'task' ? previous : undefined)
+                : { expiresAt: kind === 'reply' ? at + day : null }),
         };
     }
 
@@ -111,33 +149,33 @@ export async function openCards(store, publish, now) {
         }
         if (!Object.keys(patch).length) return card;
         const at = now();
-        if (card.kind === 'task' && input.data !== undefined) {
-            const completedAt = card.data?.status === 'done' && card.expiresAt != null ? card.expiresAt - day : at;
-            patch.expiresAt = taskExpiry(patch.data, completedAt);
-            if (patch.expiresAt !== null && (card.data?.status !== 'done' || patch.expiresAt !== card.expiresAt))
-                patch.manuallyActive = undefined;
-        }
+        if (card.kind === 'task' && input.data !== undefined) Object.assign(patch, taskTiming(patch.data, at, card));
         if (patch.status === 'active' && card.status === 'archived') patch.manuallyActive = true;
         if (patch.status === 'archived') patch.manuallyActive = undefined;
         return { ...card, ...patch, updatedAt: at };
     }
 
-    function feed(since) {
-        const all = [...rows.values()];
+    function feed(since, mainOnly = false) {
+        const stored = [...rows.values()];
+        const all = mainOnly ? stored.filter(isMainCard) : stored;
+        const cursor = mainOnly ? all.reduce((max, row) => Math.max(max, row.version), 0) : version;
         if (since === undefined) {
             const ordered = all.filter(c => c.status && c.status !== 'deleted').sort((a, b) => b.updatedAt - a.updatedAt);
             let archived = 0;
-            return { version, cards: ordered.filter(c => c.status === 'active' || ++archived <= 50).map(outward), removed: [] };
+            return { version: cursor, cards: ordered.filter(c => c.status === 'active' || ++archived <= 50).map(outward), removed: [] };
         }
         const delta = all.filter(c => c.version > since).sort((a, b) => a.version - b.version);
-        return { version, cards: delta.filter(c => c.status).map(outward), removed: delta.filter(c => !c.status) };
+        return { version: cursor, cards: delta.filter(c => c.status).map(outward),
+            removed: delta.filter(c => !c.status).map(({ id, version }) => ({ id, version })) };
     }
 
     return {
-        write(action, input, app = 'openclaw', assertCurrent) {
+        write(action, input, { app = 'openclaw', assertCurrent, mainOnly = false } = {}) {
             if (!['create', 'update', 'delete'].includes(action)) throw new SpaceError(400, '请选择新建、更新或删除');
             return queue.run(() => {
                 assertCurrent?.();
+                if (mainOnly && (!isMainCard(input) || !isMainCard(rows.get(input.id))))
+                    throw new SpaceError(404, '卡片不存在');
                 const card = action === 'create' ? make(input, app) : change(action, input);
                 if (!card) return null;
                 if (rows.get(card.id) === card) return outward(card);
@@ -149,23 +187,23 @@ export async function openCards(store, publish, now) {
             return row && outward(row);
         },
         feed,
-        list(since) {
+        list(since, mainOnly) {
             if (since !== undefined && (!Number.isSafeInteger(since) || since < 0 || since > 999_999_999_999_999))
                 throw new SpaceError(400, 'since 要是版本号');
-            const snapshot = feed(since);
+            const snapshot = feed(since, mainOnly);
             return { ...snapshot, removed: snapshot.removed.map(row => row.id) };
         },
         sweep(at = now()) {
             return queue.run(async () => {
                 for (const card of rows.values()) {
                     if (card.status === 'deleted' && card.updatedAt + 30 * day <= at) {
-                        await commit({ id: card.id });
+                        await commit(isMainCard(card) ? { id: card.id } : { id: card.id, projectId: card.projectId });
                         continue;
                     }
                     if (card.status !== 'active' || card.manuallyActive || !['task', 'reply'].includes(card.kind)) continue;
                     // Task cards saved before the lifecycle migration have no deadline.
-                    const expiresAt = card.kind === 'task' && card.expiresAt == null
-                        ? taskExpiry(card.data, card.updatedAt) : card.expiresAt;
+                    const expiresAt = card.kind === 'task' && card.expiresAt == null && card.data?.status === 'done'
+                        ? recordedCompletion(card).completedAt + day : card.expiresAt;
                     if (expiresAt != null && expiresAt <= at && !card.saved && !card.pinned)
                         await commit({ ...card, expiresAt, status: 'archived', updatedAt: at });
                     else if (expiresAt !== card.expiresAt)

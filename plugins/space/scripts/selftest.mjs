@@ -190,11 +190,15 @@ async function testCardFields() {
     for (const path of ['create', 'restore', 'patch']) {
         const write = await writer(path);
         const before = await rpc('list', { since: 0 });
+        const noticeCount = notices.length;
+        for (const ref of [null, '', ' \t ', false, 0, 42, [], {}, 'x'.repeat(101)])
+            await write({ ref }, 400);
         for (const flag of ['pinned', 'saved']) {
             for (const value of [null, 'false', 0, 1, [], {}])
                 await write({ [flag]: value }, 400);
         }
         assert.deepEqual(await rpc('list', { since: 0 }), before, path);
+        assert.equal(notices.length, noticeCount, path);
         const { card } = await write({ pinned: false, saved: true });
         assert.equal(card.pinned, false);
         assert.equal(card.saved, true);
@@ -214,6 +218,17 @@ async function testCardFields() {
             }
         }
     }
+    const ref = ' ' + 'x'.repeat(99);
+    const boundary = (await rpc('create', { ...base, ref })).card;
+    assert.equal(boundary.origin.ref, ref);
+    assert.deepEqual((await rpc('create', { ...base, ref })).card, boundary);
+    assert.equal((await rpc('patch', { id: boundary.id, ref, title: '边界值' })).card.origin.ref, ref);
+    await rpc('delete', { id: boundary.id });
+    assert.equal((await rpc('create', { ...base, ref })).card.id, boundary.id);
+    const numericText = (await rpc('create', { ...base, ref: '42' })).card;
+    await rpc('delete', { id: numericText.id });
+    await rpc('create', { ...base, ref: 42 }, paired, 400);
+    assert.equal(stores.cards.entries().find(row => row.key === numericText.id).value.status, 'deleted');
     const { card } = await rpc('create', { ...base, data: null, ref: 'fields-idempotent' });
     assert.equal(card.data, null);
     await rpc('create', { ...base, ref: card.origin.ref, saved: null }, paired, 400);
@@ -276,6 +291,116 @@ async function testManualUnarchive() {
     at += day;
     await tick();
     assert.equal((await read(task.id)).status, 'archived');
+}
+
+async function testCompletionReplays() {
+    const first = at;
+    const done = (updated_at, run_id) => ({ status: 'done', updated_at, run_id });
+    const task = { kind: 'task', ref: 'replay-task', title: '完成补报', type: 'Task',
+        blocks: [{ type: 'text', text: '任务' }] };
+    const { card: { id } } = await rpc('create', { ...task, data: done(first, 'A') });
+    const report = async data => (await rpc('patch', { id, data })).card;
+    const read = async () => (await rpc('list')).cards.find(card => card.id === id);
+    assert.equal((await report(done(first - 1, 'A'))).expiresAt, first + day);
+    at += day;
+    await tick();
+    assert.equal((await read()).status, 'archived');
+    await rpc('patch', { id, status: 'active' });
+
+    async function assertKept(data) {
+        assert.equal((await report(data)).expiresAt, null);
+        await tick();
+        assert.equal((await read()).status, 'active');
+    }
+    for (const time of [first - 100, first - 1, first]) await assertKept(done(time, 'A'));
+    await assertKept(done(first));
+    await assertKept(done(undefined, 'A'));
+    await report({ status: 'running' });
+    await stop();
+    await start();
+    await assertKept(done(first - 1, 'A'));
+    await rpc('delete', { id });
+    const restored = (await rpc('create', { ...task, data: done(first - 1, 'A') })).card;
+    assert.equal(restored.id, id);
+    assert.equal(restored.expiresAt, null);
+    await assertKept(done(first, 'A'));
+
+    // A distinct execution can finish earlier. Replaying either execution
+    // after a restart must still respect the highest recorded completion time.
+    assert.equal((await report(done(first - 2, 'B'))).expiresAt, first - 2 + day);
+    await tick();
+    assert.equal((await read()).status, 'archived');
+    await rpc('patch', { id, status: 'active' });
+    await stop();
+    await start();
+    await assertKept(done(first - 1, 'B'));
+    await assertKept(done(first, 'A'));
+    const later = at;
+    assert.equal((await report(done(later, 'B'))).expiresAt, later + day);
+    at = later + day - 1;
+    await tick();
+    assert.equal((await read()).status, 'active');
+    at++;
+    await tick();
+    assert.equal((await read()).status, 'archived');
+}
+
+async function testMainCardScope() {
+    const base = { kind: 'doc', title: '主对话资料', blocks: [{ type: 'text', text: '内容' }] };
+    const { card: main } = await rpc('create', base);
+    const { card: archived } = await rpc('patch', { id: main.id, status: 'archived' });
+    const cursor = archived.version;
+    const noticeCount = notices.length;
+    const projectId = 'project-1';
+    let version = cursor;
+    function seed(id, fields = {}) {
+        stores.cards.register(id, { ...main, id, projectId, version: ++version, origin: { app: 'phone', ref: id }, ...fields });
+    }
+    seed('project-active');
+    seed('project-deleted', { status: 'deleted' });
+    seed('project-expiring', { kind: 'reply', saved: false, expiresAt: at });
+    seed('project-purged', { status: 'deleted', updatedAt: at - 30 * day });
+    for (let i = 0; i < 50; i++) seed('project-archive-' + i, { status: 'archived', updatedAt: at + 1 });
+    await stop();
+    await start();
+    const stored = id => stores.cards.entries().find(row => row.key === id).value;
+    assert.equal(stored('project-expiring').status, 'archived');
+    assert.equal(stored('project-purged').status, undefined);
+
+    async function checkLists() {
+        for (const params of [{}, { since: 0 }]) {
+            const list = await rpc('list', params);
+            assert.equal(list.version, cursor);
+            assert.ok(list.cards.some(c => c.id === main.id));
+            assert.ok(list.cards.every(c => !c.id.startsWith('project-')));
+            assert.ok(list.removed.every(id => !id.startsWith('project-')));
+        }
+        assert.deepEqual(await rpc('list', { since: cursor }), { version: cursor, cards: [], removed: [] });
+    }
+    await checkLists();
+    await stop();
+    await start();
+    await checkLists();
+    const before = stores.cards.entries();
+    const attempts = [
+        ['create', { ...base, projectId }],
+        ['create', { ...base, id: 'project-active' }],
+        ...['project-active', 'project-deleted'].map(ref => ['create', { ...base, ref }]),
+    ];
+    for (const method of ['patch', 'delete']) {
+        for (const id of ['project-active', 'project-deleted', 'project-purged']) {
+            for (const expectedVersion of [stored(id).version, 0])
+                attempts.push([method, { id, title: '越界修改', expectedVersion }]);
+        }
+    }
+    for (const [method, params] of attempts)
+        assert.deepEqual(await rpc(method, params, paired, 404), { status: 404 }, method);
+    assert.deepEqual(stores.cards.entries(), before);
+    assert.equal(notices.length, noticeCount);
+
+    const { card } = await rpc('patch', { id: main.id, title: '主对话更新' });
+    assert.deepEqual(notices.slice(noticeCount), [{ id: main.id, version: card.version }]);
+    assert.deepEqual(await rpc('list', { since: cursor }), { version: card.version, cards: [card], removed: [] });
 }
 
 async function testRetention() {
@@ -550,7 +675,9 @@ try {
     await testRetention();
     await testCardFields();
     await testManualUnarchive();
-    console.log('大屏路由、现代和旧版静态资源、配对、三条事件流、网关方法与广播、去留规则和重启持久化通过。');
+    await testCompletionReplays();
+    await testMainCardScope();
+    console.log('大屏路由、静态资源、配对、事件流、网关方法与广播的主对话隔离、字段校验、乱序完成上报、去留规则和重启持久化通过。');
 } finally {
     try { await stop(); }
     finally { await rm(directory, { recursive: true, force: true }); }

@@ -55,7 +55,7 @@ function* replayCards(feed) {
     yield ['ready', { version: feed.version }];
 }
 
-export async function createSpace({ stores, gatewayEvents, logger = console,
+export async function createSpace({ stores, onCardChange, logger = console,
     clock = { now: Date.now, setInterval, clearInterval },
     staticRoot = fileURLToPath(new URL('../space/', import.meta.url)) }) {
     const clients = new Set(), screens = new Map(), requests = new Map();
@@ -68,14 +68,11 @@ export async function createSpace({ stores, gatewayEvents, logger = console,
         return screens.get(device.id);
     }
     function changed({ card, removed }) {
-        const { id, version } = card ?? removed;
-        // The SDK bounds event payloads more tightly than rich card data.
-        // A version notice lets every reader fetch the same durable delta.
-        try { gatewayEvents?.emit('cards-changed', { id, version }, { scope: 'operator.read' }); }
+        try { onCardChange?.(card ?? removed); }
         catch (error) { logger.error(error); }
 
         for (const client of clients) {
-            if (client.kind === 'cards') client.send(card ? 'card' : 'removed', card ?? removed);
+            if (client.kind === 'cards') client.send(card ? 'card' : 'removed', card ?? { id: removed.id, version: removed.version });
             if (client.kind === 'events') {
                 if (card?.status === 'active') client.send('card', card);
                 else client.send('removed', card?.id ?? removed.id);
@@ -225,8 +222,11 @@ export async function createSpace({ stores, gatewayEvents, logger = console,
             await Promise.all([cards.drain(), pairing.drain()]);
             stores.close?.();
         },
-        listCards(since) { running(); return cards.list(since); },
-        writeCard(action, input, assertWriter) { running(); return cards.write(action, input, 'phone', assertWriter); },
+        listMainCards(since) { running(); return cards.list(since, true); },
+        writeMainCard(action, input, assertCurrent) {
+            running();
+            return cards.write(action, input, { app: 'phone', assertCurrent, mainOnly: true });
+        },
         async editCard(input) {
             running();
             const card = await cards.write(input.action, { ...input, kind: input.kind ?? 'reply' });
