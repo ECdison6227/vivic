@@ -223,6 +223,25 @@ describe("CloudSeaBackdrop component", () => {
     expect(el.querySelector<HTMLElement>('[data-cloud-part="scrim"]')?.dataset.theme).toBe("dark");
   });
 
+  it("retries a failed image on each return to the scene, even during a crossfade", async () => {
+    const render = (scene: CloudSeaPeriod) => act(async () => root.render(<CloudSeaBackdrop scene={scene} />));
+    const dawn = () => host.querySelector<HTMLElement>('[data-cloud-layer="dawn"]')!;
+
+    await render("dawn");
+    for (let visit = 0; visit < 2; visit++) {
+      const image = dawn().querySelector("img")!;
+      await act(async () => { image.dispatchEvent(new Event("error")); });
+      await render("dawn");
+      expect(dawn().dataset.cloudFallback).toBe("true");
+      expect(dawn().querySelector("img")).toBeNull();
+      await render("day");
+      expect(dawn().dataset.cloudFallback).toBe("true");
+      await render("dawn");
+      expect(dawn().dataset.cloudFallback).toBeUndefined();
+      expect(dawn().querySelector("img")?.getAttribute("src")).toBe(image.getAttribute("src"));
+    }
+  });
+
   it("falls back cleanly to same-palette CSS gradient on image error", async () => {
     vi.setSystemTime(localTime(6, 30));
     await act(async () => root.render(<CloudSeaBackdrop theme="dark" />));

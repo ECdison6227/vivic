@@ -234,6 +234,11 @@ export function CloudSeaBackdrop({
   }));
   const [failedScenes, setFailedScenes] = useState<Partial<Record<CloudSeaPeriod, boolean>>>({});
 
+  // A failed visit keeps its gradient, including while its layer fades out.
+  useEffect(() => {
+    setFailedScenes(failed => failed[targetScene] ? { ...failed, [targetScene]: false } : failed);
+  }, [targetScene]);
+
   const onImageError = useCallback((period: CloudSeaPeriod) => {
     setFailedScenes(prev => (prev[period] ? prev : { ...prev, [period]: true }));
   }, []);

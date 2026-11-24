@@ -6,6 +6,7 @@
     "plugins/*"
   ],
   "scripts": {
-    "test": "node scripts/check-licensed-assets.mjs && npm test --workspaces --if-present"
+    "test": "node scripts/check-licensed-assets.mjs && npm run test:display && node scripts/check-display-dist.mjs && npm test --workspaces --if-present",
+    "test:display": "cd space-web && pnpm --dir apps/web test && pnpm --dir apps/web build:display"
   }
 }
