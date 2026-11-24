@@ -269,9 +269,9 @@ function checkBlocks(raw, kind) {
     }
 }
 export function checkRich(type, data) {
-    if (type === undefined && data === undefined)
-        return {};
-    if (typeof type !== 'string' || !/^[A-Za-z][\w.-]{0,63}$/.test(type))
+    if (type == null && data == null)
+        return { ...(type === null && { type }), ...(data === null && { data }) };
+    if (type !== null && (typeof type !== 'string' || !/^[A-Za-z][\w.-]{0,63}$/.test(type)))
         throw new PanelError('type 要是 64 字以内的字母数字名，例如 TodoCard');
     const text = JSON.stringify(data ?? null);
     if (Buffer.byteLength(text) > 256 * 1024)

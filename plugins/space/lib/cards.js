@@ -11,7 +11,28 @@ function titleOf(value) {
     return value.trim().slice(0, 60);
 }
 
-function outward(card) {
+function checkedFields(input, previous) {
+    const fields = {};
+    for (const key of ['pinned', 'saved']) {
+        const value = input[key] === undefined ? previous?.[key] : input[key];
+        if (value !== undefined && typeof value !== 'boolean') throw new SpaceError(400, key + ' 需要布尔值');
+        if (input[key] !== undefined) fields[key] = value;
+    }
+    if (input.icon !== undefined) {
+        if (input.icon !== null && typeof input.icon !== 'string') throw new SpaceError(400, 'icon 需要文字或 null');
+        fields.icon = input.icon === null ? null : input.icon.slice(0, 24) || undefined;
+    }
+    if (input.type !== undefined || input.data !== undefined) {
+        const { type = previous?.type, data = previous?.data } = input;
+        Object.assign(fields, checkRich(type, data));
+    }
+    return fields;
+}
+
+function outward({ manuallyActive, ...card }) {
+    // Keep the original completion deadline internally to distinguish a replay
+    // of the same task result from a later completion.
+    if (manuallyActive) card.expiresAt = null;
     if (card.status !== 'deleted') return card;
     const { icon, type, data, ...rest } = card;
     return { ...rest, title: '', blocks: [] };
@@ -41,8 +62,9 @@ export async function openCards(store, publish, now) {
         await store.register(row.id, row, assertCurrent ? { assertCurrent } : undefined);
         rows.set(row.id, row);
         version = row.version;
-        publish(row.status ? { card: outward(row) } : { removed: row });
-        return row;
+        const card = outward(row);
+        publish(row.status ? { card } : { removed: row });
+        return card;
     }
 
     function make(input, app) {
@@ -52,19 +74,17 @@ export async function openCards(store, publish, now) {
         const ref = input.ref == null || !String(input.ref).trim() ? null : String(input.ref);
         if (ref && ref.length > 100) throw new SpaceError(400, 'ref 最长 100 个字符');
         const previous = ref && [...rows.values()].find(c => c.origin?.app === app && c.origin.ref === ref);
+        const fields = checkedFields(input, previous);
         if (previous && previous.status !== 'deleted') return previous;
         const at = now();
-        const rich = checkRich(input.type ?? previous?.type, input.data ?? previous?.data);
-        const icon = typeof input.icon === 'string' ? input.icon.slice(0, 24) : previous?.icon;
-        const pinned = previous ? input.pinned ?? previous.pinned : kind === 'pinned' || input.pinned === true;
-        const saved = previous ? input.saved ?? previous.saved : kind === 'doc' || input.saved === true;
+        const { type, data, icon, pinned = kind === 'pinned', saved = kind === 'doc' } = { ...previous, ...fields };
         return {
             id: previous?.id ?? 'c_' + randomBytes(9).toString('base64url'), projectId: null, kind,
-            title: titleOf(input.title), ...(icon && { icon }),
-            blocks: cardBlocks(input.blocks, kind, rich.type, rich.data, previous?.blocks), ...rich, pinned, saved,
+            title: titleOf(input.title), icon, type, data,
+            blocks: cardBlocks(input.blocks, kind, type, data, previous?.blocks), pinned, saved,
             refresh: null, stale: null, status: 'active', origin: { app, ref },
             createdAt: previous?.createdAt ?? at, updatedAt: at,
-            expiresAt: kind === 'reply' ? at + day : kind === 'task' ? taskExpiry(rich.data, at) : null,
+            expiresAt: kind === 'reply' ? at + day : kind === 'task' ? taskExpiry(data, at) : null,
         };
     }
 
@@ -76,27 +96,29 @@ export async function openCards(store, publish, now) {
             throw new SpaceError(404, '卡片不存在');
         }
         if (input.expectedVersion !== undefined && input.expectedVersion !== card.version)
-            throw new SpaceError(409, '卡片已被别处改过，请按最新版本再改', card);
+            throw new SpaceError(409, '卡片已被别处改过，请按最新版本再改', outward(card));
         if (action === 'delete') return { ...card, status: 'deleted', updatedAt: now() };
-        const patch = {};
+        const patch = checkedFields(input, card);
         if (input.title !== undefined) patch.title = titleOf(input.title);
-        if (typeof input.icon === 'string') patch.icon = input.icon.slice(0, 24) || undefined;
-        for (const key of ['pinned', 'saved'])
-            if (typeof input[key] === 'boolean') patch[key] = input[key];
         if (input.status !== undefined) {
             if (!['active', 'archived'].includes(input.status)) throw new SpaceError(400, 'status 只能改成 active 或 archived');
             patch.status = input.status;
         }
-        if (input.type !== undefined || input.data !== undefined)
-            Object.assign(patch, checkRich(input.type ?? card.type, input.data === undefined ? card.data : input.data));
-        if (input.blocks !== undefined || input.type !== undefined)
-            patch.blocks = cardBlocks(input.blocks ?? card.blocks, card.kind, input.type ?? card.type, input.data ?? card.data, card.blocks);
+        if (input.blocks !== undefined || input.type !== undefined) {
+            const { type = card.type, data = card.data } = patch;
+            const { blocks = card.blocks } = input;
+            patch.blocks = cardBlocks(blocks, card.kind, type, data, card.blocks);
+        }
         if (!Object.keys(patch).length) return card;
         const at = now();
         if (card.kind === 'task' && input.data !== undefined) {
             const completedAt = card.data?.status === 'done' && card.expiresAt != null ? card.expiresAt - day : at;
             patch.expiresAt = taskExpiry(patch.data, completedAt);
+            if (patch.expiresAt !== null && (card.data?.status !== 'done' || patch.expiresAt !== card.expiresAt))
+                patch.manuallyActive = undefined;
         }
+        if (patch.status === 'active' && card.status === 'archived') patch.manuallyActive = true;
+        if (patch.status === 'archived') patch.manuallyActive = undefined;
         return { ...card, ...patch, updatedAt: at };
     }
 
@@ -105,7 +127,7 @@ export async function openCards(store, publish, now) {
         if (since === undefined) {
             const ordered = all.filter(c => c.status && c.status !== 'deleted').sort((a, b) => b.updatedAt - a.updatedAt);
             let archived = 0;
-            return { version, cards: ordered.filter(c => c.status === 'active' || ++archived <= 50), removed: [] };
+            return { version, cards: ordered.filter(c => c.status === 'active' || ++archived <= 50).map(outward), removed: [] };
         }
         const delta = all.filter(c => c.version > since).sort((a, b) => a.version - b.version);
         return { version, cards: delta.filter(c => c.status).map(outward), removed: delta.filter(c => !c.status) };
@@ -117,11 +139,15 @@ export async function openCards(store, publish, now) {
             return queue.run(() => {
                 assertCurrent?.();
                 const card = action === 'create' ? make(input, app) : change(action, input);
-                if (!card || rows.get(card.id) === card) return card;
+                if (!card) return null;
+                if (rows.get(card.id) === card) return outward(card);
                 return commit(card, assertCurrent);
             });
         },
-        get: id => rows.get(id),
+        get(id) {
+            const row = rows.get(id);
+            return row && outward(row);
+        },
         feed,
         list(since) {
             if (since !== undefined && (!Number.isSafeInteger(since) || since < 0 || since > 999_999_999_999_999))
@@ -136,7 +162,7 @@ export async function openCards(store, publish, now) {
                         await commit({ id: card.id });
                         continue;
                     }
-                    if (card.status !== 'active' || !['task', 'reply'].includes(card.kind)) continue;
+                    if (card.status !== 'active' || card.manuallyActive || !['task', 'reply'].includes(card.kind)) continue;
                     // Task cards saved before the lifecycle migration have no deadline.
                     const expiresAt = card.kind === 'task' && card.expiresAt == null
                         ? taskExpiry(card.data, card.updatedAt) : card.expiresAt;

@@ -173,6 +173,111 @@ async function testMethodInputs() {
     assert.equal(restored.card.status, 'active');
 }
 
+async function testCardFields() {
+    const base = { kind: 'reply', title: '字段校验', blocks: [{ type: 'text', text: '内容' }] };
+    const flags = { pinned: true, saved: false };
+    const rich = { type: 'Fixture', data: { count: 3 }, icon: 'star' };
+    let serial = 0;
+    async function writer(path) {
+        const input = { ...base, ref: 'fields-' + ++serial };
+        if (path === 'create') return (fields, status) => rpc('create', { ...input, ...rich, ...flags, ...fields }, paired, status);
+        const { card } = await rpc('create', { ...input, ...rich, ...flags });
+        if (path === 'patch') return (fields, status) => rpc('patch', { id: card.id, ...fields }, paired, status);
+        await rpc('delete', { id: card.id });
+        return (fields, status) => rpc('create', { ...input, ...fields }, paired, status);
+    }
+
+    for (const path of ['create', 'restore', 'patch']) {
+        const write = await writer(path);
+        const before = await rpc('list', { since: 0 });
+        for (const flag of ['pinned', 'saved']) {
+            for (const value of [null, 'false', 0, 1, [], {}])
+                await write({ [flag]: value }, 400);
+        }
+        assert.deepEqual(await rpc('list', { since: 0 }), before, path);
+        const { card } = await write({ pinned: false, saved: true });
+        assert.equal(card.pinned, false);
+        assert.equal(card.saved, true);
+        for (const field of Object.keys(rich)) assert.deepEqual(card[field], rich[field]);
+
+        // Send one null at a time so clearing one field cannot silently clear its siblings.
+        for (const field of Object.keys(rich)) {
+            const clear = await writer(path);
+            const expected = { ...rich, [field]: null };
+            const { card: cleared } = await clear({ [field]: null });
+            assert.equal(cleared.pinned, true);
+            assert.equal(cleared.saved, false);
+            const stored = stores.cards.entries().find(row => row.key === cleared.id).value;
+            for (const key of Object.keys(expected)) {
+                assert.deepEqual(cleared[key], expected[key], path + '.' + key);
+                assert.deepEqual(stored[key], expected[key], path + '.' + key);
+            }
+        }
+    }
+    const { card } = await rpc('create', { ...base, data: null, ref: 'fields-idempotent' });
+    assert.equal(card.data, null);
+    await rpc('create', { ...base, ref: card.origin.ref, saved: null }, paired, 400);
+
+    // Earlier restores could persist a string flag. Reject inheriting it,
+    // while allowing a valid boolean to repair the card at the same ref.
+    await rpc('delete', { id: card.id });
+    const old = stores.cards.entries().find(row => row.key === card.id).value;
+    stores.cards.register(card.id, { ...old, saved: 'false' });
+    await stop();
+    await start();
+    const restore = { ...base, ref: card.origin.ref };
+    await rpc('create', restore, paired, 400);
+    const repaired = await rpc('create', { ...restore, saved: false });
+    assert.equal(repaired.card.id, card.id);
+    assert.equal(repaired.card.saved, false);
+}
+
+async function testManualUnarchive() {
+    const base = { title: '手动移回', blocks: [{ type: 'text', text: '原内容' }] };
+    const { card: reply } = await rpc('create', { ...base, kind: 'reply' });
+    const { card: task } = await rpc('create', { ...base, kind: 'task', type: 'Task', data: { status: 'done' } });
+    const read = async id => (await rpc('list')).cards.find(card => card.id === id);
+    at += day;
+    await tick();
+    for (const { id } of [reply, task]) {
+        assert.equal((await read(id)).status, 'archived');
+        await rpc('patch', { id, status: 'active' });
+    }
+    await rpc('patch', { id: reply.id, title: '改了标题' });
+    await rpc('patch', { id: task.id, data: { status: 'done', note: '同一次完成' } });
+    const kept = [await read(reply.id), await read(task.id)];
+    for (const card of kept) {
+        assert.equal(card.status, 'active');
+        assert.equal(card.expiresAt, null);
+    }
+    at += day;
+    await tick();
+    await stop();
+    await start();
+    for (const card of kept) assert.deepEqual(await read(card.id), card);
+
+    await rpc('patch', { id: reply.id, status: 'archived' });
+    await rpc('patch', { id: task.id, data: { status: 'running' } });
+    const { card: completed } = await rpc('patch', { id: task.id, data: { status: 'done' } });
+    assert.equal(completed.expiresAt, at + day);
+    at = completed.expiresAt - 1;
+    await tick();
+    assert.equal((await read(task.id)).status, 'active');
+    at++;
+    await tick();
+    assert.equal((await read(task.id)).status, 'archived');
+    assert.equal((await read(reply.id)).status, 'archived');
+
+    // A producer can also report a later completion timestamp without sending
+    // the intervening running state.
+    await rpc('patch', { id: task.id, status: 'active' });
+    const again = await rpc('patch', { id: task.id, data: { status: 'done', updated_at: at } });
+    assert.equal(again.card.expiresAt, at + day);
+    at += day;
+    await tick();
+    assert.equal((await read(task.id)).status, 'archived');
+}
+
 async function testRetention() {
     const blocks = [{ type: 'text', text: '保留内容' }];
     const make = async (kind, fields = {}) => (await rpc('create', { kind, title: kind, blocks, ...fields })).card;
@@ -443,6 +548,8 @@ try {
     assert.deepEqual(notices.at(-1), { id, version: last.version + 1 });
     await testMethodInputs();
     await testRetention();
+    await testCardFields();
+    await testManualUnarchive();
     console.log('大屏路由、现代和旧版静态资源、配对、三条事件流、网关方法与广播、去留规则和重启持久化通过。');
 } finally {
     try { await stop(); }

@@ -3,6 +3,7 @@ import manifest from './openclaw.plugin.json' with { type: 'json' };
 import { registerSpaceGateway } from './lib/gateway.js';
 
 const string = description => ({ type: 'string', description });
+const nullableString = description => ({ anyOf: [{ type: 'string' }, { type: 'null' }], description });
 const choice = (values, description) => ({ type: 'string', enum: values, description });
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const blocks = {
@@ -47,7 +48,7 @@ export default definePluginEntry({
                 action: choice(['create', 'update', 'delete'], '操作'), id: string('要更新或删除的卡片 id'),
                 kind: choice(['reply', 'task', 'pinned', 'doc'], '新建卡片的种类，默认 reply'), title: string('卡片标题'), blocks,
                 pinned: { type: 'boolean', description: '钉在大屏上' }, saved: { type: 'boolean', description: '保留此卡片' },
-                icon: string('图标名称'), type: string('可选的富卡片类型，例如 TodoCard'),
+                icon: nullableString('图标名称，传 null 可清除'), type: nullableString('富卡片类型，例如 TodoCard，传 null 可清除'),
                 data: { description: '富卡片的 JSON 数据，与 type 一起使用。task 卡在 data.status 为 done 时开始一天的归档倒计时', anyOf: [
                     { type: 'object', additionalProperties: true }, { type: 'array', items: {} },
                     { type: 'string' }, { type: 'number' }, { type: 'boolean' }, { type: 'null' },
