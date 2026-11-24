@@ -737,6 +737,9 @@ try {
     const html = (await bytes(htmlResponse)).toString();
     assert.match(html, /<title>Vivic Space<\/title>/);
     assert.doesNotMatch(html, /\/display\/assets\//);
+    const licenses = await request('/space/LICENSES.txt');
+    assert.equal(licenses.statusCode, 200);
+    assert.match((await bytes(licenses)).toString(), /SIL OPEN FONT LICENSE/i);
     const head = await request('/space/', { method: 'HEAD' });
     assert.equal(head.statusCode, 200);
     assert.equal(Number(head.headers['content-length']), Buffer.byteLength(html));

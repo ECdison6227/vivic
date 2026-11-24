@@ -1,0 +1,5 @@
+node_modules/
+/apps/web/dist-display/
+.DS_Store
+*.log
+.vite/

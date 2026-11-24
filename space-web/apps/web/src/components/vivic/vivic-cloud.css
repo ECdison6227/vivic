@@ -1,0 +1,36 @@
+@import "../../styles/motion.css";
+
+.vivic-cloud { display: inline-grid; place-items: center; flex: none; position: relative; }
+.vivic-cloud svg { display: block; overflow: visible; }
+.vivic-cloud-body { transform-box: fill-box; transform-origin: 50% 80%; animation: vivic-cloud-float 4.8s ease-in-out infinite; }
+.vivic-cloud-eyes { transform-box: fill-box; transform-origin: 50% 50%; animation: vivic-cloud-blink 5.2s infinite; }
+.vivic-cloud-sheen { animation: vivic-cloud-sheen 7s ease-in-out infinite; }
+.vivic-cloud[data-state="thinking"] .vivic-cloud-body { animation: vivic-cloud-breathe 1.25s ease-in-out infinite; }
+.vivic-cloud[data-state="listening"] .vivic-cloud-body { animation: vivic-cloud-float 2.4s ease-in-out infinite; }
+.vivic-cloud[data-state="speaking"] .vivic-cloud-body {
+  animation: none; transform: scale(calc(1 + var(--cloud-amp, 0) * .12)); transition: transform 90ms linear;
+}
+.vivic-cloud[data-state="speaking"] .vivic-cloud-eyes { animation: none; transform: scaleY(.55); }
+.vivic-cloud[data-still] .vivic-cloud-body,
+.vivic-cloud[data-still] .vivic-cloud-eyes,
+.vivic-cloud[data-still] .vivic-cloud-sheen { animation: none; }
+
+@keyframes vivic-cloud-float { 0%, 100% { transform: translateY(0) } 50% { transform: translateY(-5%) } }
+@keyframes vivic-cloud-breathe { 0%, 100% { transform: scale(1) } 50% { transform: scale(1.06, .96) } }
+@keyframes vivic-cloud-blink { 0%, 92%, 100% { transform: scaleY(1) } 94% { transform: scaleY(.1) } 96% { transform: scaleY(1) } }
+@keyframes vivic-cloud-sheen { 0%, 100% { transform: translateX(-12%) } 50% { transform: translateX(12%) } }
+
+.vivic-dots { display: inline-flex; align-items: center; gap: 6px; height: 20px; }
+.vivic-dots i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: .3;
+  animation: vivic-dot 1.25s linear infinite; }
+.vivic-dots i:nth-child(2) { animation-delay: .225s }
+.vivic-dots i:nth-child(3) { animation-delay: .45s }
+@keyframes vivic-dot {
+  0%, 100% { opacity: .28; transform: translateY(1.5px) scale(.78) }
+  50% { opacity: 1; transform: translateY(-2.5px) scale(1.08) }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vivic-cloud-body, .vivic-cloud-eyes, .vivic-cloud-sheen, .vivic-dots i { animation: none !important; }
+  .vivic-dots i { opacity: .7; }
+}
