@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#000000" />
+    <title>Vivic Space</title>
+  </head>
+  <body>
+    <div id="root"><div id="boot" style="position:fixed;top:0;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;background:#120b24;color:#cbbcf5;font:28px/1.5 sans-serif;text-align:center;padding:40px">正在打开 Vivic Space…</div></div>
+    <script>
+      // Shown before the app loads, so an old browser shows why instead of a black screen.
+      (function () {
+        function show(msg) {
+          var el = document.getElementById("boot");
+          if (!el) return;
+          el.innerHTML = "这台电视的浏览器打不开 Vivic Space<br><small style='font-size:18px;opacity:.7'>" +
+            String(msg).replace(/[<>&]/g, "") + "<br>" + navigator.userAgent.replace(/[<>&]/g, "") + "</small>";
+        }
+        window.addEventListener("error", function (e) { show(e.message || "脚本错误"); });
+        window.addEventListener("unhandledrejection", function (e) { show((e.reason && e.reason.message) || e.reason); });
+        setTimeout(function () { if (document.getElementById("boot")) show("加载超时"); }, 20000);
+      })();
+    </script>
+    <script type="module" src="/src/display/core/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,9 @@
+import path from "node:path";
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  root: path.join(import.meta.dirname, "entry"),
+  base: "/vivic/",
+  publicDir: false,
+  build: { outDir: "../dist-entry", emptyOutDir: true },
+});
