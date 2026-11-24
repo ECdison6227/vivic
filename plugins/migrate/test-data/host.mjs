@@ -1,0 +1,111 @@
+// Resolve the installed host SDK in the same way as the Voice workspace tests.
+await import('../../voice/scripts/local-sdk.mjs');
+const { default: entry } = await import('../index.js');
+const { mutateConfigFile } = await import('openclaw/plugin-sdk/config-mutation');
+const { runWithLocalStateOwner } = await import('openclaw/plugin-sdk/cli-state-owner');
+const { loadCronStore, resolveCronStorePathAsync } = await import('openclaw/plugin-sdk/cron-store-runtime');
+const { loadAuthProfileStoreWithoutExternalProfilesAsync } =
+  await import('openclaw/plugin-sdk/agent-runtime');
+const { createPluginStateKeyedStoreV2 } = await import('openclaw/plugin-sdk/plugin-state-store-runtime');
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { pluginStores } from '../../space/lib/storage.js';
+import { openCards } from '../../space/lib/cards.js';
+
+const root = process.argv[2],
+  stateDir = root + '/state';
+const current = () => JSON.parse(readFileSync(stateDir + '/openclaw.json'));
+let provider;
+entry.register({
+  runtime: { config: { current, mutateConfigFile } },
+  registerMigrationProvider: (p) => (provider = p),
+});
+assert.equal(provider.id, 'vivicloud');
+await runWithLocalStateOwner({
+  method: 'migration.apply',
+  params: {},
+  target: '测试',
+  onForeignOwner: 'refuse',
+  runLocal: async () => {
+    const ctx = {
+      config: current(),
+      stateDir,
+      source: root + '/source',
+      reportDir: stateDir + '/migration/test',
+      includeSecrets: true,
+    };
+    const noSecrets = await provider.plan({ ...ctx, includeSecrets: false });
+    assert.equal(noSecrets.items.find((i) => i.id === 'secret-chat').status, 'skipped');
+    const plan = await provider.plan(ctx);
+    assert.doesNotMatch(JSON.stringify(plan), /synthetic-only|聊天内容|合成用户|encrypted-totp/);
+    const result = await provider.apply(ctx, plan);
+    assert.equal(result.summary.errors, 0, JSON.stringify(result.items.filter((i) => i.status === 'error')));
+    const { listMemoryFiles } = await import('openclaw/plugin-sdk/memory-core-host-runtime-files');
+    const indexed = await listMemoryFiles(root + '/workspace');
+    assert(indexed.some((p) => p.endsWith('/memory/imports/vivicloud/future.md')));
+    assert(indexed.some((p) => p.includes('/memory/vivic-archive/')));
+    assert(!indexed.some((p) => p.includes('expired-memories') || p.endsWith('/past.md')));
+    const check = async () => {
+      const store = await loadCronStore(await resolveCronStorePathAsync());
+      assert.equal(store.jobs.length, 2);
+      const reminder = store.jobs.find((job) => job.name === '每天提醒');
+      assert.deepEqual(reminder.schedule, {
+        kind: 'cron',
+        expr: '0 8 * * *',
+        tz: 'Pacific/Honolulu',
+        staggerMs: 0,
+      });
+      assert.equal(JSON.parse(reminder.description).urgent, true);
+      assert.equal(reminder.payload.text, '提醒内容');
+      assert.equal(store.jobs.find((job) => job.schedule.kind === 'at').payload.message, '任务内容');
+      const stores = pluginStores({
+        openKeyedStoreV2: (options) =>
+          createPluginStateKeyedStoreV2('vivic-space', options, { assertCurrent() {} }),
+      });
+      const cards = await openCards(stores.cards, () => {});
+      const { cards: feed, version } = cards.feed();
+      assert.equal(version, 4);
+      assert.equal(feed.length, 4);
+      assert.deepEqual(
+        feed.filter((c) => c.kind === 'pinned').map((c) => [c.title, c.vivicloud.position]),
+        [
+          ['前面', -1],
+          ['后面', 1],
+        ],
+      );
+      assert.deepEqual(
+        cards.get('panel:z').blocks.map((b) => b.text),
+        ['第一个组件', '第二个组件'],
+      );
+      assert(cards.get('panel:z').pinned);
+      assert.deepEqual(cards.get('c_1').data, { hello: true });
+      assert.equal(cards.get('task:result').status, 'archived');
+      assert(cards.get('task:result').saved);
+      const creds = await loadAuthProfileStoreWithoutExternalProfilesAsync(stateDir + '/agents/main/agent');
+      const provider = current().agents.defaults.model.split('/')[0];
+      assert.equal(creds.profiles[provider + ':vivicloud'].key, 'synthetic-only');
+      const config = current();
+      assert.doesNotMatch(JSON.stringify(config), /synthetic-only/);
+      assert.equal(config.agents.defaults.userTimezone, 'Pacific/Honolulu');
+      assert.equal(config.agents.defaults.model, provider + '/test-chat');
+      assert.equal(config.agents.defaults.utilityModel, 'openai/gpt-6-astra');
+      assert.equal(config.models.providers[provider].api, 'openai-completions');
+      assert.equal(config.auth.profiles[provider + ':vivicloud'].mode, 'api_key');
+      assert.doesNotMatch(
+        await fs.readFile(ctx.reportDir + '/report.json', 'utf8'),
+        /synthetic-only|encrypted-totp|聊天内容/,
+      );
+    };
+    await check();
+    ctx.config = current();
+    const replay = await provider.apply(ctx, plan);
+    assert.equal(replay.summary.migrated, 0);
+    assert.equal(replay.summary.errors, 0);
+    const again = await provider.apply(ctx, await provider.plan(ctx));
+    assert.equal(again.summary.migrated, 0);
+    assert.equal(again.summary.errors, 0);
+    assert.equal((await fs.readdir(stateDir + '/backups')).length, 1);
+    await check();
+  },
+});

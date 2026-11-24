@@ -1,0 +1,11 @@
+{
+  "name": "@vivic/openclaw-migrate",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "把旧版 Vivic 的资料迁入 OpenClaw",
+  "files": ["index.js", "lib", "openclaw.plugin.json", "README.md"],
+  "engines": { "node": ">=24" },
+  "openclaw": { "extensions": ["./index.js"], "compat": { "minGatewayVersion": "2026.11.7" } },
+  "peerDependencies": { "openclaw": ">=2026.11.7", "@vivic/openclaw-space": "0.1.x" },
+  "scripts": { "test": "node --test" }
+}
