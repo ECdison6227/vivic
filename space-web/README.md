@@ -21,7 +21,7 @@ VIVIC 是一个 Web 信息画布产品：用户用自然语言让 Agent 在画�
 
 ## 技术栈
 
-React 19 + Vite + Tailwind + Hark UI；Hono + SQLite；TypeScript；vitest + Playwright。
+React 19 + Vite + Tailwind + Lucide；Hono + SQLite；TypeScript；vitest + Playwright。
 
 ## 状态
 

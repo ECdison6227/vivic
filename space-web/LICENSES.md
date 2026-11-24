@@ -1,6 +1,6 @@
 # LICENSES.md — Vivic 组件、运行包、模型与数据归属
 
-2026-10-23 最新本地运行增量（优先于下方历史阶段说明）：可选启动器现在会按需下载真正的 StartLux Instant 与动态本地 TTS。Windows/线上源码包不捆绑这些模型权重或 Python 环境；Hark 资源沿用文末所列独立权利条件。
+2026-10-23 最新本地运行增量（优先于下方历史阶段说明）：可选启动器现在会按需下载真正的 StartLux Instant 与动态本地 TTS。Windows/线上源码包不捆绑这些模型权重或 Python 环境；不含 Hark 资源（见文末「移除 Hark 素材」）。
 
 | 新增运行 / 训练来源 | 固定版本 / revision | 许可与分发说明 |
 | --- | --- | --- |
@@ -130,8 +130,6 @@ Vite 8.3.4、TypeScript 6.0.3、Vitest 5.0.4、@playwright/test 1.64.0、oxlint 
 - Travel Vivic Space 复用主产品既有组件；独立构建生成 `THIRD-PARTY-NOTICES.txt` 并纳入部署包。其 DEMO 行程、住宿偏好画像和规划文字为本项目自编内容。
 - 后续按用户要求复用 TODAY 研究的原始任务模板、认证参考 CSS 与选定内容卡属性，并组合 Hark 排版角色和 Lucide 图标映射；来源文件、固定提交与散列见 `apps/web/src/components/today/SOURCE.json`，目标差异见 `docs/updates/2026-10-22-today-hark-ui.md`。TODAY 合作与复用由用户在本会话明确授权；未使用私有账户原图或 withheld 原字体。Android 包同时附带实际 UI 依赖的 Lucide、Geist、React、React DOM 与 Radix 许可原文。
 
-## 2026-10-23 Hark 全面替换
+## 2026-11-24 移除 Hark 素材
 
-最新活动实现为 `apps/web/src/components/hark/`，固定 library `26ac2724`。七份原字体、74 命名 SVG 几何、连续圆角 helper 与离线渲染的天空静帧实际进入本地预览/测试包；原始路径与 SHA-256 见 `SOURCE.json`。上述历史段落的「未加入原字体」只描述旧版本。TODAY 视觉源码已退出活动产品，模板业务内容继续保留。
-
-原 Hark 字体、图标和代码片段保留各自原权利条件；研究公开不等于授予开源或商业分发许可，不将它们声明为本项目 MIT 依赖。归属说明随 Web 的 `HARK-SOURCE-NOTICE.txt` 与 Android `licenses/HARK-SOURCE-NOTICE.txt` 提供。本轮未加入 Hark 原 APK、服务端、账户资料或私密研究截图。React/Radix/Lucide/Geist/ZXing 等现有依赖许可继续随包保留。
+此前从 Hark 取来的 7 份字体、74 个 SVG 图标、连续圆角几何均已从产品中删除：字体改用 Inter、Instrument Serif、JetBrains Mono（均 SIL OFL 1.1，经 @fontsource 引入），图标改用 Lucide（ISC），连续圆角为本项目自行实现。界面组件目录现为 `apps/web/src/components/surface/`。两张天空背景静帧将由 Vivic 原创背景替换。

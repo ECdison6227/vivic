@@ -2,8 +2,10 @@
   "name": "vivic",
   "private": true,
   "type": "module",
-  "workspaces": ["plugins/*"],
+  "workspaces": [
+    "plugins/*"
+  ],
   "scripts": {
-    "test": "npm test --workspaces --if-present"
+    "test": "node scripts/check-licensed-assets.mjs && npm test --workspaces --if-present"
   }
 }
