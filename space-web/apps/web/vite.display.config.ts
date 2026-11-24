@@ -1,14 +1,11 @@
 import path from "node:path";
 import legacy from "@vitejs/plugin-legacy";
 import react from "@vitejs/plugin-react";
-import { defineConfig, normalizePath } from "vite";
-
-const contractsSource = normalizePath(path.resolve(import.meta.dirname, "../../packages/contracts/src")) + "/";
+import { defineConfig } from "vite";
 
 export default defineConfig({
   root: import.meta.dirname,
-  base: process.env.DISPLAY_BASE || "/display/",
-  publicDir: false,
+  base: process.env.DISPLAY_BASE || "/space/",
   plugins: [
     react(),
     // TV boxes ship old WebViews (Chrome 5x–9x). Legacy chunks + polyfills keep the board from staying black.
@@ -41,8 +38,6 @@ export default defineConfig({
         { name: "motion", test: /node_modules[\\/](?:framer-motion|motion(?:-dom|-utils)?)[\\/]/ },
         { name: "schemas", test: /node_modules[\\/]zod[\\/]/ },
       ] } },
-      // Core's shared imports go through the contracts barrel. Keep only the schemas used by this entry.
-      treeshake: { moduleSideEffects: id => id.startsWith(contractsSource) ? false : undefined },
     },
   },
 });

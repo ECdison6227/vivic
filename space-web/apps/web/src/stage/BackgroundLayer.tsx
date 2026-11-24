@@ -1,5 +1,4 @@
 import { CanvasBackdrop } from "@/components/surface/CanvasBackdrop";
-import { paletteFor } from "@/components/atmosphere/palettes";
 import { useDisplayPreferences, useVivicState } from "@/state/canvasStore";
 import type { SpacePhase } from "@/motion/spaceMotion";
 import { useSystemReducedMotion } from "@/motion/useMotionVisibility";
@@ -14,6 +13,6 @@ export const BackgroundLayer = ({ theme, staticBackdrop }: { theme: "light" | "d
   const phase: SpacePhase = stage === "AWAKENING" ? "awakening"
     : activity ? activity.phase === "listening" ? "listening" : activity.phase === "speaking" ? "speaking" : "thinking"
     : focused ? "focus" : "idle";
-  return <CanvasBackdrop theme={theme} palette={paletteFor(theme, preferences)} staticBackdrop={staticBackdrop} paused={reduced || staticBackdrop} layer="background"
+  return <CanvasBackdrop theme={theme} staticBackdrop={staticBackdrop} paused={reduced || staticBackdrop} layer="background"
     motionMode={preferences.ambientMotion} intensity={preferences.ambientIntensity} phase={phase} />;
 };

@@ -1,4 +1,3 @@
-import type { AIState } from "@/components/smoothui/ai-core";
 import type { VivicState } from "@/state/canvasStore";
 import type { DisplayPreferences } from "@/sync/protocol";
 
@@ -13,7 +12,7 @@ export type DerivedStage = "STANDBY" | "AWAKENING" | "WORKSPACE" | "FOCUS";
 export interface OrbDirective {
   visible: boolean;
   size: string;
-  state: AIState;
+  state: "idle" | "thinking" | "listening" | "streaming";
   /** Small feedback orb only appears for speaking/thinking events. */
   feedback: boolean;
 }

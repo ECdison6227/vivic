@@ -146,7 +146,7 @@ export function ScreenBoard({ base = "", token, glasses, onUnauthorized }: { bas
     open={open("stage")} simple={simple} left={stageLeft} width={CANVAS_WIDTH - stageLeft} />;
   return <main className="core-display-board screen-scene" data-ambient={ambient || undefined} data-rail={hasRail || undefined}
     data-glasses={glasses || undefined} data-zoom={model.zoom} style={{ "--screen-scale": ratio } as CSSProperties}>
-    <DisplayApp screen coreBoard standbyClock={ambient && !glasses && <StandbyClock />} staticBackdrop={simple} showStandbyCanvas
+    <DisplayApp standbyClock={ambient && !glasses && <StandbyClock />} staticBackdrop={simple} showStandbyCanvas
       renderCanvas={() => <div className="screen-canvas" data-vivic-canvas="screen" data-static={simple || undefined}
         style={{ width: CANVAS_WIDTH, height: view.reading ? READING_HEIGHT : CANVAS_HEIGHT, top: view.reading ? "50%" : undefined,
           transform: `translate(-50%, -50%) scale(${ratio})` }}>

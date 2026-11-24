@@ -154,6 +154,27 @@ describe("CloudSeaBackdrop component", () => {
     expect(host.querySelector('[data-cloud-layer="night"][data-cloud-layer-state="active"]')).toBe(enteringNight);
   });
 
+  it.each([{ motionMode: "off" as const }, { intensity: 0 }, { paused: true }])(
+    "switches immediately at the period boundary with motion disabled (%j)", async props => {
+      vi.setSystemTime(localTime(19, 29, 59));
+      await act(async () => root.render(<CloudSeaBackdrop {...props} />));
+      expect(host.querySelector('[data-cloud-layer="dusk"]')).not.toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(host.querySelector('[data-cloud-layer="dusk"]')).toBeNull();
+      expect(host.querySelector('[data-cloud-layer="night"][data-cloud-layer-state="active"]')).not.toBeNull();
+    },
+  );
+
+  it("finishes an in-progress crossfade immediately when ambient motion is disabled", async () => {
+    await act(async () => root.render(<CloudSeaBackdrop scene="day" />));
+    await act(async () => root.render(<CloudSeaBackdrop scene="dusk" />));
+    expect(host.querySelector('[data-cloud-transitioning="true"]')).not.toBeNull();
+    await act(async () => root.render(<CloudSeaBackdrop scene="dusk" motionMode="off" />));
+    expect(host.querySelector('[data-cloud-layer="day"]')).toBeNull();
+    expect(host.querySelector('[data-cloud-layer="dusk"][data-cloud-layer-state="active"]')).not.toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("stays still and skips crossfade when prefers-reduced-motion is enabled", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: query.includes("prefers-reduced-motion"),

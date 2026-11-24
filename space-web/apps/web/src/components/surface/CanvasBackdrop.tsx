@@ -1,4 +1,3 @@
-import type { PaletteId } from "@/components/atmosphere/palettes";
 import { useEffect, useState, type CSSProperties } from "react";
 import { ambientMode, ambientStrength, SPACE_FEEDBACK_EVENT, type AmbientMotion, type SpaceFeedback, type SpacePhase } from "@/motion/spaceMotion";
 import { useMotionVisibility, useSystemReducedMotion } from "@/motion/useMotionVisibility";
@@ -8,7 +7,6 @@ import "./space-light.css";
 /** Vivic cloud-sea backdrop with spaceMotion phase and operation feedback layers. */
 export function CanvasBackdrop({
   theme,
-  palette,
   paused = false,
   staticBackdrop = false,
   className = "absolute inset-0",
@@ -20,7 +18,6 @@ export function CanvasBackdrop({
   scene,
 }: {
   theme: CloudSeaTheme;
-  palette: PaletteId;
   paused?: boolean;
   staticBackdrop?: boolean;
   className?: string;
@@ -64,7 +61,6 @@ export function CanvasBackdrop({
       aria-hidden="true"
       style={style}
       data-vivic-layer={layer}
-      data-vivic-atmosphere={palette}
       data-vivic-atmosphere-theme={theme}
       data-reduced-motion={reduced || undefined}
       data-space-motion={mode}

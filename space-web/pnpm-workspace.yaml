@@ -1,8 +1,5 @@
 packages:
-  - "apps/*"
-  - "packages/*"
-  - "contrib/mobile-console"
+  - apps/web
+  - packages/contracts
 allowBuilds:
   esbuild: true
-  '@google/genai': false
-  protobufjs: false

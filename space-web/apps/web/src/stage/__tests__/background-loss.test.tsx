@@ -52,18 +52,16 @@ describe("BackgroundLayer with CloudSeaBackdrop", () => {
     expect(getContext).not.toHaveBeenCalled();
   });
 
-  it("retains synchronized palette and reduced-motion preferences while pausing cloud motion", async () => {
+  it("applies reduced-motion preferences while switching appearance", async () => {
     preferences.current = { reducedMotion: true };
     await act(async () => root.render(<BackgroundLayer theme="dark" />));
     const background = host.querySelector<HTMLElement>('[data-vivic-layer="background"]')!;
     const cloudSea = host.querySelector<HTMLElement>('[data-cloud-sea="true"]')!;
-    expect(background.dataset.vivicAtmosphere).toBe("midnight");
     expect(background.dataset.reducedMotion).toBe("true");
     expect(cloudSea.dataset.cloudRunning).toBe("false");
 
-    preferences.current = { reducedMotion: false, lightPalette: "mint" };
+    preferences.current = { reducedMotion: false };
     await act(async () => root.render(<BackgroundLayer theme="light" />));
-    expect(background.dataset.vivicAtmosphere).toBe("mint");
     expect(background.hasAttribute("data-reduced-motion")).toBe(false);
     expect(cloudSea.dataset.cloudRunning).toBe("true");
     expect(cloudSea.dataset.cloudScene).toBe("day");

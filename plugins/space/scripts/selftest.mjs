@@ -92,12 +92,19 @@ async function events(path, token) {
 const display = '/api/display';
 try {
     await start();
-    const html = await bytes(await request('/'));
+    const html = await bytes(await request('/space/'));
     assert.deepEqual(html, await readFile(new URL('../space/index.html', import.meta.url)));
-    for (const [, path] of html.toString().matchAll(/(?:src|href)="(\/display\/assets\/[^"]+)"/g)) {
+    assert.deepEqual(await bytes(await request('/')), html);
+    assert.equal((await request('/web/')).statusCode, 404);
+    const license = await request('/space/LICENSES.txt');
+    assert.equal(license.statusCode, 200);
+    assert.deepEqual(await bytes(license), await readFile(new URL('../space/LICENSES.txt', import.meta.url)));
+    const assets = [...html.toString().matchAll(/(?:src|href)="(\/space\/assets\/[^"]+)"/g)];
+    assert.ok(assets.length > 0, '大屏页面必须引用 /space/assets/ 下的文件');
+    for (const [, path] of assets) {
         const res = await request(path);
         assert.equal(res.statusCode, 200, path);
-        assert.deepEqual(await bytes(res), await readFile(new URL('../space/' + path.slice('/display/'.length), import.meta.url)));
+        assert.deepEqual(await bytes(res), await readFile(new URL('..' + path, import.meta.url)));
     }
     assert.deepEqual(await get('/api/health'), { ok: true, app: 'vivicloud', version: '0.1.0' });
     assert.deepEqual(await get('/health'), { ok: true, app: 'vivicloud', version: '0.1.0', name: 'OpenClaw' });

@@ -3,21 +3,9 @@ import { act, type CSSProperties, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { canvasStore } from "@/state/canvasStore";
-import { emptyVivicState } from "@/persistence/canvasRecord";
-import { CanvasView } from "@/canvas/CanvasView";
 import { StageRoot } from "../StageRoot";
 
-// Keep real StageRoot, CanvasView, schedule resolution and preference store.
-// Replace GPU/motion/Flow rendering only; inspect the actual passed theme prop.
-const camera = vi.hoisted(() => ({ fitView: vi.fn(), setCenter: vi.fn(), setViewport: vi.fn(), getViewport: () => ({ x: 0, y: 0, zoom: 1 }), viewportInitialized: true }));
-vi.mock("@xyflow/react", () => ({
-  ReactFlowProvider: ({ children }: { children: ReactNode }) => children,
-  ReactFlow: ({ colorMode }: { colorMode: string }) => <div data-test-flow-theme={colorMode} />,
-  useReactFlow: () => camera,
-}));
-vi.mock("@/cards/VivicCard", () => ({ VivicCard: () => null }));
-vi.mock("@/sync/browserRuntime", () => ({ beginCanvasDrag: vi.fn(), commitCanvasDrag: vi.fn(), getDisplayStatus: vi.fn(() => null), subscribeDisplayStatus: vi.fn(() => () => {}),
-  requestCardSurface: vi.fn(), requestCardFocus: vi.fn(), requestCanvasFit: vi.fn(), requestFocusRestore: vi.fn() }));
+// Exercise the stage, theme scheduler and store together.
 vi.mock("../BackgroundLayer", () => ({ BackgroundLayer: ({ theme }: { theme: string }) => <div data-test-background-theme={theme} /> }));
 vi.mock("../AwakeningClock", () => ({ AwakeningClock: () => null }));
 vi.mock("../OrbLayer", () => ({ OrbLayer: () => null }));
@@ -39,7 +27,7 @@ beforeEach(() => {
   vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
   canvasStore.reset();
   canvasStore.setPreferences({ theme: "auto", reducedMotion: false, subtitles: true });
-  canvasStore.loadState({ ...emptyVivicState(), stage: "WORKSPACE" });
+  canvasStore.loadState({ ...canvasStore.getState(), stage: "WORKSPACE" });
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
 });
 afterEach(async () => {
@@ -49,17 +37,17 @@ afterEach(async () => {
   vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals();
   expect(timers).toBe(0);
 });
-const render = () => act(async () => root.render(<StageRoot renderCanvas={theme => <CanvasView resolvedTheme={theme} />} />));
+const render = () => act(async () => root.render(<StageRoot renderCanvas={theme => <div data-test-canvas-theme={theme} />} />));
 const assertTheme = (theme: "light" | "dark") => {
   expect(container.querySelector("[data-vivic-theme]")?.getAttribute("data-vivic-theme")).toBe(theme);
   expect(container.querySelector("[data-test-background-theme]")?.getAttribute("data-test-background-theme")).toBe(theme);
-  expect(container.querySelector("[data-test-flow-theme]")?.getAttribute("data-test-flow-theme")).toBe(theme);
+  expect(container.querySelector("[data-test-canvas-theme]")?.getAttribute("data-test-canvas-theme")).toBe(theme);
 };
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const visibility = () => act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
 
 describe("live local theme scheduling", () => {
-  it("switches at the next actual minute boundary, with one shared theme for stage/background/ReactFlow", async () => {
+  it("switches at the next actual minute boundary, with one shared theme for stage, background and canvas", async () => {
     await render(); assertTheme("dark");
     expect(vi.getTimerCount()).toBe(1);
     await advance(14749); assertTheme("dark");

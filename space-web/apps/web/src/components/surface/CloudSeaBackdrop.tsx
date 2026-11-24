@@ -241,16 +241,16 @@ export function CloudSeaBackdrop({
   useEffect(() => {
     setTransition(current => {
       if (current.active === targetScene) return current;
-      if (reduced || crossfadeMs <= 0) {
+      if (!running || crossfadeMs <= 0) {
         return { active: targetScene, previous: null, revision: current.revision + 1 };
       }
       return { active: targetScene, previous: current.active, revision: current.revision + 1 };
     });
-  }, [targetScene, reduced, crossfadeMs]);
+  }, [targetScene, running, crossfadeMs]);
 
   useEffect(() => {
     if (!transition.previous) return;
-    if (reduced || crossfadeMs <= 0) {
+    if (!running || crossfadeMs <= 0) {
       setTransition(current => (current.previous ? { ...current, previous: null } : current));
       return;
     }
@@ -258,7 +258,7 @@ export function CloudSeaBackdrop({
       setTransition(current => (current.revision === transition.revision ? { ...current, previous: null } : current));
     }, crossfadeMs);
     return () => clearTimeout(timer);
-  }, [transition.previous, transition.revision, reduced, crossfadeMs]);
+  }, [transition.previous, transition.revision, running, crossfadeMs]);
 
   const activeFailed = Boolean(failedScenes[transition.active]);
   const rootStyle = {

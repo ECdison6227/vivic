@@ -32,7 +32,7 @@ afterEach(async () => {
 
 it("keeps cloud-sea backdrop still when motion is paused, zero-intensity or off", async () => {
   for (const props of [{ motionMode: "off" as const }, { intensity: 0 }, { paused: true }]) {
-    await act(async () => root.render(<CanvasBackdrop theme="light" palette="milk" {...props} />));
+    await act(async () => root.render(<CanvasBackdrop theme="light" {...props} />));
     expect(host.querySelector('[data-cloud-sea="true"]')).not.toBeNull();
     expect(host.querySelector('[data-cloud-running="false"]')).not.toBeNull();
     expect(host.querySelector('[data-space-running="false"]')).not.toBeNull();
@@ -43,7 +43,7 @@ it("keeps cloud-sea backdrop still when motion is paused, zero-intensity or off"
 });
 
 it("pauses while the document is hidden and resumes without remounting cloud-sea assets", async () => {
-  await act(async () => root.render(<CanvasBackdrop theme="dark" palette="ocean" motionMode="vivid" />));
+  await act(async () => root.render(<CanvasBackdrop theme="dark" motionMode="vivid" />));
   const cloudSea = host.querySelector('[data-cloud-sea="true"]');
   const skyImg = host.querySelector('[data-cloud-part="sky"] img');
   expect(host.querySelector('[data-space-running="true"]')).not.toBeNull();
@@ -63,12 +63,12 @@ it("pauses while the document is hidden and resumes without remounting cloud-sea
 });
 
 it("shows a receipt only following an explicit successful-operation signal", async () => {
-  await act(async () => root.render(<CanvasBackdrop theme="light" palette="milk" phase="thinking" />));
+  await act(async () => root.render(<CanvasBackdrop theme="light" phase="thinking" />));
   expect(host.querySelector('[data-space-phase="thinking"]')).not.toBeNull();
   expect(host.querySelector("[data-space-receipt]")).toBeNull();
   await act(async () => emitSpaceFeedback({ kind: "transfer", cardIds: ["a"] }));
   expect(host.querySelector('[data-space-receipt="transfer"]')).not.toBeNull();
-  await act(async () => root.render(<CanvasBackdrop theme="light" palette="milk" paused />));
+  await act(async () => root.render(<CanvasBackdrop theme="light" paused />));
   expect(host.querySelector("[data-space-receipt]")).toBeNull();
 });
 
@@ -94,7 +94,7 @@ it("honors a live OS reduced-motion change without reloading the page", async ()
       ? query
       : { matches: false, addEventListener: () => {}, removeEventListener: () => {} },
   );
-  await act(async () => root.render(<CanvasBackdrop theme="light" palette="milk" motionMode="vivid" />));
+  await act(async () => root.render(<CanvasBackdrop theme="light" motionMode="vivid" />));
   expect(host.querySelector('[data-space-running="true"]')).not.toBeNull();
   expect(host.querySelector('[data-cloud-running="true"]')).not.toBeNull();
   await act(async () => {

@@ -1,4 +1,4 @@
-import type { CoreCard } from "@/contracts";
+import type { CoreCard } from "@vivic/contracts";
 import { coreToRecord } from "@/sync/coreMirror";
 
 export const PAGE_SIZE = 6;

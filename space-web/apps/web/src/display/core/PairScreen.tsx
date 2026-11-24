@@ -5,16 +5,16 @@ import { CloudSeaBackdrop } from "@/components/surface/CloudSeaBackdrop";
 import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { BreathingDots, VivicCloud } from "@/components/vivic/VivicCloud";
 import "./pair.css";
-import { lastWebCore, startDisplayPairing, type PairCode, type PairKind } from "./pairing";
+import { startDisplayPairing, type PairCode } from "./pairing";
 
 /** The shared Vivic welcome stage: cloud-sea sky, the cloud, and one glass panel. Laid out in 1920×1080 design pixels. */
-export function PairStage({ children, kind = "display", aside, busy = false }: {
-  children: ReactNode; kind?: PairKind; aside?: ReactNode; busy?: boolean;
+export function PairStage({ children, aside, busy = false }: {
+  children: ReactNode; aside?: ReactNode; busy?: boolean;
 }) {
   const { ratio, simple } = useScreenLayout();
   // Portrait screens (a phone browser) use a 1080×1920 canvas instead.
   const scale = window.innerWidth < window.innerHeight ? Math.min(window.innerWidth / 1080, window.innerHeight / 1920) : ratio;
-  return <main className="vivic-pair" data-pair-device={kind} data-busy={busy || undefined} style={{ "--screen-scale": scale } as CSSProperties}>
+  return <main className="vivic-pair" data-busy={busy || undefined} style={{ "--screen-scale": scale } as CSSProperties}>
     <div className="vivic-pair-stage" data-aside={aside ? "" : undefined}>
       <section className="vivic-pair-copy">
         <VivicCloud size={aside ? 150 : 190} state={busy ? "thinking" : "idle"} />
@@ -26,25 +26,21 @@ export function PairStage({ children, kind = "display", aside, busy = false }: {
   </main>;
 }
 
-function PairingQr({ code, kind, qrSecret, browserChallenge }: { code: string; kind: PairKind; qrSecret?: string; browserChallenge?: string }) {
+function PairingQr({ code, qrSecret }: { code: string; qrSecret?: string }) {
   const [image, setImage] = useState<string>();
   useEffect(() => {
     let active = true;
-    void QRCode.toString(`vivicloud://tv?code=${code}${kind === "web" ? "&kind=web" : ""}${qrSecret ? "&qrSecret=" + qrSecret : ""}${browserChallenge ? "&browserChallenge=" + browserChallenge : ""}`, { type: "svg", margin: 4 }).then(svg => {
+    void QRCode.toString(`vivicloud://tv?code=${code}${qrSecret ? "&qrSecret=" + qrSecret : ""}`, { type: "svg", margin: 4 }).then(svg => {
       if (active) setImage(`data:image/svg+xml,${encodeURIComponent(svg)}`);
     }).catch(() => { /* The numeric code remains usable. */ });
     return () => { active = false; };
-  }, [code, kind, qrSecret, browserChallenge]);
-  return image ? <img className="core-display-pair-qr" src={image} alt={kind === "web" ? "网页登录二维码" : "大屏配对二维码"} /> : null;
+  }, [code, qrSecret]);
+  return image ? <img className="core-display-pair-qr" src={image} alt="大屏配对二维码" /> : null;
 }
 
-export function PairScreen({ onPaired, rdvBase, kind = "display", notice }: {
-  kind?: PairKind; rdvBase?: string; onPaired: (token: string) => void; notice?: string;
+export function PairScreen({ onPaired, rdvBase }: {
+  rdvBase?: string; onPaired: (token: string) => void;
 }) {
-  const [previousCore] = useState(() => {
-    const core = kind === "web" && rdvBase ? lastWebCore() : undefined;
-    return core && core === new URL(core).origin ? core : undefined;
-  });
   const [offer, setOffer] = useState<PairCode | null>(null);
   const [mode, setMode] = useState<"qr" | "manual">("qr");
   const cancelButton = useRef<HTMLButtonElement>(null);
@@ -58,11 +54,11 @@ export function PairScreen({ onPaired, rdvBase, kind = "display", notice }: {
       setOffer(next);
       setDestination(null);
     },
-    rdvBase, kind, mode,
+    rdvBase, mode,
     onDestination: (host, cancel, confirm) => setDestination({ host, cancel, confirm }),
     onConnectionError: setDisconnected,
     onPaired,
-  }), [onPaired, rdvBase, kind, mode]);
+  }), [onPaired, rdvBase, mode]);
   useEffect(() => {
     if (!offer) return;
     const timer = setInterval(() => setNow(Date.now()), 1_000);
@@ -82,7 +78,7 @@ export function PairScreen({ onPaired, rdvBase, kind = "display", notice }: {
     return () => window.removeEventListener("keydown", back);
   }, [destination]);
 
-  if (destination) return <PairStage kind={kind}>
+  if (destination) return <PairStage>
     <h1 role="status">连接到 {destination.host}？</h1>
     <p>和手机上显示的电脑地址核对一下</p>
     <div className="vivic-pair-actions">
@@ -97,7 +93,7 @@ export function PairScreen({ onPaired, rdvBase, kind = "display", notice }: {
   const aside = <div className="vivic-pair-code" data-ready={offer ? "" : undefined}>
     <div className="vivic-pair-tile">
       {!offer ? <BreathingDots label="正在获取配对码" /> : showQr
-        ? <PairingQr key={offer.code} code={offer.code} kind={kind} qrSecret={offer.qrSecret} browserChallenge={offer.browserChallenge} />
+        ? <PairingQr key={offer.code} code={offer.code} qrSecret={offer.qrSecret} />
         : <p className="core-display-code">{digits}</p>}
     </div>
     {offer && <p className="core-display-countdown"><SurfaceIcon name="schedule" size={18} />{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</p>}
@@ -107,16 +103,14 @@ export function PairScreen({ onPaired, rdvBase, kind = "display", notice }: {
     </button>}
   </div>;
   return (
-    <PairStage kind={kind} aside={aside}>
-      <h1>{kind === "web" ? "在电脑上用 Vivic" : "Vivic Space"}</h1>
+    <PairStage aside={aside}>
+      <h1>Vivic Space</h1>
       <ol className="vivic-pair-steps">
         <li><span><VivicCloud size={34} still /></span>打开手机 Vivic</li>
         <li><span><SurfaceIcon name="expand" size={18} /></span>{manual ? "设置 · 电视和网页 · 输入数字码" : "手机点右上角头像 · 扫一扫"}</li>
-        <li><span><SurfaceIcon name="check" size={18} /></span>{kind === "web" ? "在这里继续对话" : "卡片会出现在这块屏幕上"}</li>
+        <li><span><SurfaceIcon name="check" size={18} /></span>卡片会出现在这块屏幕上</li>
       </ol>
-      {notice && <p className="vivic-pair-notice" role="status">{notice}</p>}
       {disconnected && <p className="vivic-pair-notice" role="status">连接中断，正在重试</p>}
-      {previousCore && <a className="screen-pair-resume" href={previousCore}>继续使用上次的电脑</a>}
     </PairStage>
   );
 }

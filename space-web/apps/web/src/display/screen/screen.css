@@ -10,7 +10,6 @@
 .space-screen .ui-surface-fill, .space-screen .ui-surface-stroke, .space-screen .inset-0 { top: 0; right: 0; bottom: 0; left: 0; }
 .space-screen [data-vivic-layer="background"] { position: absolute; overflow: hidden; }
 .space-screen [data-vivic-layer="orb"] { position: absolute; z-index: 3; transform: scale(var(--screen-scale)); }
-.screen-pair [data-vivic-layer="orb"] { bottom: 57%; }
 .screen-scene[data-ambient] [data-vivic-layer="orb"] { bottom: 36%; }
 .space-screen [aria-live="polite"].pointer-events-none { position: absolute; z-index: 4; left: 5%; right: 5%; bottom: 5%; text-align: center; }
 .space-screen .vivic-subtitle {
@@ -19,39 +18,6 @@
   background: var(--vh-solid); color: var(--vh-ink); border-radius: 1em;
   font: 500 calc(32px * var(--screen-scale))/1.4 var(--vh-font);
 }
-.space-screen .screen-pair-card {
-  position: absolute; left: 50%; top: 59%; width: 1120px; padding: 45px 56px; text-align: center;
-  transform: translate(-50%, -50%) scale(var(--screen-scale)); --surface-radius: 42px; --surface-blur: blur(24px);
-  font-size: 28px; box-shadow: 0 18px 64px rgba(20,32,53,.12);
-}
-.screen-pair-card h1 { margin: 0; font: 500 46px/1.2 var(--vh-font); }
-.screen-pair-card p { margin: 18px 0 0; }
-.core-display-pair-options { display: flex; align-items: center; justify-content: center; margin: 30px 0; }
-.screen-pair-card .core-display-code { margin: 0; font: 500 112px/1 var(--vh-font); letter-spacing: .06em; font-variant-numeric: tabular-nums; }
-.core-display-pair-qr { width: 168px; height: 168px; margin-left: 42px; border-radius: 16px; }
-.screen-pair-card .core-display-countdown { color: var(--vh-ink); opacity: .72; font-size: 24px; font-variant-numeric: tabular-nums; }
-/* confirm/cancel pair: primary filled pill + quiet secondary pill, side by side */
-.screen-pair-card > button { margin: 30px 8px 0; min-width: 7.5em; border-radius: 999px; padding: .55em 1.6em; font: 500 1em/1.2 var(--vh-font);
-  cursor: pointer; transition: transform .18s cubic-bezier(.2,.9,.3,1.3), background .18s ease, box-shadow .18s ease; }
-.screen-pair-card > button:first-of-type { border: 0; color: var(--vh-on-fill); background: var(--vh-primary);
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--vh-primary) 28%, transparent); }
-.screen-pair-card > button:not(:first-of-type) { border: 1px solid var(--vh-stroke); color: var(--vh-ink); background: var(--vh-fill); }
-.screen-pair-card > button:hover { transform: translateY(-1px); }
-.screen-pair-card > button:active { transform: scale(.96); }
-.screen-pair-card > button:only-of-type { color: var(--vh-ink); background: transparent; border: 1px solid var(--vh-stroke); box-shadow: none; font-size: .8em; }
-
-@media (max-width: 700px) {
-  .screen-pair[data-pair-device=web] .screen-pair-card {
-    width: min(92vw, 440px); top: 58%; padding: 24px; font-size: 16px;
-    transform: translate(-50%, -50%); --surface-radius: 28px;
-  }
-  .screen-pair[data-pair-device=web] h1 { font-size: 28px; }
-  .screen-pair[data-pair-device=web] .core-display-pair-options { margin: 20px 0; flex-direction: column; gap: 16px; }
-  .screen-pair[data-pair-device=web] .core-display-code { font-size: clamp(32px, 9vw, 46px); }
-  .screen-pair[data-pair-device=web] .core-display-pair-qr { width: 124px; height: 124px; margin: 0; }
-  .screen-pair[data-pair-device=web] .core-display-countdown { font-size: 14px; }
-}
-
 .screen-header { position: absolute; z-index: 2; left: calc(50% - 820px * var(--screen-scale)); right: calc(50% - 820px * var(--screen-scale)); top: 5%; display: flex; align-items: center; justify-content: space-between; pointer-events: none; }
 .screen-header > span { font: 500 calc(46px * var(--screen-scale))/1 var(--vh-serif); letter-spacing: .005em; }
 .screen-clock { display: flex; align-items: baseline; font-size: calc(26px * var(--screen-scale)); }
@@ -130,11 +96,6 @@
 .screen-reply-transition[aria-hidden] .screen-tile { pointer-events: none; }
 .screen-scene[data-rail][data-ambient] .screen-clock.large { left: calc(5% + 444px * var(--screen-scale)); }
 .screen-scene[data-rail][data-ambient] [data-vivic-layer=orb] { left: calc(444px * var(--screen-scale)); }
-
-.screen-pair-resume {
-  color: inherit;
-  text-underline-offset: 0.24em;
-}
 
 /* ── Idle Space (2026-11-20 redesign): clock + greeting on the left, readable pinned cards on the right. ── */
 .screen-scene[data-ambient] .screen-clock.large { top: 50%; left: calc(50% - 820px * var(--screen-scale)); right: auto; transform: translateY(-50%); text-align: left; }

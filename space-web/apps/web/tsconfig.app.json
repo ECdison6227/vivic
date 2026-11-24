@@ -29,6 +29,6 @@
     }
   },
   "include": [
-    "src"
+    "src/display/core/main.tsx"
   ]
 }

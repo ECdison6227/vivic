@@ -1,5 +1,5 @@
-import type { CoreCard } from "@/contracts";
-import { relayout, type CardState } from "@/state/canvasStore";
+import type { CoreCard } from "@vivic/contracts";
+import type { CardState } from "@/state/canvasStore";
 import type { DisplayCard } from "../core/board";
 
 // A full-width tile still leaves the 5% safe area when its focus scale reaches 1.05.
@@ -21,9 +21,11 @@ export function projectPage(cards: DisplayCard[], expanded: boolean, areaWidth =
   const rows = Math.ceil(cards.length / columns);
   const width = (areaWidth - (columns - 1) * 48) / columns;
   const height = ((expanded ? READING_HEIGHT : CANVAS_HEIGHT) - (rows - 1) * 40) / rows;
-  const entries = cards.map(({ record }) => ({ record: { ...record, layout: { ...record.layout, width, height } } }));
-  const placed = relayout(entries, undefined, undefined, columns);
-  const nodes = placed.map(({record}) => ({ record: record as CoreCard, ...record.layout, height }));
+  const nodes = cards.map(({ record }, index) => {
+    const x = (index % columns) * (width + 48);
+    const y = Math.floor(index / columns) * (height + 40);
+    return { record: { ...record, layout: { ...record.layout, x, y, width, height } }, x, y, width, height };
+  });
   // A single reply card reads like a page, not a banner: cap its measure and centre it.
   if (nodes.length === 1 && !expanded && nodes[0].width > SINGLE_WIDTH) {
     const x = nodes[0].x + (nodes[0].width - SINGLE_WIDTH) / 2;

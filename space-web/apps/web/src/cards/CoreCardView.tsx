@@ -1,6 +1,5 @@
-import { useEffect, useReducer, useState } from "react";
+import { useEffect, useReducer } from "react";
 import type { CoreBlock, CoreCard, MindNode } from "@vivic/contracts";
-import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 import { CARD_INNER_HEIGHT } from "./metrics";
 import "./coreCard.css";
 
@@ -25,8 +24,7 @@ const remaining = (date: string, now = Date.now()) => {
 
 const Title = ({ text }: { text?: string }) => text ? <div className="vivic-core-block-title">{text}</div> : null;
 
-type ListCheck = (item: number | string, done: boolean) => void;
-const Block = ({ block, listPageSize, onCheck, busy }: { block: CoreBlock; listPageSize?: number; onCheck?: ListCheck; busy?: boolean }) => {
+const Block = ({ block }: { block: CoreBlock }) => {
   switch (block.type) {
     case "stats": return <div className="vivic-core-stats">{block.items.map((s, i) => <div key={i} className="vivic-core-stat" data-tone={s.tone}>
       <span className="vivic-core-stat-value">{s.value}<small>{s.unit}</small></span>
@@ -43,7 +41,7 @@ const Block = ({ block, listPageSize, onCheck, busy }: { block: CoreBlock; listP
     case "stages": return <div><Title text={block.title} /><ol className="vivic-core-stages">{block.items.map((s, i) => <li key={i} data-state={s.state}>
       <span className="vivic-core-dot" aria-hidden="true" /><span>{s.label}</span>{s.date || s.note ? <span className="vivic-core-muted">{s.date ?? s.note}</span> : null}
     </li>)}</ol></div>;
-    case "list": return <ListBlock block={block} pageSize={listPageSize} onCheck={onCheck} busy={busy} />;
+    case "list": return <ListBlock block={block} />;
     case "table": return <div><Title text={block.title} /><table className="vivic-core-table">
       <thead><tr>{block.columns.map((c, i) => <th key={i}>{c}</th>)}</tr></thead>
       <tbody>{block.rows.map((r, i) => <tr key={i} data-tone={r.tone}>{r.cells.map((cell, j) => <td key={j}>{cell}</td>)}</tr>)}</tbody>
@@ -67,34 +65,16 @@ function MindMap({ root }: { root: MindNode }) {
   </div>;
 }
 
-function ListBlock({ block, pageSize = Infinity, onCheck, busy }: {
-  block: Extract<CoreBlock, { type: "list" }>; pageSize?: number; onCheck?: ListCheck; busy?: boolean;
-}) {
-  const [page, setPage] = useState(0);
-  const pages = Math.max(1, Math.ceil(block.items.length / pageSize));
-  const index = Math.min(page, pages - 1);
-  const start = index ? index * pageSize : 0;
-  const items = block.items.slice(start, start + pageSize);
-  const checklist = onCheck && !block.ordered && block.items.some(item => item.done !== undefined);
-  return <div><Title text={block.title} /><ul className="vivic-core-list" data-ordered={block.ordered || undefined}>{items.map((item, i) => <li key={item.id ?? i} data-done={item.done || undefined}>
-      {checklist ? <button type="button" role="checkbox" aria-checked={!!item.done} aria-label={item.title}
-        className="vivic-core-check" data-tone={item.tone} disabled={busy} onClick={() => onCheck(item.id ?? start + i, !item.done)}>
-        {item.done ? "✓" : ""}
-      </button> : <span className="vivic-core-check" data-tone={item.tone} aria-hidden="true">{block.ordered ? start + i + 1 : item.done ? "✓" : ""}</span>}
+function ListBlock({ block }: { block: Extract<CoreBlock, { type: "list" }> }) {
+  return <div><Title text={block.title} /><ul className="vivic-core-list" data-ordered={block.ordered || undefined}>{block.items.map((item, i) => <li key={item.id ?? i} data-done={item.done || undefined}>
+      <span className="vivic-core-check" data-tone={item.tone} aria-hidden="true">{block.ordered ? i + 1 : item.done ? "✓" : ""}</span>
       <span className="vivic-core-list-body"><span>{item.title}</span>{item.note ? <span className="vivic-core-muted">{item.note}</span> : null}</span>
       {item.tag ? <span className="vivic-core-pill" data-tone={item.tone}>{item.tag}</span> : item.date ? <span className="vivic-core-pill" data-tone={remaining(item.date).tone}>{remaining(item.date).text}</span> : null}
     </li>)}</ul>
-    {pages > 1 && <div className="web-panel-pagination">
-      <small>{start + 1}–{start + items.length} / {block.items.length}</small>
-      <button type="button" aria-label="上一页" disabled={index === 0} onClick={() => setPage(index - 1)}><SurfaceIcon name="prev" size={14} /></button>
-      <button type="button" aria-label="下一页" disabled={index + 1 === pages} onClick={() => setPage(index + 1)}><SurfaceIcon name="next" size={14} /></button>
-    </div>}
   </div>;
 }
 
-export const CoreCardView = ({ card, listPageSize, onCheck, busy }: {
-  card: CoreCard; listPageSize?: number; onCheck?: (block: number, item: string | number, done: boolean) => void; busy?: boolean;
-}) => {
+export const CoreCardView = ({ card }: { card: CoreCard }) => {
   const timed = card.displayProps.blocks.some(b => b.type === "countdown" || (b.type === "list" && b.items.some(i => i.date)));
   const [, tick] = useReducer((n: number) => n + 1, 0);
   useEffect(() => {
@@ -108,8 +88,7 @@ export const CoreCardView = ({ card, listPageSize, onCheck, busy }: {
         <span className="vivic-core-title">{card.displayProps.title}</span>
         {card.displayProps.stale ? <span className="vivic-core-pill" data-tone="orange" title={card.displayProps.stale}>旧数据</span> : null}
       </div>
-      {card.displayProps.blocks.map((block, i) => <Block key={i} block={block} listPageSize={listPageSize} busy={busy}
-        onCheck={onCheck && ((item, done) => onCheck(i, item, done))} />)}
+      {card.displayProps.blocks.map((block, i) => <Block key={i} block={block} />)}
     </div>
   );
 };

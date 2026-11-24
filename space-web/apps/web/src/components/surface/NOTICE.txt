@@ -2,7 +2,7 @@ Vivic Surface Assets Notice
 
 Open-source assets used in this directory:
 - Typography: Inter, Instrument Serif, JetBrains Mono via @fontsource (SIL Open Font License 1.1).
-- Icons: lucide-react (ISC License).
+- Icons: lucide-react (ISC License), including Feather-derived icons (MIT License).
 
 Original Vivic implementations and artwork:
 - Continuous-corner geometry: original Vivic implementation in corner-path.ts.

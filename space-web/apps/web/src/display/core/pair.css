@@ -1,6 +1,6 @@
 @import "../../styles/motion.css";
 
-/* Vivic welcome stage — shared by the web login, Vivic Space and the TV.
+/* Vivic welcome stage — Vivic Space display.
    Laid out in 1920×1080 design pixels and scaled as one unit (--screen-scale). */
 .vivic-pair {
   position: fixed; inset: 0; overflow: hidden; display: grid; place-items: center;
@@ -63,7 +63,6 @@
 .vivic-pair .vivic-pair-primary { border: 0; background: #f5f5f7; color: #1d1d1f; box-shadow: 0 12px 40px rgba(160, 200, 255, .24); }
 .vivic-pair .vivic-pair-primary:hover { background: #fff; }
 .vivic-pair .vivic-pair-switch { margin-top: 26px; min-width: 0; padding: 12px 26px; font-size: 24px; background: transparent; }
-.vivic-pair .screen-pair-resume { margin-top: 36px; color: #c9b8ff; font-size: 26px; text-decoration: none; }
 .vivic-pair-loading { margin-top: 8px; color: rgba(245, 245, 247, .8); transform: scale(1.8); transform-origin: center; }
 
 /* Phones and narrow windows: stack, QR first glance. */

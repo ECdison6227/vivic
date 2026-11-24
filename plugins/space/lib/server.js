@@ -9,7 +9,7 @@ import { eventStream } from './streams.js';
 import { localStores } from './storage.js';
 
 const health = { ok: true, app: 'vivicloud', version: '0.1.0' };
-const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.webp': 'image/webp', '.woff2': 'font/woff2' };
+const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.webp': 'image/webp', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
 
 function json(res, value, status = 200) {
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -18,9 +18,10 @@ function json(res, value, status = 200) {
 
 async function staticPage(req, res, path, root) {
     let file;
-    if (['/', '/index.html', '/display', '/display/', '/display/index.html'].includes(path)) file = 'index.html';
+    if (['/', '/index.html', '/space', '/space/', '/space/index.html', '/display', '/display/', '/display/index.html'].includes(path)) file = 'index.html';
+    else if (path === '/space/LICENSES.txt') file = 'LICENSES.txt';
     else {
-        const asset = /^\/(?:display\/)?assets\/([\w.-]+\.(?:js|css|woff2|webp))$/.exec(path);
+        const asset = /^\/(?:(?:space|display)\/)?assets\/([\w.-]+\.(?:js|css|woff2|webp))$/.exec(path);
         if (!asset) throw new HttpError(404, '未找到');
         file = 'assets/' + asset[1];
     }
@@ -32,7 +33,7 @@ async function staticPage(req, res, path, root) {
     }
     res.writeHead(200, {
         'Content-Type': mime[extname(file)], 'Content-Length': data.length,
-        'Cache-Control': file === 'index.html' ? 'no-store' : 'public, max-age=31536000, immutable',
+        'Cache-Control': file.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-store',
     });
     res.end(req.method === 'HEAD' ? undefined : data);
 }
