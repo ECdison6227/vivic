@@ -1,18 +1,37 @@
-import { CoreBlocksSchema, type CoreBlock, type CoreCard } from "@vivic/contracts";
+import {
+  CoreBlocksSchema,
+  isKnownCoreBlock,
+  PanelButtonsSchema,
+  PanelRefreshSchema,
+  PanelSourcesSchema,
+  RefreshedAtSchema,
+  RefreshStatusSchema,
+  type CoreBlock,
+  type CoreCard,
+} from "@vivic/contracts";
 
 type Json = Record<string, any>;
 
 const blockHeight = (b: CoreBlock): number => {
+  if (!isKnownCoreBlock(b)) return 0;
   const title = "title" in b && b.title ? 20 : 0;
   switch (b.type) {
+    case "sentence": {
+      const len = b.runs.reduce((n, run) => n + run.text.length, 0);
+      return 24 + Math.ceil(len / 20) * 24 + (b.aside ? 22 : 0);
+    }
     case "stats": return 64;
     case "text": return 20 + Math.ceil(b.text.length / 26) * 19;
     case "table": return title + 30 + b.rows.length * 33;
-    case "list": return title + b.items.reduce((h, i) => h + (i.note ? 48 : 32), 0);
+    case "list": return title + (b.items.length
+      ? b.items.reduce((h, i) => h + 32 + (i.note ? 16 : 0) + (i.lines?.length ?? 0) * 18 + (i.url ? 16 : 0), 0)
+      : b.empty ? 32 : 0);
     case "progress": return title + b.items.length * 34;
+    case "countdown":
+    case "stages":
+    case "links": return title + b.items.length * 30;
     case "mindmap": return title + 16 + Math.max(1, b.root.children?.length ?? 0) * 34
       + (b.root.children ?? []).reduce((h, branch) => h + Math.floor((branch.children?.length ?? 0) / 4) * 26, 0);
-    default: return title + b.items.length * 30;
   }
 };
 export const canvasIdForCore = (coreId: string) => `core_${coreId.replace(/[^A-Za-z0-9_-]/g, "_")}`.slice(0, 128);
@@ -37,16 +56,29 @@ export const normalizeCoreDates = (blocks: unknown): unknown => {
 /** A Core card (validated blocks only) as a canvas record; null when Core sent something we cannot draw. */
 export const coreToRecord = (card: Json, now = new Date()): CoreCard | null => {
   const blocks = CoreBlocksSchema.safeParse(normalizeCoreDates(card?.blocks));
-  if (!blocks.success || typeof card.id !== "string") return null;
+  if (!blocks.success || !blocks.data.some(isKnownCoreBlock) || typeof card.id !== "string") return null;
   const stamp = new Date(Number(card.updatedAt) || now.getTime()).toISOString();
   const title = String(card.title ?? "Vivic 卡片").slice(0, 80) || "Vivic 卡片";
   const kind = ["reply", "task", "pinned", "doc"].includes(card.kind) ? card.kind : "reply";
+  const sources = PanelSourcesSchema.safeParse(card.sources);
+  const buttons = PanelButtonsSchema.safeParse(card.buttons);
+  const refresh = PanelRefreshSchema.nullable().safeParse(card.refresh);
+  const refreshStatus = RefreshStatusSchema.safeParse(card.refreshStatus);
+  const refreshedAt = RefreshedAtSchema.safeParse(card.refreshedAt);
   const height = Math.min(560, 64 + blocks.data.reduce((h, b) => h + blockHeight(b) + 12, 0));
   return {
     id: canvasIdForCore(card.id), type: "CoreCard", variant: "standard", sources: [],
     layout: { x: 0, y: 0, width: blocks.data.some(b => b.type === "table") ? 480 : 360, height: Math.max(140, height), pinned: false },
     metadata: { createdAt: new Date(Number(card.createdAt) || now.getTime()).toISOString(), updatedAt: stamp, aliases: [title] },
-    displayProps: { title, kind, blocks: blocks.data, ...(card.stale ? { stale: String(card.stale).slice(0, 120) } : {}) },
+    displayProps: {
+      title, kind, blocks: blocks.data,
+      ...(card.stale ? { stale: String(card.stale).slice(0, 120) } : {}),
+      ...(sources.success ? { sources: sources.data } : {}),
+      ...(buttons.success ? { buttons: buttons.data } : {}),
+      ...(refresh.success ? { refresh: refresh.data } : {}),
+      ...(refreshStatus.success ? { refreshStatus: refreshStatus.data } : {}),
+      ...(refreshedAt.success ? { refreshedAt: refreshedAt.data } : {}),
+    },
     sourceData: { coreId: card.id, version: Number(card.version) || 0 },
   } as CoreCard;
 };

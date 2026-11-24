@@ -1,12 +1,16 @@
 import { useEffect, useReducer } from "react";
-import type { CoreBlock, CoreCard, MindNode } from "@vivic/contracts";
+import { isKnownCoreBlock, type CoreBlock, type CoreCard, type KnownCoreBlock, type MindNode } from "@vivic/contracts";
 import { CARD_INNER_HEIGHT } from "./metrics";
 import "./coreCard.css";
 
 /**
- * Draws a Vivic Core card: the same 8 L0 components the phone home screen uses
- * (stats, countdown, progress, stages, list, table, text, links, mindmap).
+ * Draws a Vivic Core card: the same L0 components the phone home screen uses
+ * (sentence, stats, countdown, progress, stages, list, table, text, links, mindmap).
  */
+const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
+// Values written by plugins/space lib/refresh.js: ok | needs_reconnect | limited | failed.
+const REFRESH_STATUS_TEXT: Record<string, string> = { needs_reconnect: "需要重新连接", limited: "额度不足", failed: "更新失败" };
+
 const parseLocal = (date: string) => {
   const [d, t = "23:59"] = date.split(" ");
   const [y, m, day] = d.split("-").map(Number);
@@ -22,12 +26,56 @@ const remaining = (date: string, now = Date.now()) => {
   return { text: `还剩 ${Math.floor(hours / 24)} 天`, tone: hours < 24 * 7 ? "accent" : "neutral" };
 };
 
+export function formatCalendarDay(day: string): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const date = Number(match[3]);
+  const local = new Date(year, month - 1, date);
+  if (local.getFullYear() !== year || local.getMonth() !== month - 1 || local.getDate() !== date) return null;
+  return `${local.getMonth() + 1}月${local.getDate()}日 ${WEEKDAYS[local.getDay()]}`;
+}
+
+export function formatUrlDomain(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.hostname.replace(/^www\./i, "") || null;
+  } catch {
+    return null;
+  }
+}
+
+export function formatRefreshStatus(status?: string | null): string | null {
+  if (!status || status === "ok") return null;
+  return REFRESH_STATUS_TEXT[status] ?? "更新失败";
+}
+
+export function formatRefreshedAt(value?: number | string | null): string | null {
+  if (value === undefined || value === null) return null;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
+  return `${date.getHours()}:${String(date.getMinutes()).padStart(2, "0")} 更新`;
+}
+
 const Title = ({ text }: { text?: string }) => text ? <div className="vivic-core-block-title">{text}</div> : null;
 
 const Block = ({ block }: { block: CoreBlock }) => {
+  if (!isKnownCoreBlock(block)) return null;
   switch (block.type) {
+    case "sentence": return <div className="vivic-core-sentence">
+      <p className="vivic-core-sentence-runs">{block.runs.map((run, i) => <span key={i}
+        className={run.secondary ? "vivic-core-sentence-secondary" : undefined}
+        data-secondary={run.secondary ? "true" : undefined}>{run.text}</span>)}</p>
+      {block.aside ? <p className="vivic-core-sentence-aside vivic-core-muted">{block.aside}</p> : null}
+    </div>;
     case "stats": return <div className="vivic-core-stats">{block.items.map((s, i) => <div key={i} className="vivic-core-stat" data-tone={s.tone}>
-      <span className="vivic-core-stat-value">{s.value}<small>{s.unit}</small></span>
+      <span className="vivic-core-stat-value">
+        {s.value}
+        {s.unit ? <small>{s.unit}</small> : null}
+        {s.suffix ? <span className="vivic-core-stat-suffix">{s.suffix}</span> : null}
+      </span>
       <span className="vivic-core-muted">{s.label}{s.note ? ` · ${s.note}` : ""}</span>
     </div>)}</div>;
     case "countdown": return <div><Title text={block.title} />{block.items.map((c, i) => { const r = remaining(c.date); return <div key={i} className="vivic-core-row">
@@ -65,30 +113,69 @@ function MindMap({ root }: { root: MindNode }) {
   </div>;
 }
 
-function ListBlock({ block }: { block: Extract<CoreBlock, { type: "list" }> }) {
-  return <div><Title text={block.title} /><ul className="vivic-core-list" data-ordered={block.ordered || undefined}>{block.items.map((item, i) => <li key={item.id ?? i} data-done={item.done || undefined}>
-      <span className="vivic-core-check" data-tone={item.tone} aria-hidden="true">{block.ordered ? i + 1 : item.done ? "✓" : ""}</span>
-      <span className="vivic-core-list-body"><span>{item.title}</span>{item.note ? <span className="vivic-core-muted">{item.note}</span> : null}</span>
-      {item.tag ? <span className="vivic-core-pill" data-tone={item.tone}>{item.tag}</span> : item.date ? <span className="vivic-core-pill" data-tone={remaining(item.date).tone}>{remaining(item.date).text}</span> : null}
-    </li>)}</ul>
+function ListBlock({ block }: { block: Extract<KnownCoreBlock, { type: "list" }> }) {
+  if (!block.items.length) {
+    return <div>
+      <Title text={block.title} />
+      {block.empty ? <p className="vivic-core-list-empty vivic-core-muted">{block.empty}</p> : null}
+    </div>;
+  }
+  const showCheck = Boolean(block.ordered || block.items.some(item => typeof item.done === "boolean"));
+  return <div>
+    <Title text={block.title} />
+    <ul className="vivic-core-list" data-ordered={block.ordered || undefined} data-plain={!showCheck || undefined}>{block.items.map((item, i) => {
+      const dayLabel = item.day ? formatCalendarDay(item.day) : null;
+      const domain = item.url ? formatUrlDomain(item.url) : null;
+      const badge = item.tag
+        ? <span className="vivic-core-pill" data-tone={item.tone}>{item.tag}</span>
+        : item.date
+          ? <span className="vivic-core-pill" data-tone={remaining(item.date).tone}>{remaining(item.date).text}</span>
+          : null;
+      const hasRight = Boolean(item.value || dayLabel || badge);
+      return <li key={item.id ?? i} data-done={item.done || undefined}>
+        {showCheck ? <span className="vivic-core-check" data-tone={item.tone} aria-hidden="true">{block.ordered ? i + 1 : item.done ? "✓" : ""}</span> : null}
+        <span className="vivic-core-list-body">
+          <span>{item.title}</span>
+          {item.note ? <span className="vivic-core-muted">{item.note}</span> : null}
+          {item.lines?.map((line, j) => <span key={j} className="vivic-core-list-line vivic-core-muted">{line}</span>)}
+          {domain ? <span className="vivic-core-list-domain vivic-core-muted">{domain}</span> : null}
+        </span>
+        {hasRight ? <span className="vivic-core-list-aside">
+          {item.value ? <span className="vivic-core-list-value" data-tone={item.tone}>{item.value}</span> : null}
+          {dayLabel ? <span className="vivic-core-list-day vivic-core-muted">{dayLabel}</span> : null}
+          {badge}
+        </span> : null}
+      </li>;
+    })}</ul>
   </div>;
 }
 
 export const CoreCardView = ({ card }: { card: CoreCard }) => {
-  const timed = card.displayProps.blocks.some(b => b.type === "countdown" || (b.type === "list" && b.items.some(i => i.date)));
+  const timed = card.displayProps.blocks.some(b => isKnownCoreBlock(b) && (b.type === "countdown" || (b.type === "list" && b.items.some(i => i.date))));
   const [, tick] = useReducer((n: number) => n + 1, 0);
   useEffect(() => {
     if (!timed) return;
     const timer = setInterval(tick, 30_000);
     return () => clearInterval(timer);
   }, [timed]);
+  const sources = card.displayProps.sources;
+  const refreshNotice = formatRefreshStatus(card.displayProps.refreshStatus);
+  const refreshedLabel = formatRefreshedAt(card.displayProps.refreshedAt);
   return (
     <div className="vivic-core-card" style={{ maxHeight: Math.max(56, card.layout.height - CARD_INNER_HEIGHT) }} data-vivic-core-card={card.sourceData.coreId}>
       <div className="vivic-core-head">
-        <span className="vivic-core-title">{card.displayProps.title}</span>
+        <div className="vivic-core-head-main">
+          <span className="vivic-core-title">{card.displayProps.title}</span>
+          {sources?.length ? <span className="vivic-core-sources vivic-core-muted">{sources.map((source, i) => <span key={i}
+            className="vivic-core-source" data-brand={source.brand}>{source.label || source.brand}</span>)}</span> : null}
+        </div>
         {card.displayProps.stale ? <span className="vivic-core-pill" data-tone="orange" title={card.displayProps.stale}>旧数据</span> : null}
       </div>
       {card.displayProps.blocks.map((block, i) => <Block key={i} block={block} />)}
+      {refreshNotice || refreshedLabel ? <div className="vivic-core-footer vivic-core-muted">
+        {refreshNotice ? <span className="vivic-core-refresh-status">{refreshNotice}</span> : null}
+        {refreshedLabel ? <span className="vivic-core-refreshed-at">{refreshedLabel}</span> : null}
+      </div> : null}
     </div>
   );
 };

@@ -16,6 +16,53 @@ describe("Vivic Core mirror", () => {
     expect(coreToRecord({ ...core, blocks: [{ type: "nope" }] })).toBeNull();
   });
 
+  it("accepts new panel blocks, card metadata, empty lists, and mixed unknown blocks", () => {
+    const refreshedAt = new Date(2026, 10, 16, 8, 0).getTime();
+    const panel = {
+      ...core,
+      sources: [{ brand: "calendar", label: "日历" }],
+      buttons: [
+        { kind: "prompt", label: "整理一下", prompt: "帮我整理", compose: true },
+        { kind: "url", label: "查看详情", url: "https://example.com/detail" },
+      ],
+      refresh: {
+        rhythm: "daily",
+        at: "08:00",
+        timezone: "Asia/Shanghai",
+        source: { type: "memory_file", ref: "notes/today.md" },
+        use: "早上看一眼",
+      },
+      refreshStatus: "ok",
+      refreshedAt,
+      blocks: [
+        { type: "sentence", runs: [{ text: "今日晴 " }, { text: "22°C", secondary: true }], aside: "空气优" },
+        { type: "stats", items: [{ label: "气温", value: "22", unit: "°C", suffix: "当前" }] },
+        {
+          type: "list",
+          empty: "暂无安排",
+          items: [{
+            title: "周会",
+            value: "10:00",
+            lines: ["大会议室", "准备演示"],
+            day: "2026-11-16",
+            url: "https://example.com/meeting",
+          }],
+        },
+        { type: "list", empty: "今天没有待办", items: [] },
+        { type: "future_widget", extra: 1 },
+      ],
+    };
+    const record = coreToRecord(panel)!;
+    expect(record).not.toBeNull();
+    expect(CoreCardSchema.safeParse(record).success).toBe(true);
+    expect(record.displayProps.sources).toEqual([{ brand: "calendar", label: "日历" }]);
+    expect(record.displayProps.buttons).toHaveLength(2);
+    expect(record.displayProps.refreshStatus).toBe("ok");
+    expect(record.displayProps.refreshedAt).toBe(refreshedAt);
+    expect(record.displayProps.blocks).toHaveLength(5);
+    expect(coreToRecord({ ...core, blocks: [{ type: "sentence", runs: [] }] })).toBeNull();
+  });
+
   it("parses SSE across chunk boundaries", () => {
     const parse = sseParser();
     expect(parse("event: card\ndata: {\"id\":")).toEqual([]);
