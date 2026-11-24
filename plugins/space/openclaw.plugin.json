@@ -1,0 +1,15 @@
+{
+  "id": "vivic-space",
+  "name": "Vivic Space",
+  "description": "将 OpenClaw 的卡片和字幕显示在已配对的大屏上。",
+  "activation": { "onStartup": true },
+  "contracts": { "tools": ["vivic_card", "vivic_space_pair", "vivic_space_say"] },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "host": { "type": "string", "minLength": 1, "default": "0.0.0.0" },
+      "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 19310 }
+    }
+  }
+}

@@ -1,0 +1,384 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
+import '../scripts/local-sdk.mjs';
+const { default: plugin } = await import('../index.js');
+const { VivicVoiceBridge } = await import('../src/bridge.js');
+const { createRealtimeVoiceBridgeSession, REALTIME_VOICE_AGENT_CONSULT_TOOL: consult } =
+  await import('openclaw/plugin-sdk/realtime-voice');
+const { REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ: pcm, REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ: ulaw } =
+  await import('openclaw/plugin-sdk/realtime-voice-provider');
+
+let provider;
+plugin.register({ registerRealtimeVoiceProvider(value) { provider = value; } });
+
+class FakeSocket extends EventEmitter {
+  constructor(url, options) {
+    super();
+    Object.assign(this, { url, options, frames: [], events: [], bufferedAmount: 0 });
+  }
+  send(data) {
+    if (typeof data === 'string') this.events.push(JSON.parse(data));
+    else this.frames.push(Buffer.from(data));
+  }
+  event(action, data = {}) { this.emit('message', Buffer.from(JSON.stringify({ action, data })), false); }
+  audio(bytes) { this.emit('message', bytes, true); }
+  terminate() { this.terminated = true; this.emit('close', 1006); }
+}
+
+const config = provider.resolveConfig({ rawConfig: { apiKey: 'fixture-key' } });
+
+function fixture(t, extra = {}) {
+  const observed = {};
+  const request = { audioFormat: pcm, tools: [consult], instructions: '请简短回答', ...extra };
+  for (const callback of ['onAudio', 'onEvent', 'onReady', 'onClose', 'onError', 'onToolCall', 'onTranscript',
+    'onClearAudio', 'onResponseDone', 'onMark']) {
+    observed[callback] = [];
+    request[callback] ??= (...args) => observed[callback].push(args);
+  }
+  const bridge = new VivicVoiceBridge(request, config, FakeSocket);
+  t.after(() => bridge.close());
+  const connecting = bridge.connect();
+  const socket = bridge.socket;
+  socket.emit('open');
+  async function ready() {
+    socket.event('session_attached');
+    socket.event('session.updated');
+    await connecting;
+  }
+  return { bridge, socket, connecting, observed, ready };
+}
+
+test('清单、SDK 注册和 Talk 密钥优先级一致', t => {
+  const manifest = JSON.parse(readFileSync(new URL('../openclaw.plugin.json', import.meta.url)));
+  assert.equal(plugin.id, 'vivic-voice');
+  assert.deepEqual(manifest.contracts.realtimeVoiceProviders, [provider.id]);
+  assert.equal(provider.id, 'vivic');
+  assert.equal(provider.label, 'Vivic 语音');
+  assert.deepEqual(provider.capabilities.transports, ['gateway-relay']);
+  const original = process.env.VIVIC_VOICE_KEY;
+  const originalUrl = process.env.VIVIC_VOICE_URL;
+  t.after(() => {
+    if (original === undefined) delete process.env.VIVIC_VOICE_KEY; else process.env.VIVIC_VOICE_KEY = original;
+    if (originalUrl === undefined) delete process.env.VIVIC_VOICE_URL; else process.env.VIVIC_VOICE_URL = originalUrl;
+  });
+  delete process.env.VIVIC_VOICE_KEY;
+  delete process.env.VIVIC_VOICE_URL;
+  const defaults = provider.resolveConfig({ rawConfig: {} });
+  assert.equal(defaults.model, 'duplex-live-1');
+  assert.equal(defaults.url, 'wss://edsionc.top/duplex/v1/realtime');
+  const source = { source: 'env', provider: 'default', id: 'VIVIC_VOICE_KEY' };
+  assert.ok(plugin.configSchema.safeParse({ apiKey: source }).success);
+  assert.throws(() => provider.resolveConfig({ rawConfig: { apiKey: source } }), /unresolved SecretRef/);
+  const cfg = { plugins: { entries: { 'vivic-voice': { config: { apiKey: 'plugin', model: 'plugin-model', voice: '轻声' } } } } };
+  assert.equal(provider.resolveConfig({ cfg, rawConfig: {} }).apiKey, 'plugin');
+  const resolved = provider.resolveConfig({ cfg, rawConfig: { model: 'talk-model', apiKey: 'talk' } });
+  assert.deepEqual(resolved, { model: 'talk-model', voice: '轻声', url: defaults.url, apiKey: 'talk' });
+  assert.equal(provider.isConfigured({ providerConfig: {} }), false);
+  assert.throws(() => provider.createBridge({ providerConfig: {} }), /密钥/);
+  process.env.VIVIC_VOICE_KEY = '  environment  ';
+  process.env.VIVIC_VOICE_URL = '  wss://custom.example/realtime  ';
+  assert.equal(provider.resolveConfig({ rawConfig: {} }).apiKey, 'environment');
+  assert.equal(provider.resolveConfig({ rawConfig: {} }).url, 'wss://custom.example/realtime');
+});
+
+test('握手、鉴权、配置确认和握手前音频缓冲', async t => {
+  const { bridge, socket, connecting, observed } = fixture(t);
+  assert.equal(bridge.connect(), connecting);
+  assert.equal(socket.options.headers.Authorization, 'Bearer fixture-key');
+  assert.equal(socket.url.searchParams.get('model'), config.model);
+  assert.equal(socket.url.searchParams.get('user'), 'vivic-core');
+  assert.deepEqual(socket.events, [{ action: 'attach_session', delegation: { type: 'client' } }]);
+  bridge.sendAudio(Buffer.alloc(2304));
+  socket.event('session.updated');
+  assert.equal(bridge.isConnected(), false);
+  socket.event('session_attached');
+  assert.equal(socket.events[1].action, 'session.update');
+  assert.equal(socket.events[1].session.persona.prompt, '请简短回答');
+  assert.equal(socket.events[1].session.tools[0].name, consult.name);
+  assert.equal(socket.frames.length, 0);
+  socket.event('session.updated');
+  await connecting;
+  assert.equal(observed.onReady.length, 1);
+  assert.equal(socket.frames.length, 2);
+  assert.ok(socket.frames.every(frame => frame.length === 640));
+  bridge.close();
+  assert.deepEqual(observed.onClose, [['completed']]);
+  assert.equal(bridge.isConnected(), false);
+});
+
+for (const format of [pcm, ulaw]) {
+  test(format.encoding + ' 双向转换、分帧、播放回执和响应结束', async t => {
+    const { bridge, socket, ready, observed } = fixture(t, { audioFormat: format });
+    await ready();
+    const input = Buffer.alloc(format.encoding === 'pcm16' ? 24002 : 4001, format.encoding === 'pcm16' ? 0 : 255);
+    for (let i = 0; i < input.length; i += 317) bridge.sendAudio(input.subarray(i, i + 317));
+    assert.equal(socket.frames.length, 24);
+    assert.ok(socket.frames.every(frame => frame.length === 640 && frame.every(byte => byte === 0)));
+    const run = { run_id: 'r', turn_id: 't' };
+    socket.event('response.audio.started', run);
+    socket.event('response.audio.context', { ...run, chunk_id: 'c' });
+    socket.audio(Buffer.alloc(1920)); // 20 ms from voice service
+    const [out, metadata] = observed.onAudio[0];
+    assert.equal(out.length, format.encoding === 'pcm16' ? 960 : 160);
+    assert.ok(out.every(byte => byte === (format.encoding === 'pcm16' ? 0 : 255)));
+    assert.equal(metadata.itemId, 'r');
+    socket.event('response.audio.done', run);
+    socket.event('response.ended', run);
+    assert.deepEqual(observed.onResponseDone, [[{ responseId: 'r', status: 'completed' }]]);
+    assert.ok(!socket.events.some(event => event.action.startsWith('playback.')));
+    const [mark, acknowledge] = observed.onMark[0];
+    acknowledge();
+    bridge.acknowledgeMark(mark);
+    assert.deepEqual(socket.events.slice(-2), [
+      { action: 'playback.chunk.completed', ...run, chunk_id: 'c' },
+      { action: 'playback.completed', ...run },
+    ]);
+  });
+}
+
+test('转写映射、插话截断、晚到的音频和回执不进入下一轮', async t => {
+  const { socket, ready, observed } = fixture(t);
+  await ready();
+  const run = { run_id: 'old', turn_id: 't' };
+  socket.event('input.transcript.updated', { text: '你' });
+  socket.event('input.transcript.updated', { text: '你好' });
+  socket.event('input.transcript.done', { text: '你好' });
+  socket.event('input.transcript.revised', { text: '您好' });
+  socket.event('output.transcript.updated', { ...run, text: '您' });
+  socket.event('response.audio.started', run);
+  socket.event('response.audio.context', { ...run, chunk_id: 'c' });
+  socket.audio(Buffer.alloc(96));
+  socket.event('input.speech.started');
+  socket.event('response.audio.stop', run);
+  socket.audio(Buffer.alloc(96));
+  socket.event('response.interrupted', { ...run, text: '您好' });
+  socket.event('response.ended', run);
+  socket.event('response.audio.context', { ...run, chunk_id: 'late' });
+  socket.audio(Buffer.alloc(96));
+  observed.onMark[0][1]();
+  assert.equal(socket.events.at(-1).action, 'playback.stopped');
+  assert.equal(observed.onAudio.length, 1);
+  assert.deepEqual(observed.onClearAudio, [['barge-in']]);
+  assert.deepEqual(observed.onResponseDone, [[{ responseId: 'old', status: 'cancelled' }]]);
+  assert.deepEqual(observed.onTranscript, [
+    ['user', '你', false], ['user', '好', false], ['user', '你好', true], ['user', '您好', true],
+    ['assistant', '您', false], ['assistant', '您好', true],
+  ]);
+  socket.event('response.audio.started', { run_id: 'new' });
+  socket.event('response.audio.stop', run);
+  socket.audio(Buffer.alloc(96));
+  assert.equal(observed.onAudio[1][1].itemId, 'new');
+});
+
+test('函数调用只执行一次，等结果确认和当前口播结束后继续', async t => {
+  const { bridge, socket, ready, observed } = fixture(t);
+  await ready();
+  const item = { type: 'function_call', call_id: 'f', name: consult.name, arguments: '{"question":"查一下"}' };
+  socket.event('response.function_call_arguments.done', item);
+  socket.event('response.done', { response: { output: [item] } });
+  assert.equal(observed.onToolCall.length, 1);
+  const { callId, args } = observed.onToolCall[0][0];
+  assert.deepEqual(args, { question: '查一下' });
+  socket.event('response.audio.started', { run_id: 'ack' });
+  bridge.submitToolResult(callId, { status: 'working' }, { willContinue: true });
+  bridge.submitToolResult(callId, { answer: '已查到' });
+  const output = socket.events.at(-1);
+  assert.deepEqual(output, { action: 'conversation.item.create', item: {
+    type: 'function_call_output', call_id: 'f', output: '{"answer":"已查到"}',
+  } });
+  socket.event('conversation.item.created', { item: output.item });
+  assert.equal(socket.events.at(-1), output);
+  socket.event('response.ended', { run_id: 'ack' });
+  socket.event('conversation.item.created', { item: output.item });
+  assert.deepEqual(socket.events.filter(event => event.action === 'response.create'), [
+    { action: 'response.create', response: { call_ids: ['f'] } },
+  ]);
+});
+
+test('原生委派使用宿主工具，进度、完成和取消均按调用隔离', async t => {
+  const { bridge, socket, ready, observed } = fixture(t);
+  await ready();
+  const request = { delegation: { id: 'native' }, objective: '看看日程' };
+  socket.event('session.delegation.created', request);
+  socket.event('session.delegation.created', request);
+  assert.equal(observed.onToolCall.length, 1);
+  const call = observed.onToolCall[0][0];
+  assert.equal(call.name, consult.name);
+  assert.deepEqual(call.args, { question: request.objective });
+  bridge.submitToolResult(call.callId, '正在查询', { willContinue: true });
+  bridge.submitToolResult(call.callId, '没有安排');
+  const replies = socket.events.filter(event => event.action === 'session.commentary.append');
+  assert.deepEqual(replies.map(event => [event.delegation_id, event.status, event.content]), [
+    ['native', 'in_progress', '正在查询'], ['native', 'completed', '没有安排'],
+  ]);
+  assert.notEqual(replies[0].event_id, replies[1].event_id);
+  socket.event('session.delegation.created', { ...request, delegation: { id: 'cancel' } });
+  const cancelled = observed.onToolCall.at(-1)[0].callId;
+  socket.event('session.delegation.cancelled', { delegation_id: 'cancel' });
+  assert.deepEqual(observed.onEvent.at(-1)[0], { direction: 'server', type: 'tool.call.cancelled', itemId: cancelled });
+  bridge.submitToolResult(cancelled, '迟到的结果');
+  assert.equal(socket.events.at(-1), replies[1]);
+});
+
+test('未开放的委派和损坏的函数参数都不会执行', async t => {
+  const { socket, observed, ready } = fixture(t, { tools: [] });
+  await ready();
+  socket.event('session.delegation.created', { delegation: { id: 'd' }, objective: '办事' });
+  assert.equal(socket.events.at(-1).status, 'failed');
+  socket.event('response.function_call_arguments.done', { call_id: 'f', name: 'unknown', arguments: '{' });
+  assert.equal(socket.events.at(-1).item.output, '本次请求未能完成');
+  assert.deepEqual(observed.onToolCall, []);
+});
+
+test('握手失败不泄露服务端原文，迟到事件和重复关闭只通知一次', async t => {
+  const { bridge, socket, connecting, observed } = fixture(t);
+  socket.event('session_attached');
+  socket.event('session.updated', { error: { message: 'Bearer private-key' } });
+  await assert.rejects(connecting, /服务出错/);
+  bridge.close();
+  socket.event('session.updated');
+  socket.audio(Buffer.alloc(96));
+  assert.equal(observed.onError.length, 1);
+  assert.doesNotMatch(observed.onError[0][0].message, /private-key/);
+  assert.deepEqual(observed.onClose, [['error']]);
+  assert.deepEqual(observed.onAudio, []);
+});
+
+test('真实 SDK 会话可以注册、收发、处理工具结果并主动打断', async t => {
+  let socket;
+  const outcomes = [], audio = [], clears = [], calls = [];
+  const session = createRealtimeVoiceBridgeSession({
+    provider: { ...provider, createBridge(request) {
+      const bridge = provider.createBridge(request);
+      bridge.Socket = class extends FakeSocket { constructor(...args) { super(...args); socket = this; } };
+      return bridge;
+    } },
+    providerConfig: config, audioFormat: pcm, tools: [consult], markStrategy: 'ack-immediately',
+    audioSink: { sendAudio: buffer => audio.push(buffer), clearAudio: reason => clears.push(reason) },
+    onToolCall(call, owner) { calls.push(call); return owner.submitToolResult(call.callId, '已经办好'); },
+    onResponseDone: outcome => outcomes.push(outcome),
+  });
+  t.after(() => session.close());
+  const connecting = session.connect();
+  socket.emit('open');
+  socket.event('session_attached');
+  socket.event('session.updated');
+  await connecting;
+  socket.event('session.delegation.created', { delegation: { id: 'd' }, objective: '办事' });
+  assert.equal(calls.length, 1);
+  assert.equal(socket.events.at(-1).action, 'session.commentary.append');
+  socket.event('response.audio.started', { run_id: 'a', turn_id: 't' });
+  socket.audio(Buffer.alloc(1920));
+  session.handleBargeIn({ audioPlaybackActive: true });
+  assert.deepEqual(clears, ['barge-in']);
+  assert.equal(outcomes[0].status, 'cancelled');
+  assert.equal(audio.length, 1);
+  await session.close();
+  socket.audio(Buffer.alloc(1920));
+  assert.equal(audio.length, 1);
+});
+
+test('取消已确认的异步函数输出会撤销等待的续说', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { bridge, socket, ready, observed } = fixture(t);
+  await ready();
+  socket.event('response.audio.started', { run_id: 'r' });
+  socket.event('response.function_call_arguments.done', { call_id: 'f', name: consult.name, arguments: { question: '办事' } });
+  bridge.submitToolResult(observed.onToolCall[0][0].callId, '已完成');
+  socket.event('conversation.item.created', { item: { call_id: 'f' } });
+  socket.event('response.function_call.cancel_requested', { call_id: 'f' });
+  t.mock.timers.tick(10_000);
+  socket.event('response.ended', { run_id: 'r' });
+  assert.ok(!socket.events.some(event => event.action === 'response.create'));
+});
+
+test('异步函数输出的等待有十秒上限，静默提交不会触发续说', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { bridge, socket, ready, observed } = fixture(t);
+  await ready();
+  socket.event('response.audio.started', { run_id: 'r' });
+  for (const [id, suppressResponse] of [['spoken', false], ['silent', true]]) {
+    socket.event('response.function_call_arguments.done', { call_id: id, name: consult.name, arguments: { question: '办事' } });
+    bridge.submitToolResult(observed.onToolCall.at(-1)[0].callId, '结果', { suppressResponse });
+    socket.event('conversation.item.created', { item: { call_id: id } });
+  }
+  t.mock.timers.tick(9_999);
+  assert.ok(!socket.events.some(event => event.action === 'response.create'));
+  t.mock.timers.tick(1);
+  assert.deepEqual(socket.events.filter(event => event.action === 'response.create'), [
+    { action: 'response.create', response: { call_ids: ['spoken'] } },
+  ]);
+});
+
+test('握手超时、心跳无响应、远端关闭和连接中主动挂断均能收尾', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  const timeout = fixture(t);
+  t.mock.timers.tick(15_000);
+  await assert.rejects(timeout.connecting, /握手超时/);
+  const lost = fixture(t);
+  await lost.ready();
+  t.mock.timers.tick(15_000);
+  const ping = lost.socket.events.at(-1);
+  assert.equal(ping.action, 'ping');
+  lost.socket.event('pong', { client_timestamp: ping.timestamp });
+  for (let i = 0; i < 3; ++i) t.mock.timers.tick(15_000);
+  assert.match(lost.observed.onError[0][0].message, /心跳/);
+  assert.deepEqual(lost.observed.onClose, [['error']]);
+  const clean = fixture(t);
+  await clean.ready();
+  clean.socket.emit('close', 1000);
+  assert.deepEqual(clean.observed.onClose, [['completed']]);
+  const opening = fixture(t);
+  opening.bridge.close();
+  await assert.rejects(opening.connecting, /已关闭/);
+  await assert.rejects(opening.bridge.connect(), /已关闭/);
+  assert.deepEqual(opening.observed.onClose, [['completed']]);
+});
+
+test('上下行重采样保持可听信号的音高与振幅', async t => {
+  const { bridge, socket, ready, observed } = fixture(t);
+  await ready();
+  const tone = (rate, ms) => {
+    const samples = rate * ms / 1000;
+    const bytes = Buffer.alloc(samples * 2);
+    for (let i = 0; i < samples; i++) bytes.writeInt16LE(Math.round(9000 * Math.sin(2 * Math.PI * 500 * i / rate)), i * 2);
+    return bytes;
+  };
+  const verify = (bytes, rate) => {
+    let crossings = 0, peak = 0, previous = 0;
+    for (let i = 0; i < bytes.length; i += 2) {
+      const sample = bytes.readInt16LE(i);
+      if (previous <= 0 && sample > 0) crossings++;
+      previous = sample;
+      peak = Math.max(peak, Math.abs(sample));
+    }
+    assert.ok(Math.abs(crossings - 500 * bytes.length / (2 * rate)) <= 1);
+    assert.ok(peak > 8500 && peak < 9500);
+  };
+  const mic = tone(24000, 100);
+  for (let i = 0; i < mic.length; i += 277) bridge.sendAudio(mic.subarray(i, i + 277));
+  verify(Buffer.concat(socket.frames), 16000);
+  socket.event('response.audio.started', { run_id: 'r' });
+  socket.audio(tone(48000, 100));
+  verify(observed.onAudio[0][0], 24000);
+});
+
+test('上一轮的迟到停止事件不会清空下一轮已入队的音频', async t => {
+  const { socket, ready, observed } = fixture(t);
+  await ready();
+  for (const run_id of ['old', 'new']) {
+    const data = { run_id, turn_id: 't-' + run_id };
+    socket.event('response.audio.started', data);
+    socket.event('response.audio.context', { ...data, chunk_id: 'c' });
+    socket.audio(Buffer.alloc(1920));
+    if (run_id === 'old') socket.event('response.ended', data);
+  }
+  socket.event('response.interrupted', { run_id: 'old' });
+  assert.equal(observed.onClearAudio.length, 0);
+  observed.onMark[0][1]();
+  observed.onMark[1][1]();
+  assert.equal(socket.events.at(-1).run_id, 'new');
+  assert.equal(socket.events.at(-1).action, 'playback.chunk.completed');
+});

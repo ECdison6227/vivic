@@ -1,0 +1,274 @@
+import { randomUUID } from 'node:crypto';
+import { WebSocket } from 'openclaw/plugin-sdk/websocket-runtime';
+import {
+  createRealtimeVoiceAudioQueue, createStreamingPcmResampler, mulawToPcm,
+  REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ,
+} from 'openclaw/plugin-sdk/realtime-voice-provider';
+import { VivicOutput } from './output.js';
+import { VivicTools } from './tools.js';
+
+const FRAME_BYTES = 640; // 20 ms of mono 16 kHz PCM16
+const connectionError = () => new Error('语音服务连接失败');
+
+// The voice service sends snapshots; the SDK sends partial deltas and replaces them with
+// the full final transcript. A non-prefix rewrite must wait for that final.
+function transcript(request, role, owner, text, final) {
+  if (typeof text !== 'string') return;
+  const previous = owner.partialText ?? '';
+  if (final) {
+    owner.partialText = '';
+    request.onTranscript?.(role, text, true);
+  } else if (text.startsWith(previous) && text.length > previous.length) {
+    owner.partialText = text;
+    request.onTranscript?.(role, text.slice(previous.length), false);
+  }
+}
+
+export class VivicVoiceBridge {
+  constructor(request, config, Socket = WebSocket) {
+    this.request = request;
+    this.config = config;
+    this.Socket = Socket;
+    this.format = request.audioFormat ?? REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ;
+    this.input = createStreamingPcmResampler(this.format.sampleRateHz, 16_000);
+    this.remainder = Buffer.alloc(0);
+    this.pendingAudio = createRealtimeVoiceAudioQueue('reject-newest', () => this.finish(new Error('语音服务待发送音频过多')));
+    this.output = new VivicOutput(request, this.format, event => this.send(event));
+    this.tools = new VivicTools(request, event => this.send(event), () => this.output.start());
+    this.supportsToolResultContinuation = true;
+    // The voice service has no silent completion for a native delegation's commentary.
+    this.supportsToolResultSuppression = false;
+    this.state = 'idle';
+    this.pings = [];
+    this.userTranscript = {};
+  }
+
+  connect() {
+    if (this.state === 'closed') return Promise.reject(new Error('语音服务会话已关闭'));
+    if (this.connection) return this.connection.promise;
+    this.connection = Promise.withResolvers();
+    this.state = 'attaching';
+    try {
+      const url = new URL(this.config.url);
+      if (url.protocol !== 'wss:' && !(url.protocol === 'ws:' && ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname))) {
+        throw new Error('语音服务地址必须使用加密连接，本机回环地址除外');
+      }
+      url.searchParams.set('model', this.config.model);
+      url.searchParams.set('user', 'vivic-core');
+      const socket = this.socket = new this.Socket(url, {
+        headers: { Authorization: 'Bearer ' + this.config.apiKey },
+        maxPayload: 2 ** 21, perMessageDeflate: false,
+      });
+      this.deadline = setTimeout(() => this.finish(new Error('语音服务会话握手超时')), 15_000);
+      socket.on('open', () => this.send({ action: 'attach_session', delegation: { type: 'client' } }));
+      socket.on('message', (raw, binary) => {
+        if (this.state === 'closed') return;
+        try {
+          if (binary) {
+            if (this.isConnected()) this.output.audio(raw);
+          } else {
+            this.receive(JSON.parse(raw.toString()));
+          }
+        } catch {
+          this.finish(new Error('语音服务会话事件处理失败'));
+        }
+      });
+      socket.on('unexpected-response', (req, res) => {
+        const status = res.statusCode;
+        this.finish(new Error(status === 402 ? '语音服务额度不足' :
+          status === 429 ? '语音服务请求过于频繁' : '语音服务拒绝了连接'));
+        res.destroy();
+        req.destroy();
+      });
+      socket.on('error', () => this.finish(connectionError()));
+      socket.on('close', (code) => this.finish(code === 1000 && this.isConnected() ? undefined : connectionError()));
+    } catch {
+      // A WebSocket constructor can include the URL or a header value in its error.
+      this.finish(connectionError());
+    }
+    return this.connection.promise;
+  }
+
+  isConnected() { return this.state === 'ready'; }
+
+  write(payload) {
+    if (this.state === 'closed') return;
+    try {
+      if (this.socket.bufferedAmount + Buffer.byteLength(payload) > 512_000) {
+        this.finish(new Error('语音服务发送积压'));
+        return;
+      }
+      this.socket.send(payload);
+    } catch {
+      this.finish(connectionError());
+    }
+  }
+
+  send(event) { this.write(JSON.stringify(event)); }
+
+  sendAudio(audio) {
+    if (!audio.length || this.state === 'closed') return;
+    if (!this.isConnected()) {
+      this.pendingAudio.enqueue(audio);
+      return;
+    }
+    const pcm = this.format.encoding === 'g711_ulaw' ? mulawToPcm(audio) : audio;
+    const samples = this.input.process(pcm);
+    const bytes = this.remainder.length ? Buffer.concat([this.remainder, samples]) : samples;
+    let offset = 0;
+    for (; offset + FRAME_BYTES <= bytes.length; offset += FRAME_BYTES) {
+      this.write(bytes.subarray(offset, offset + FRAME_BYTES));
+    }
+    this.remainder = Buffer.from(bytes.subarray(offset));
+  }
+
+  receive({ action, data = {} }) {
+    if (action === 'error' || (action === 'session.updated' && data.error)) {
+      this.finish(new Error(/limit|capacity/i.test(data.error?.code ?? data.code ?? '') ?
+        '语音服务请求过于频繁' : '语音服务出错'));
+      return;
+    }
+    if (action === 'session_attached' && this.state === 'attaching') {
+      this.state = 'configuring';
+      const prompt = [this.request.instructions, this.config.voice && ('声音偏好：' + this.config.voice)]
+        .filter(Boolean).join('\n');
+      this.send({ action: 'session.update', session: {
+        persona: { name: 'Vivic', prompt }, tools: this.tools.definitions,
+      } });
+      return;
+    }
+    if (action === 'session.updated' && this.state === 'configuring') {
+      clearTimeout(this.deadline);
+      this.state = 'ready';
+      this.heartbeat = setInterval(() => {
+        if (this.pings.length >= 2) return this.finish(new Error('语音服务心跳超时'));
+        const timestamp = Date.now();
+        this.pings.push(timestamp);
+        this.send({ action: 'ping', timestamp });
+      }, 15_000);
+      for (const audio of this.pendingAudio.drain()) this.sendAudio(audio);
+      if (!this.isConnected()) return;
+      this.connection.resolve();
+      this.request.onReady?.();
+      return;
+    }
+    if (!this.isConnected()) return;
+    switch (action) {
+      case 'pong': {
+        const index = this.pings.indexOf(data.client_timestamp);
+        if (index >= 0) this.pings.splice(0, index + 1);
+        break;
+      }
+      case 'input.speech.started':
+        this.userTranscript.partialText = '';
+        this.output.interrupt();
+        this.request.onEvent?.({ direction: 'server', type: 'input_audio_buffer.speech_started' });
+        break;
+      case 'input.speech.stopped':
+        this.request.onEvent?.({ direction: 'server', type: 'input_audio_buffer.speech_stopped' });
+        break;
+      case 'input.transcript.updated':
+      case 'input.transcript.done':
+        transcript(this.request, 'user', this.userTranscript, data.text, action !== 'input.transcript.updated');
+        break;
+      case 'input.transcript.revised':
+        // A correction can belong to an older utterance while the next one is partial.
+        if (typeof data.text === 'string') this.request.onTranscript?.('user', data.text, true);
+        break;
+      case 'output.transcript.updated':
+      case 'output.transcript.done': {
+        const run = this.output.start(data);
+        if (run && !run.stopped && typeof data.text === 'string') {
+          transcript(this.request, 'assistant', run, data.text, action === 'output.transcript.done');
+          run.finalTranscript = action === 'output.transcript.done' ? data.text : undefined;
+        }
+        break;
+      }
+      case 'response.audio.started':
+        if (this.output.start(data)) this.tools.speaking.add(data.run_id);
+        break;
+      case 'response.audio.context':
+        this.output.context(data);
+        break;
+      case 'response.audio.done':
+        this.output.audioDone(data);
+        break;
+      case 'response.audio.stop':
+        this.output.interrupt(data.run_id);
+        break;
+      case 'response.interrupted':
+      case 'response.ended': {
+        const interrupted = action === 'response.interrupted';
+        const run = this.output.active;
+        if (interrupted && run && (!data.run_id || !run.runId || data.run_id === run.runId) &&
+            typeof data.text === 'string' && data.text !== run.finalTranscript) {
+          this.request.onTranscript?.('assistant', data.text, true);
+        }
+        this.output.end(data, interrupted);
+        this.tools.endSpeech(data.run_id);
+        break;
+      }
+      case 'response.function_call_arguments.done':
+      case 'session.delegation.created':
+        this.tools.receive(data, action === 'session.delegation.created');
+        break;
+      case 'response.done':
+        for (const item of data.response?.output ?? []) {
+          if (item?.type === 'function_call') this.tools.receive(item, false);
+        }
+        break;
+      case 'conversation.item.created':
+        this.tools.acknowledge(data.item);
+        break;
+      case 'response.function_call.cancel_requested':
+        this.tools.cancel(data.call_id, false);
+        break;
+      case 'session.delegation.cancelled':
+        this.tools.cancel(data.delegation?.id ?? data.delegation_id, true);
+        break;
+    }
+  }
+
+  // The voice service owns VAD and accepts PCM frames without media timestamps.
+  setMediaTimestamp() {}
+  acknowledgeMark(mark) { this.output.acknowledge(mark); }
+
+  handleBargeIn() {
+    if (!this.isConnected()) return;
+    this.output.interrupt();
+    if (this.output.active) this.output.end({}, true);
+    else this.request.onEvent?.({ direction: 'server', type: 'response.cancelled' });
+  }
+
+  submitToolResult(callId, result, options) {
+    if (this.isConnected()) this.tools.submit(callId, result, options);
+  }
+
+  sendUserMessage(text, options) {
+    if (options?.toolChoice) throw new Error('语音服务无法强制指定下一次工具调用');
+    if (this.isConnected() && text?.trim()) this.send({
+      action: 'session.commentary.append', event_id: randomUUID(), status: 'completed', content: text,
+    });
+  }
+
+  triggerGreeting(instructions) { this.sendUserMessage(instructions ?? '请简短问候用户。'); }
+
+  close() { this.finish(); }
+
+  finish(error) {
+    if (this.state === 'closed') return;
+    this.state = 'closed';
+    clearTimeout(this.deadline);
+    clearInterval(this.heartbeat);
+    this.pendingAudio.clear();
+    this.tools.close();
+    this.output.close();
+    this.connection?.reject(error ?? new Error('语音服务会话已关闭'));
+    this.socket?.terminate();
+    try {
+      if (error) this.request.onError?.(error);
+    } finally {
+      this.request.onClose?.(error ? 'error' : 'completed');
+    }
+  }
+}

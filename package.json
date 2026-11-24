@@ -1,0 +1,9 @@
+{
+  "name": "vivic",
+  "private": true,
+  "type": "module",
+  "workspaces": ["plugins/*"],
+  "scripts": {
+    "test": "npm test --workspaces --if-present"
+  }
+}

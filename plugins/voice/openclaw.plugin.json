@@ -1,0 +1,32 @@
+{
+  "id": "vivic-voice",
+  "name": "Vivic 语音",
+  "description": "Vivic 实时语音",
+  "contracts": { "realtimeVoiceProviders": ["vivic"] },
+  "configContracts": { "secretInputs": { "paths": [{ "path": "apiKey", "expected": "string" }] } },
+  "uiHints": { "apiKey": { "label": "Vivic 语音密钥", "sensitive": true } },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "apiKey": {
+        "oneOf": [
+          { "type": "string", "minLength": 1 },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source", "provider", "id"],
+            "properties": {
+              "source": { "enum": ["env", "file", "exec", "store"] },
+              "provider": { "type": "string", "minLength": 1 },
+              "id": { "type": "string", "minLength": 1 }
+            }
+          }
+        ]
+      },
+      "model": { "type": "string", "minLength": 1, "default": "duplex-live-1" },
+      "url": { "type": "string", "minLength": 1, "default": "wss://edsionc.top/duplex/v1/realtime" },
+      "voice": { "type": "string", "minLength": 1, "description": "通过角色提示传递的声音偏好" }
+    }
+  }
+}
