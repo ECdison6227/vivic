@@ -21,8 +21,8 @@ const str = (v, max, what, required = true) => {
     return s.length > max ? `${s.slice(0, max - 1)}…` : s || undefined;
 };
 const tone = (v) => TONES.includes(v) ? v : undefined;
-const list = (v, max, what) => {
-    if (!Array.isArray(v) || !v.length)
+const list = (v, max, what, allowEmpty = false) => {
+    if (!Array.isArray(v) || (!allowEmpty && !v.length))
         throw new PanelError(`${what} 需要至少一项`);
     if (v.length > max)
         throw new PanelError(`${what} 最多 ${max} 项，挑最重要的`);
@@ -34,7 +34,7 @@ const obj = (v, what) => {
     return v;
 };
 // Ported from the time.js used by Vivic components.
-function parts(epoch, zone) {
+export function parts(epoch, zone) {
     const f = new Intl.DateTimeFormat('en-US', {
         timeZone: zone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric', weekday: 'short',
     });
@@ -82,7 +82,7 @@ function parseLocal(text, zone = Intl.DateTimeFormat().resolvedOptions().timeZon
     }
     return null;
 }
-function when(v, what, required) {
+function when(v, what, required, zone) {
     if (v === undefined || v === null || v === '') {
         if (required)
             throw new PanelError(`${what} 缺日期`);
@@ -93,10 +93,63 @@ function when(v, what, required) {
         return { at: v.at, allDay: v.allDay === true };
     const text = String(v).trim();
     const dateOnly = /^\d{4}-\d{1,2}-\d{1,2}$/.test(text);
-    const at = parseLocal(dateOnly ? `${text} 23:59` : text);
+    const at = parseLocal(dateOnly ? `${text} 23:59` : text, zone);
     if (at === null)
         throw new PanelError(`${what} 的日期看不懂：${text}，用 "YYYY-MM-DD" 或 "YYYY-MM-DD HH:mm"`);
     return { at, allDay: dateOnly };
+}
+function boolean(v, what) {
+    if (typeof v !== 'boolean') throw new PanelError(what + ' 需要布尔值');
+    return v;
+}
+function literal(v, what) {
+    if (typeof v !== 'string' || !v.trim()) throw new PanelError(what + ' 需要非空文字');
+    return v.trim();
+}
+function urlOf(v) {
+    const url = literal(v, '网址');
+    if (!/^https?:\/\//i.test(url) || !URL.canParse(url)) throw new PanelError('需要完整的 HTTP 或 HTTPS 网址');
+    return url;
+}
+function calendarDay(v) {
+    const match = typeof v === 'string' && /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+    if (!match || !validFields(+match[1], +match[2], +match[3], 0, 0, 0))
+        throw new PanelError('day 需要有效的 YYYY-MM-DD 日期');
+    return v;
+}
+function refreshOf(value) {
+    if (value === null) return null;
+    const { rhythm, at, timezone, source, use } = obj(value, 'refresh');
+    if (!['none', 'hourly', 'daily'].includes(rhythm)) throw new PanelError('refresh.rhythm 无效');
+    if (at !== undefined && (typeof at !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(at)))
+        throw new PanelError('refresh.at 需要 HH:mm');
+    literal(timezone, '时区');
+    try { new Intl.DateTimeFormat('en', { timeZone: timezone }); }
+    catch { throw new PanelError('refresh.timezone 需要有效的时区'); }
+    const { type, ref } = obj(source, 'refresh.source');
+    if (type === 'memory_file') {
+        literal(ref, '文件路径');
+        if (/^(?:[\\/]|[A-Za-z]:)|\0/.test(ref) || ref.split(/[\\/]/).includes('..'))
+            throw new PanelError('文件路径必须在助手工作区内');
+    } else if (type === 'url') urlOf(ref);
+    else throw new PanelError('refresh.source.type 需要 memory_file 或 url');
+    return { rhythm, at, timezone, source: { type, ref }, use: literal(use, '面板用途') };
+}
+export function panelFields(input) {
+    const fields = {};
+    if (input.sources !== undefined) fields.sources = list(input.sources, Infinity, '来源', true).map(s => {
+        const { brand, label } = obj(s, '来源');
+        return { brand: literal(brand, '来源品牌'), label: str(label, 60, '来源名称', false) };
+    });
+    if (input.buttons !== undefined) fields.buttons = list(input.buttons, 2, '按钮', true).map(b => {
+        const { kind, label, url, prompt, compose } = obj(b, '按钮');
+        const name = str(label, 40, '按钮名称');
+        if (kind === 'url') return { kind, label: name, url: urlOf(url) };
+        if (kind === 'prompt') return { kind, label: name, prompt: literal(prompt, '提示词'), compose: boolean(compose, 'compose') };
+        throw new PanelError('按钮 kind 需要 prompt 或 url');
+    });
+    if (input.refresh !== undefined) fields.refresh = refreshOf(input.refresh);
+    return fields;
 }
 function mindmap(raw) {
     let count = 0;
@@ -119,16 +172,23 @@ function mindmap(raw) {
     };
     return read(raw, 1);
 }
-function block(raw, i) {
+function block(raw, i, zone) {
     const b = obj(raw, `第 ${i + 1} 个组件`);
     const where = `第 ${i + 1} 个组件（${String(b.type)}）`;
     const title = str(b.title, 24, `${where}的标题`, false);
-    const items = (max) => list(b.items, max, where).map((x, j) => obj(x, `${where}第 ${j + 1} 项`));
+    const items = (max, allowEmpty) => list(b.items, max, where, allowEmpty).map((x, j) => obj(x, `${where}第 ${j + 1} 项`));
     switch (b.type) {
+        case 'sentence':
+            return { type: 'sentence', runs: list(b.runs, Infinity, '句子片段').map(item => {
+                const { text, secondary } = obj(item, '句子片段');
+                // Spaces at run boundaries are part of the displayed sentence.
+                literal(text, '片段文字');
+                return { text, secondary: secondary === undefined ? undefined : boolean(secondary, 'secondary') };
+            }), aside: str(b.aside, 120, '备注', false) };
         case 'stats':
-            return { type: 'stats', items: items(3).map((x) => ({ label: str(x.label, 12, '指标名'), value: str(x.value, 10, '指标值'), unit: str(x.unit, 6, '单位', false), note: str(x.note, 20, '说明', false), tone: tone(x.tone) })) };
+            return { type: 'stats', items: items(3).map((x) => ({ label: str(x.label, 12, '指标名'), value: str(x.value, 10, '指标值'), unit: str(x.unit, 6, '单位', false), note: str(x.note, 20, '说明', false), suffix: str(x.suffix, 20, '后缀', false), tone: tone(x.tone) })) };
         case 'countdown':
-            return { type: 'countdown', title, items: items(4).map((x) => ({ label: str(x.label, 20, '倒计时名称'), date: when(x.date, where, true), note: str(x.note, 30, '说明', false) })) };
+            return { type: 'countdown', title, items: items(4).map((x) => ({ label: str(x.label, 20, '倒计时名称'), date: when(x.date, where, true, zone), note: str(x.note, 30, '说明', false) })) };
         case 'progress':
             return {
                 type: 'progress', title, items: items(6).map((x) => {
@@ -142,12 +202,12 @@ function block(raw, i) {
             return {
                 type: 'stages', title, items: items(6).map((x) => {
                     const state = ['done', 'current', 'todo', 'blocked'].includes(x.state) ? x.state : 'todo';
-                    return { label: str(x.label, 10, '阶段名'), state, date: when(x.date, where, false), note: str(x.note, 30, '说明', false) };
+                    return { label: str(x.label, 10, '阶段名'), state, date: when(x.date, where, false, zone), note: str(x.note, 30, '说明', false) };
                 }),
             };
         case 'list': {
             const ids = new Set();
-            return { type: 'list', title, ordered: b.ordered === true || undefined, items: items(12).map((x) => {
+            return { type: 'list', title, empty: str(b.empty, 80, '空清单说明', false), ordered: b.ordered === true || undefined, items: items(12, true).map((x) => {
                     if (x.id !== undefined && (typeof x.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(x.id)))
                         throw new PanelError('清单项 id 需要 1～64 个字母、数字、下划线或短横线');
                     if (x.id !== undefined) {
@@ -155,7 +215,10 @@ function block(raw, i) {
                             throw new PanelError('同一清单内的条目 id 不能重复');
                         ids.add(x.id);
                     }
-                    return { id: x.id, title: str(x.title, 40, '条目'), note: str(x.note, 80, '说明', false), tag: str(x.tag, 8, '标签', false), tone: tone(x.tone), date: when(x.date, where, false), done: typeof x.done === 'boolean' ? x.done : undefined };
+                    return { id: x.id, title: str(x.title, 40, '条目'), note: str(x.note, 80, '说明', false), tag: str(x.tag, 8, '标签', false), tone: tone(x.tone), date: when(x.date, where, false, zone), done: typeof x.done === 'boolean' ? x.done : undefined,
+                        value: str(x.value, 80, '右侧文字', false),
+                        lines: x.lines === undefined ? undefined : list(x.lines, Infinity, '副行', true).map(line => literal(line, '副行文字')),
+                        day: x.day === undefined ? undefined : calendarDay(x.day), url: x.url === undefined ? undefined : urlOf(x.url) };
                 }) };
         }
         case 'table': {
@@ -186,17 +249,17 @@ function block(raw, i) {
                 }),
             };
         default:
-            throw new PanelError(`没有「${String(b.type)}」这种组件，只能用 stats / countdown / progress / stages / list / table / text / links / mindmap`);
+            throw new PanelError(`没有「${String(b.type)}」这种组件，只能用 sentence / stats / countdown / progress / stages / list / table / text / links / mindmap`);
     }
 }
-function validateBlocks(raw) {
+function validateBlocks(raw, zone) {
     const value = typeof raw === 'string' ? (() => { try {
         return JSON.parse(raw);
     }
     catch {
         throw new PanelError('blocks 不是合法的 JSON');
     } })() : raw;
-    return list(value, 6, '面板组件').map((value, index) => block(value, index));
+    return list(value, 6, '面板组件').map((value, index) => block(value, index, zone));
 }
 function checklistItems(blocks) {
     return blocks.flatMap(b => b.type === 'list' && !b.ordered && b.items.some(item => typeof item.done === 'boolean') ? b.items : []);
@@ -207,7 +270,8 @@ function identifyChecklistItems(blocks, previous = []) {
     const old = checklistItems(previous);
     const used = new Set(blocks.flatMap(b => b.type === 'list' ? b.items.flatMap(item => item.id ? [item.id] : []) : []));
     const sameDetails = (left, right) => left.title === right.title &&
-        left.note === right.note && left.tag === right.tag && left.date?.at === right.date?.at && left.date?.allDay === right.date?.allDay;
+        left.note === right.note && left.tag === right.tag && left.date?.at === right.date?.at && left.date?.allDay === right.date?.allDay &&
+        left.day === right.day && left.url === right.url;
     const identified = new Map();
     for (const item of items) {
         if (item.id)
@@ -243,7 +307,7 @@ function sanitizeReplyBlocks(blocks) {
             }
             case 'list': {
                 const items = block.items.filter(item => !isSourceLabel(item.title) && !isSourceLine(item.title)).map(item => ({ ...item, tone: undefined }));
-                return items.length ? [{ ...block, items }] : [];
+                return items.length || block.empty ? [{ ...block, items }] : [];
             }
             case 'links': {
                 const items = block.items.filter(item => !isSourceLabel(item.title));
@@ -256,9 +320,9 @@ function sanitizeReplyBlocks(blocks) {
         }
     });
 }
-function checkBlocks(raw, kind) {
+function checkBlocks(raw, kind, zone) {
     try {
-        const validated = validateBlocks(raw);
+        const validated = validateBlocks(raw, zone);
         const blocks = kind === 'reply' ? sanitizeReplyBlocks(validated) : validated;
         if (!blocks.length)
             throw new PanelError('回复卡片需要至少一个有内容的组件');
@@ -319,6 +383,6 @@ function identifyCardLists(blocks, type, data, previous = []) {
     return identifyChecklistItems(blocks, previous);
 }
 
-export function cardBlocks(raw, kind, type, data, previous = []) {
-    return identifyCardLists(todoBlocks(checkBlocks(raw, kind), type), type, data, previous);
+export function cardBlocks(raw, kind, type, data, previous = [], zone) {
+    return identifyCardLists(todoBlocks(checkBlocks(raw, kind, zone), type), type, data, previous);
 }

@@ -5,6 +5,7 @@ import { SpaceError } from './errors.js';
 import { openCards } from './cards.js';
 import { openPairing } from './pairing.js';
 import { eventStream } from './streams.js';
+import { createPanelRefresh, isRefreshSession, panelReceipt } from './refresh.js';
 
 const health = { ok: true, app: 'vivicloud', version: '0.1.0' };
 function json(res, value, status = 200) {
@@ -55,7 +56,7 @@ function* replayCards(feed) {
     yield ['ready', { version: feed.version }];
 }
 
-export async function createSpace({ stores, onCardChange, logger = console,
+export async function createSpace({ stores, onCardChange, panelHost, logger = console,
     clock = { now: Date.now, setInterval, clearInterval },
     staticRoot = fileURLToPath(new URL('../space/', import.meta.url)) }) {
     const clients = new Set(), screens = new Map(), requests = new Map();
@@ -80,7 +81,7 @@ export async function createSpace({ stores, onCardChange, logger = console,
         }
     }
 
-    let cards, pairing;
+    let cards, pairing, panels, panelTimer;
     try {
         cards = await openCards(stores.cards, changed, now);
         pairing = await openPairing(stores.devices, id => {
@@ -88,6 +89,9 @@ export async function createSpace({ stores, onCardChange, logger = console,
             screens.delete(id);
         }, now);
         await cards.sweep();
+        panels = createPanelRefresh(cards, panelHost, now);
+        panelTimer = clock.setInterval(() => panels.tick().catch(error => { if (!closing) logger.error(error); }), 60_000);
+        panelTimer.unref();
         timer = clock.setInterval(() => cards.sweep().catch(error => logger.error(error)), 10 * 60_000);
         timer.unref();
     } catch (error) {
@@ -216,6 +220,8 @@ export async function createSpace({ stores, onCardChange, logger = console,
         async close() {
             closing = true;
             clock.clearInterval(timer);
+            clock.clearInterval(panelTimer);
+            panels.stop();
             for (const client of clients) client.close();
             for (const res of requests.values()) res.destroy();
             await Promise.allSettled(requests.keys());
@@ -227,11 +233,13 @@ export async function createSpace({ stores, onCardChange, logger = console,
             running();
             return cards.write(action, input, { app: 'phone', assertCurrent, mainOnly: true });
         },
-        async editCard(input) {
+        refreshPanel(id) { running(); return panels.refreshNow(id); },
+        async editCard(input, context = {}) {
             running();
-            const card = await cards.write(input.action, { ...input, kind: input.kind ?? 'reply' });
+            if (isRefreshSession(context.sessionKey)) return panels.stage(context.sessionKey, input);
+            const card = await cards.write(input.action, { ...input, kind: input.kind ?? 'reply' }, { agentId: context.agentId });
             if (!card) throw new SpaceError(404, '卡片不存在');
-            return { id: card.id };
+            return { id: card.id, ...(input.action === 'create' && card.status === 'active' && card.pinned && { receipt: panelReceipt(card) }) };
         },
         approve(input) { running(); return pairing.approve(input); },
         createInvite(input) { running(); return pairing.invite(input); },

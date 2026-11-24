@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { cardBlocks, checkRich } from './blocks.js';
+import { cardBlocks, checkRich, panelFields } from './blocks.js';
 import { writeQueue } from './storage.js';
 import { SpaceError } from './errors.js';
 
@@ -10,13 +10,17 @@ export function isMainCard(card) {
     return card?.projectId == null;
 }
 
+function isPanel(card) {
+    return isMainCard(card) && card?.status === 'active' && card.pinned && card.refresh;
+}
+
 function titleOf(value) {
     if (typeof value !== 'string' || !value.trim()) throw new SpaceError(400, '需要标题');
     return value.trim().slice(0, 60);
 }
 
 function checkedFields(input, previous) {
-    const fields = {};
+    const fields = panelFields(input);
     if (input.ref !== undefined && (typeof input.ref !== 'string' || !input.ref.trim() || input.ref.length > 100))
         throw new SpaceError(400, 'ref 需要非空字符串，最长 100 个字符');
     for (const key of ['pinned', 'saved']) {
@@ -35,11 +39,11 @@ function checkedFields(input, previous) {
     return fields;
 }
 
-function outward({ manuallyActive, lastCompletion, ...card }) {
+function outward({ manuallyActive, lastCompletion, refreshHash, refreshAgentId, refreshSince, ...card }) {
     if (manuallyActive) card.expiresAt = null;
     if (card.status !== 'deleted') return card;
-    const { icon, type, data, ...rest } = card;
-    return { ...rest, title: '', blocks: [] };
+    const { icon, type, data, sources, buttons, refreshStatus, refreshedAt, ...rest } = card;
+    return { ...rest, ...(rest.refresh !== undefined && { refresh: null }), title: '', blocks: [] };
 }
 
 // Old Core used Task.status and Task.updated_at (milliseconds). With native
@@ -104,7 +108,7 @@ export async function openCards(store, publish, now) {
         return card;
     }
 
-    function make(input, app) {
+    function make(input, app, agentId) {
         const kind = input.kind;
         if (!kinds.includes(kind)) throw new SpaceError(400, 'kind 只能是 reply / task / pinned / doc');
         if (!isMainCard(input)) throw new SpaceError(400, '卡片需属于主对话');
@@ -114,19 +118,20 @@ export async function openCards(store, publish, now) {
         const fields = checkedFields(input, previous);
         if (previous && previous.status !== 'deleted') return previous;
         const at = now();
-        const { type, data, icon, pinned = kind === 'pinned', saved = kind === 'doc' } = { ...previous, ...fields };
+        const { type, data, icon, pinned = kind === 'pinned', saved = kind === 'doc', sources, buttons, refresh = null } = { ...previous, ...fields };
         return {
             id: previous?.id ?? 'c_' + randomBytes(9).toString('base64url'), projectId: null, kind,
             title: titleOf(input.title), icon, type, data,
-            blocks: cardBlocks(input.blocks, kind, type, data, previous?.blocks), pinned, saved,
-            refresh: null, stale: null, status: 'active', origin: { app, ref: ref ?? null },
+            blocks: cardBlocks(input.blocks, kind, type, data, previous?.blocks, refresh?.timezone), pinned, saved,
+            sources, buttons, refresh, refreshAgentId: agentId ?? previous?.refreshAgentId, refreshSince: refresh ? at : undefined,
+            stale: null, status: 'active', origin: { app, ref: ref ?? null },
             createdAt: previous?.createdAt ?? at, updatedAt: at,
             ...(kind === 'task' ? taskTiming(data, at, previous?.kind === 'task' ? previous : undefined)
                 : { expiresAt: kind === 'reply' ? at + day : null }),
         };
     }
 
-    function change(action, input) {
+    function change(action, input, agentId) {
         if (typeof input.id !== 'string' || !input.id) throw new SpaceError(400, '需要卡片 id');
         const card = rows.get(input.id);
         if (!card?.status || card.status === 'deleted') {
@@ -145,10 +150,20 @@ export async function openCards(store, publish, now) {
         if (input.blocks !== undefined || input.type !== undefined) {
             const { type = card.type, data = card.data } = patch;
             const { blocks = card.blocks } = input;
-            patch.blocks = cardBlocks(blocks, card.kind, type, data, card.blocks);
+            const refresh = patch.refresh === undefined ? card.refresh : patch.refresh;
+            patch.blocks = cardBlocks(blocks, card.kind, type, data, card.blocks, refresh?.timezone);
         }
         if (!Object.keys(patch).length) return card;
         const at = now();
+        const refreshAgentId = agentId ?? card.refreshAgentId;
+        if (input.refresh !== undefined && (JSON.stringify(card.refresh) !== JSON.stringify(patch.refresh) || refreshAgentId !== card.refreshAgentId)) {
+            patch.refreshSince = at;
+            if (refreshAgentId !== card.refreshAgentId || JSON.stringify(card.refresh?.source) !== JSON.stringify(patch.refresh?.source) ||
+                card.refresh?.use !== patch.refresh?.use) {
+                patch.refreshHash = patch.refreshStatus = patch.refreshedAt = undefined;
+            }
+            patch.refreshAgentId = refreshAgentId;
+        }
         if (card.kind === 'task' && input.data !== undefined) Object.assign(patch, taskTiming(patch.data, at, card));
         if (patch.status === 'active' && card.status === 'archived') patch.manuallyActive = true;
         if (patch.status === 'archived') patch.manuallyActive = undefined;
@@ -170,13 +185,13 @@ export async function openCards(store, publish, now) {
     }
 
     return {
-        write(action, input, { app = 'openclaw', assertCurrent, mainOnly = false } = {}) {
+        write(action, input, { app = 'openclaw', assertCurrent, mainOnly = false, agentId } = {}) {
             if (!['create', 'update', 'delete'].includes(action)) throw new SpaceError(400, '请选择新建、更新或删除');
             return queue.run(() => {
                 assertCurrent?.();
                 if (mainOnly && (!isMainCard(input) || !isMainCard(rows.get(input.id))))
                     throw new SpaceError(404, '卡片不存在');
-                const card = action === 'create' ? make(input, app) : change(action, input);
+                const card = action === 'create' ? make(input, app, agentId) : change(action, input, agentId);
                 if (!card) return null;
                 if (rows.get(card.id) === card) return outward(card);
                 return commit(card, assertCurrent);
@@ -185,6 +200,32 @@ export async function openCards(store, publish, now) {
         get(id) {
             const row = rows.get(id);
             return row && outward(row);
+        },
+        panels() {
+            return [...rows.values()].filter(isPanel);
+        },
+        panel(id) {
+            const card = rows.get(id);
+            if (!isPanel(card))
+                throw new SpaceError(404, '没有可刷新的固定面板');
+            return card;
+        },
+        prepareRefresh(card, input) {
+            return change('update', { ...input, id: card.id, expectedVersion: card.version });
+        },
+        finishRefresh(card, staged, refreshStatus, hash, assertCurrent) {
+            return queue.run(async () => {
+                assertCurrent();
+                if (rows.get(card.id) !== card) throw new SpaceError(409, '面板已被改动，本次刷新已放弃');
+                if (!staged && refreshStatus === 'ok' && card.refreshStatus === 'ok' && hash === card.refreshHash) {
+                    // Advance scheduling without creating another client-visible snapshot.
+                    const row = { ...card, refreshSince: now() };
+                    await store.register(card.id, row, { assertCurrent });
+                    rows.set(card.id, row);
+                    return outward(row);
+                }
+                return commit({ ...(staged ?? card), refreshStatus, refreshedAt: now(), refreshHash: hash }, assertCurrent);
+            });
         },
         feed,
         list(since, mainOnly) {

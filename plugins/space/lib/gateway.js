@@ -1,18 +1,20 @@
 import { join } from 'node:path';
 import { createSpace } from './server.js';
 import { isMainCard } from './cards.js';
+import { createRefreshHost } from './refresh-host.js';
 import { pluginStores } from './storage.js';
 import { SpaceError } from './errors.js';
 import { spacePath } from './display.js';
 import manifest from '../openclaw.plugin.json' with { type: 'json' };
 
-export function registerSpaceGateway(api, clock) {
+export function registerSpaceGateway(api, clock, refreshHost = createRefreshHost) {
     let space;
     api.registerService({
         id: manifest.id,
         async start(ctx) {
             space = await createSpace({
                 stores: pluginStores(api.runtime.state), logger: ctx.logger, clock,
+                panelHost: refreshHost(api, ctx),
                 staticRoot: api.rootDir && join(api.rootDir, 'space'),
                 onCardChange(row) {
                     if (isMainCard(row))

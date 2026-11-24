@@ -1,37 +1,59 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { join } from 'node:path';
 import { duplexPair } from 'node:stream';
 import { runInNewContext } from 'node:vm';
 import { registerSpaceGateway } from '../lib/gateway.js';
+import { createRefreshHost } from '../lib/refresh-host.js';
+import { registerSpaceTools } from '../lib/tools.js';
 import { localStores } from '../lib/storage.js';
 
 const directory = await mkdtemp(join(process.cwd(), '.vivic-selftest-'));
 const sockets = new Set();
 const methods = new Map(), notices = [];
 const day = 86_400_000;
-let at = Date.now(), tick, service, route, stores, space;
+let at = Date.now(), service, route, stores, space;
+const timers = new Map(), tools = new Map();
+const tick = () => timers.get(10 * 60_000)();
+const panelTick = () => timers.get(60_000)();
 const clock = {
     now: () => at,
     setInterval(fn, delay) {
-        assert.equal(delay, 10 * 60_000);
-        assert.equal(tick, undefined);
-        tick = fn;
-        return { unref() {} };
+        assert.ok(!timers.has(delay));
+        timers.set(delay, fn);
+        return { delay, unref() {} };
     },
-    clearInterval() { tick = undefined; },
+    clearInterval(timer) { timers.delete(timer.delay); },
 };
-const getSpace = registerSpaceGateway({
+let beforeTool, onRun, onWait, onRead;
+const pluginApi = {
     registerService(value) { service = value; },
     registerHttpRoute(value) { assert.equal(route, undefined); route = value; },
     registerGatewayMethod(name, handler, options) {
         assert.ok(!methods.has(name));
         methods.set(name, { handler, ...options });
     },
-    runtime: { state: { openKeyedStoreV2: ({ namespace }) => stores[namespace] } },
-}, clock);
+    registerTool(tool, options) { tools.set(options?.name ?? tool.name, tool); },
+    on(name, hook) { assert.equal(name, 'before_tool_call'); beforeTool = hook; },
+    runtime: {
+        state: { openKeyedStoreV2: ({ namespace }) => stores[namespace] },
+        agent: { resolveAgentTimeoutMs: () => 30_000 },
+        subagent: { run: params => onRun(params), waitForRun: params => onWait(params) },
+    },
+};
+const getSpace = registerSpaceGateway(pluginApi, clock, (api, ctx) => ({
+    ...createRefreshHost(api, ctx), defaultAgentId: () => 'main', readSource: (...args) => onRead(...args),
+}));
+registerSpaceTools(pluginApi, getSpace);
+async function useTool(name, input, context = {}) {
+    const registered = tools.get(name);
+    const tool = typeof registered === 'function' ? registered(context) : registered;
+    const result = await tool.execute('selftest', input);
+    assert.deepEqual(JSON.parse(result.content[0].text), result.details);
+    return result.details;
+}
 
 // The host owns this HTTP parser. The plugin only supplies its registered
 // handler. In-memory sockets exercise streaming without opening a network port.
@@ -57,7 +79,7 @@ async function start() {
 }
 async function stop() {
     await service.stop();
-    assert.equal(tick, undefined);
+    assert.equal(timers.size, 0);
     for (const socket of sockets) socket.destroy();
     stores?.close();
     stores = space = undefined;
@@ -245,6 +267,233 @@ async function testCardFields() {
     const repaired = await rpc('create', { ...restore, saved: false });
     assert.equal(repaired.card.id, card.id);
     assert.equal(repaired.card.saved, false);
+}
+
+const refresh = { rhythm: 'daily', at: '08:00', timezone: 'Asia/Shanghai',
+    source: { type: 'memory_file', ref: 'todos.md' }, use: '只看一眼还有哪些待办' };
+const panelBlocks = [
+    { type: 'sentence', runs: [{ text: '今天 ' }, { text: '休息', secondary: true }], aside: '周末' },
+    { type: 'stats', items: [{ label: '未完成', value: '0', suffix: '当前' }] },
+    { type: 'list', items: [{ title: '官网', value: '开放', lines: ['上午', '下午'], day: '2028-02-29', url: 'https://example.org/' }] },
+    { type: 'list', items: [], empty: '已全部完成' },
+];
+const sources = [{ brand: 'calendar', label: '日历' }];
+const buttons = [
+    { kind: 'prompt', label: '新待办', prompt: '添加待办', compose: true },
+    { kind: 'url', label: '官网', url: 'https://example.org/' },
+];
+
+async function testPanelFields() {
+    const base = { kind: 'pinned', title: '面板字段', blocks: panelBlocks, sources, buttons, refresh, ref: 'panel-fields' };
+    const guide = tools.get('vivic_card')({}).description;
+    for (const word of ['subject', 'use', 'rhythm', '在建', '回执']) assert.ok(guide.includes(word));
+    for (const patch of [
+        { blocks: [{ type: 'sentence', runs: [] }] },
+        { blocks: [{ type: 'sentence', runs: [{ text: 'a', secondary: 'yes' }] }] },
+        { blocks: [{ type: 'stats', items: [{ label: '值', value: '1', suffix: {} }] }] },
+        ...[{ day: '2027-02-29' }, { day: '2026-1-1' }, { lines: [42] }, { url: 'javascript:void(0)' }]
+            .map(fields => ({ blocks: [{ type: 'list', items: [{ title: '行', ...fields }] }] })),
+        { sources: [{ label: '缺品牌' }] }, { buttons: [...buttons, buttons[0]] },
+        { buttons: [{ ...buttons[0], compose: 'true' }] }, { buttons: [{ ...buttons[1], url: 'file:///tmp/a' }] },
+        { buttons: [{ ...buttons[0], kind: 'other' }] }, { refresh: { ...refresh, timezone: 'Somewhere/Invalid' } },
+        { refresh: { ...refresh, at: '25:00' } }, { refresh: { ...refresh, rhythm: 'weekly' } },
+        { refresh: { ...refresh, source: { type: 'memory_file', ref: '../outside' } } },
+        { refresh: { ...refresh, source: { type: 'url', ref: '/relative' } } },
+        { refresh: { ...refresh, use: ' ' } },
+    ]) await rpc('create', { ...base, ...patch }, paired, 400);
+
+    const { card } = await rpc('create', base);
+    for (const field of ['blocks', 'sources', 'buttons', 'refresh']) assert.deepEqual(card[field], base[field]);
+    const grant = await post('/space/api/display/pair/redeem', { invite: space.createInvite({}).invite });
+    const readHttp = async () => (await get('/space/api/cards?since=' + (card.version - 1), grant.token)).cards.find(c => c.id === card.id);
+    assert.deepEqual(await readHttp(), card);
+    const { card: kept } = await rpc('patch', { id: card.id, title: '改标题' });
+    assert.deepEqual(kept.refresh, refresh);
+    assert.deepEqual(kept.buttons, buttons);
+    await rpc('patch', { id: card.id, buttons: [...buttons, buttons[0]] }, paired, 400);
+    const url = { ...refresh, source: { type: 'url', ref: buttons[1].url } };
+    const { card: changed } = await rpc('patch', { id: card.id, refresh: url, buttons: [], sources: [] });
+    assert.deepEqual(await readHttp(), changed);
+    await rpc('delete', { id: card.id });
+    const deleted = await readHttp();
+    assert.equal(deleted.refresh, null);
+    for (const key of ['sources', 'buttons', 'refreshedAt', 'refreshStatus']) assert.ok(!(key in deleted));
+    const { card: restored } = await rpc('create', { kind: 'pinned', title: '恢复', blocks: panelBlocks, ref: base.ref });
+    assert.equal(restored.id, card.id);
+    assert.deepEqual(restored.refresh, url);
+    assert.deepEqual(restored.buttons, []);
+    await rpc('patch', { id: card.id, refresh: null });
+}
+
+async function testRefreshEngine() {
+    const previousZone = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    try {
+        at = Date.parse('2027-01-07T23:58:00Z');
+        assert.equal(new Date(at).getHours(), 18);
+        const countdown = { type: 'countdown', items: [{ label: '截止', date: '2027-01-10' }] };
+        const base = { title: '待办', action: 'create', kind: 'pinned', blocks: [...panelBlocks, countdown], refresh };
+        const worker = { agentId: 'planner' };
+        const { id, receipt } = await useTool('vivic_card', base, worker);
+        assert.match(receipt, /已上首页.*08:00.*Asia\/Shanghai.*有变化/);
+        const read = async () => (await rpc('list')).cards.find(c => c.id === id);
+        assert.deepEqual((await read()).blocks.at(-1).items[0].date, { allDay: true, at: Date.parse('2027-01-10T15:59:00Z') });
+        const immediate = () => useTool('vivic_panel_refresh', { id });
+        const path = join(directory, refresh.source.ref);
+        let runs = 0, reads = 0, lastSession, outcome = 'ok', onStage;
+        onRead = async (source, agentId) => {
+            assert.equal(agentId, worker.agentId);
+            reads++;
+            if (source.type === 'url') throw Object.assign(new Error('需要认证'), { status: 401 });
+            assert.deepEqual(source, refresh.source);
+            return readFile(path);
+        };
+        onRun = async params => {
+            params.assertCurrent();
+            const payload = JSON.parse(params.message);
+            assert.equal(payload.id, id);
+            assert.equal(payload.use, refresh.use);
+            assert.match(params.extraSystemPrompt, /仅调用一次 vivic_card/);
+            assert.deepEqual(params.toolsAlsoAllow, ['vivic_card']);
+            assert.equal(params.lane, 'subagent');
+            assert.equal(params.deliver, false);
+            assert.match(params.sessionKey, /^agent:planner:subagent:vivic-panel-/);
+            const context = { sessionKey: params.sessionKey };
+            assert.equal(beforeTool({ toolName: 'vivic_panel_refresh' }, context).block, true);
+            assert.equal(beforeTool({ toolName: 'vivic_card' }, context), undefined);
+            const update = { id, action: 'update', blocks: [{ type: 'text', text: payload.content }] };
+            await assert.rejects(useTool('vivic_card', { ...update, id: 'other' }, context), /指定的面板/);
+            await assert.rejects(useTool('vivic_card', { ...update, action: 'delete' }, context), /指定的面板/);
+            if (outcome !== 'no-tool') await useTool('vivic_card', update, context);
+            lastSession = context;
+            if (onStage) await onStage();
+            return { runId: 'run-' + ++runs };
+        };
+        let waiting = true;
+        onWait = ({ runId }) => {
+            assert.equal(runId, 'run-' + runs);
+            if (waiting) {
+                waiting = false;
+                return { status: 'pending', timeoutPhase: 'queue' };
+            }
+            return outcome === 'ok' || outcome === 'no-tool' ? { status: 'ok' } : { status: 'error', error: outcome };
+        };
+        await writeFile(path, '第一版');
+        at += 60_000; // 上海 07:59
+        await panelTick();
+        assert.equal(reads, 0);
+        at += 60_000; // 上海 08:00，美东前一晚 19:00
+        await panelTick();
+        assert.equal(runs, 1);
+        const first = await read();
+        assert.equal(first.blocks[0].text, '第一版');
+        assert.equal(first.refreshedAt, at);
+        assert.equal(first.refreshStatus, 'ok');
+        assert.equal(stores.cards.entries().find(row => row.key === id).value.refreshHash,
+            createHash('sha256').update('第一版').digest('hex'));
+        for (const field of ['refreshHash', 'refreshAgentId', 'refreshSince']) assert.ok(!(field in first));
+        await panelTick();
+        assert.equal(reads, 1);
+        await stop();
+        await start();
+        at += day;
+        await panelTick();
+        assert.equal(reads, 2);
+        assert.equal(runs, 1);
+        assert.deepEqual(await read(), first);
+        await writeFile(path, '第二版');
+        const results = await Promise.all([immediate(), immediate()]);
+        assert.equal(results.filter(r => r.updated).length, 1);
+        assert.equal(runs, 2);
+        assert.equal((await read()).blocks[0].text, '第二版');
+
+        await rpc('patch', { id, refresh: { ...refresh, rhythm: 'hourly', at: '09:15' } });
+        await writeFile(path, '第三版');
+        at += 14 * 60_000;
+        await panelTick();
+        assert.equal(runs, 2);
+        at += 60_000;
+        outcome = '429 quota exhausted';
+        await panelTick();
+        assert.equal(runs, 3);
+        let current = await read();
+        assert.equal(current.refreshStatus, 'limited');
+        assert.equal(current.refreshedAt, at);
+        assert.equal(current.blocks[0].text, '第二版');
+        for (const error of ['no-tool', 'stopped']) {
+            outcome = error;
+            assert.equal((await immediate()).refreshStatus, 'failed');
+            assert.equal((await read()).blocks[0].text, '第二版');
+        }
+        outcome = 'ok';
+        assert.equal((await immediate()).updated, true);
+        assert.equal((await read()).blocks[0].text, '第三版');
+        await assert.rejects(useTool('vivic_card', { id, action: 'update', blocks: panelBlocks }, lastSession), /指定的面板/);
+
+        // A foreground change wins even if the worker has already submitted its tool update.
+        await writeFile(path, '第四版');
+        onStage = () => rpc('patch', { id, blocks: [{ type: 'text', text: '手动编辑' }] });
+        await assert.rejects(immediate(), /面板已被改动/);
+        onStage = undefined;
+        assert.equal((await read()).blocks[0].text, '手动编辑');
+        await rpc('patch', { id, refresh: { ...refresh, rhythm: 'none', source: { type: 'url', ref: 'https://example.org/' } } });
+        const lastRead = reads;
+        at += 2 * day;
+        await panelTick();
+        assert.equal(reads, lastRead);
+        assert.equal((await immediate()).refreshStatus, 'needs_reconnect');
+        current = await read();
+        assert.equal(current.refreshedAt, at);
+        assert.equal(current.blocks[0].text, '手动编辑');
+        await rpc('patch', { id, refresh, pinned: false });
+        await assert.rejects(immediate(), /可刷新的固定面板/);
+        await rpc('patch', { id, pinned: true, status: 'archived' });
+        await assert.rejects(immediate(), /可刷新的固定面板/);
+        await rpc('delete', { id });
+        at += day;
+        await panelTick();
+        assert.equal(reads, lastRead + 1);
+        await assert.rejects(immediate(), /可刷新的固定面板/);
+    } finally {
+        if (previousZone === undefined) delete process.env.TZ;
+        else process.env.TZ = previousZone;
+    }
+}
+
+async function testHourlyWeek() {
+    at = Date.parse('2027-03-10T00:00:00Z');
+    const source = { type: 'url', ref: 'https://example.org/feed' };
+    const { card } = await rpc('create', { kind: 'pinned', title: '每小时检查', blocks: panelBlocks,
+        refresh: { ...refresh, rhythm: 'hourly', at: '00:00', timezone: 'America/New_York', source } });
+    let reads = 0, runs = 0;
+    onRead = async (input, agentId) => {
+        assert.deepEqual(input, source);
+        assert.equal(agentId, 'main');
+        return Buffer.from('快照 ' + Math.floor(reads++ / 7));
+    };
+    onRun = async ({ sessionKey, message }) => {
+        const { id, content } = JSON.parse(message);
+        await useTool('vivic_card', { id, action: 'update', blocks: [{ type: 'text', text: content }] }, { sessionKey });
+        return { runId: String(++runs) };
+    };
+    onWait = () => ({ status: 'ok' });
+    const before = notices.length;
+    for (let hour = 0; hour < 168; hour++) {
+        at += 3_600_000;
+        await panelTick();
+    }
+    assert.deepEqual({ reads, runs }, { reads: 168, runs: 24 });
+    assert.equal(notices.length - before, 24);
+    assert.equal((await rpc('list')).cards.find(row => row.id === card.id).blocks[0].text, '快照 23');
+
+    // The agent configuring a new source can only select its own workspace.
+    await useTool('vivic_card', { action: 'update', id: card.id, refresh }, { agentId: 'writer' });
+    onRead = async (input, agentId) => {
+        assert.equal(agentId, 'writer');
+        assert.deepEqual(input, refresh.source);
+        return Buffer.from('快照 23');
+    };
+    assert.equal((await useTool('vivic_panel_refresh', { id: card.id })).updated, true);
 }
 
 async function testManualUnarchive() {
@@ -677,7 +926,10 @@ try {
     await testManualUnarchive();
     await testCompletionReplays();
     await testMainCardScope();
-    console.log('大屏路由、静态资源、配对、事件流、网关方法与广播的主对话隔离、字段校验、乱序完成上报、去留规则和重启持久化通过。');
+    await testPanelFields();
+    await testRefreshEngine();
+    await testHourlyWeek();
+    console.log('大屏路由、静态资源、配对、事件流、网关隔离、卡片字段与去留、面板跨时区调度、哈希去重、立即刷新、失败保旧和重启持久化通过。');
 } finally {
     try { await stop(); }
     finally { await rm(directory, { recursive: true, force: true }); }

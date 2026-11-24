@@ -23,8 +23,8 @@ openclaw plugins install --link "$PWD"
 | 方法 | 参数 | 成功结果 |
 | --- | --- | --- |
 | `vivic.space.cards.list` | `{}` 或 `{ since }`，since 为非负整数版本号，最多 15 位 | `{ version, cards, removed }`。快照包含全部活动卡和最近 50 张归档卡。增量包含变更后的整卡，回收站中的卡隐藏正文，彻底清除的卡在 removed 中返回编号 |
-| `vivic.space.cards.create` | 必需 `kind, title, blocks`。可选 `icon, type, data, pinned, saved, ref` | `{ card }`。手机重复提交同一 ref 返回原卡。若原卡在回收站，用新内容恢复原编号 |
-| `vivic.space.cards.patch` | 必需 `id`。可选 `title, blocks, type, data, icon, pinned, saved, status, expectedVersion` | `{ card }`。status 可设为 active 或 archived |
+| `vivic.space.cards.create` | 必需 `kind, title, blocks`。可选 `icon, type, data, pinned, saved, ref, sources, buttons, refresh` | `{ card }`。手机重复提交同一 ref 返回原卡。若原卡在回收站，用新内容恢复原编号 |
+| `vivic.space.cards.patch` | 必需 `id`。可选 `title, blocks, type, data, icon, pinned, saved, status, sources, buttons, refresh, expectedVersion` | `{ card }`。status 可设为 active 或 archived |
 | `vivic.space.cards.delete` | 必需 `id`，可选 `expectedVersion` | `{ removed: true }` 表示已移入回收站。卡片不存在或已删除时返回 `{ removed: false }` |
 
 `kind` 为 `reply`、`task`、`pinned` 或 `doc`。`blocks` 是卡片组件数组，富卡片还可提供 `type` 和最多 256 KiB 的 JSON `data`。更新或删除时传入所见卡片的 `version` 作为 `expectedVersion`。版本冲突返回失败响应，`error.details.status` 为 `409`，`error.details.card` 为当前卡。参数有误、找不到要更新的卡和富数据超限分别返回 `400`、`404`、`413`。
@@ -32,6 +32,18 @@ openclaw plugins install --link "$PWD"
 新建、按 `ref` 恢复和更新时，`pinned`、`saved` 只接受布尔值。`ref` 可省略，传入时必须是含非空白字符的字符串，最长 100 个 UTF-16 码元，按原值匹配。无效值返回 `400`。恢复和更新时，省略的可选字段保留原值。`data`、`type`、`icon` 可以单独传 `null` 来清空该字段。
 
 订阅 Gateway 连接上的事件 **`plugin.vivic-space.cards-changed`**，载荷为 `{ id, version }`，按 `operator.read` 权限广播。安卓端先监听事件，再取快照。收到比本地游标新的通知或断线重连后，用本地**最后已应用**的版本调用 `list({ since })`。应用本批卡片和移除记录后，将游标更新为响应的 `version`。工具写入、自动归档和回收站清除也会触发通知。
+
+## 常驻面板
+
+建面板前，助手先确认看什么、读哪份数据、怎么用和多久更新。确认后先告知「在建」，调用 `vivic_card` 创建固定卡，成功后按工具返回的 `receipt` 另发首页回执。
+
+组件和卡片字段遵循仓库的《Vivic 卡片约定》第二节。用 `sources: []` 或 `buttons: []` 清空来源标签或按钮，用 `refresh: null` 移除刷新设定。倒计时写目标日期，渲染端按用户时区计算剩余天数。
+
+服务每分钟检查到期的活动固定卡。每天更新按面板时区的 `at` 执行，省略时为 00:00。每小时更新取 `at` 的分钟部分，省略时为整点。`none` 只接受手动刷新。助手改完来源数据后可调用 `vivic_panel_refresh({ id })` 立即检查。
+
+文件路径相对于创建面板的助手工作区，手机创建的面板用宿主默认助手。网页通过宿主的受保护 GET 读取。每次最多读取 256 KiB，超限保留旧卡。与上次成功应用的来源 SHA-256 相同就跳过助手。变化时只在助手成功更新指定卡片后发布新内容。
+
+整卡的 `refreshedAt` 记录最近一次更新内容或记录刷新状态的毫秒时间戳。来源和正常状态均未变时只推进下次检查时间，保留当前卡片版本。`refreshStatus` 为 `ok`、`needs_reconnect`（需要重新认证）、`limited`（额度或频率受限）或 `failed`（其他失败）。失败时旧内容继续显示，下次检查重试。
 
 ## 去留规则
 
@@ -45,4 +57,4 @@ openclaw plugins install --link "$PWD"
 
 ## 自测
 
-在本目录运行 `npm test`。测试使用进程内 HTTP 连接和可注入的时钟。
+在本目录运行 `npm test`。测试使用进程内 HTTP 连接、可注入的时钟和模拟的助手运行接口。
