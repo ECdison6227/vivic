@@ -1,0 +1,31 @@
+# Vivic 卡片约定
+
+手机、平板、电视大屏和电脑端插件共用这份约定。改它要同时改渲染端和插件。
+
+## 一、回答卡片（对话里）
+
+一次回答拆成若干条消息依次发出。多数回答只有一两条短文字（每条不超过 120 字左右），只有内容本身需要时才出卡片：
+
+| 卡片 | 什么时候用 | 写法 |
+|---|---|---|
+| 文字 | 结论、回执、追问、确认（默认） | 普通文字，不加标题 |
+| summary 长文 | 计划、调研、清单等长内容，默认折叠 | ```` ```card summary title="标题" ```` + Markdown 正文 + ```` ``` ```` |
+| template 草稿 | 要用户整段复制拿去发的内容（文案、通知、提示词、口令） | ```` ```card template label="小红书正文" ```` + 纯文本 + ```` ``` ```` |
+| table 表格 | 多个对象按几列对比 | ```` ```card table title="标题" ```` + GFM 表格 + ```` ``` ```` |
+| links 链接 | 要用户点开的链接（授权、来源、报名） | ```` ```card links ```` + 每行 `标题 \| 网址` 或只有网址 + ```` ``` ```` |
+| confirm 确认 | 花钱、对外提交前给用户核对 | ```` ```card confirm title="标题" ```` + 每行 `项目 \| 值`，末行可为 `合计 \| 值` + ```` ``` ```` |
+
+一条消息里最多一张卡片；卡片前后的说明各自是独立的短消息。渲染端不认识的 `card` 类型按普通 Markdown 代码块显示。
+
+## 二、常驻面板（首页 / 卡片页 / 大屏）
+
+面板就是 `pinned` 卡，内容由 `blocks` 组成。在现有组件（text、stats、countdown、progress、stages、list、table、links、mindmap）之外新增或扩展：
+
+- `sentence`：`{ type: "sentence", runs: [{ text, secondary? }], aside? }`。一句话说重点，`secondary` 的字淡显；`aside` 为底部小字备注。
+- `stats` 每项可带 `suffix`（如「当前」）。
+- `list` 每项可带 `value`（右侧状态或数值）、`lines`（灰色副行，字符串数组）、`day`（YYYY-MM-DD）、`url`（点开）；整块可带 `empty`（没有内容时显示的话）。
+- 卡片级 `sources: [{ brand, label? }]`：数据来源，显示在标题旁。
+- 卡片级 `buttons`（最多 2 个）：`{ label, kind: "prompt", prompt, compose }` 点了把 `prompt` 填进输入框（`compose: true` 时不直接发送）；`{ label, kind: "url", url }` 打开网页。
+- 卡片级 `refresh`（面板自动更新的设定）：`{ rhythm: "none" | "hourly" | "daily", at?: "HH:mm", timezone, source: { type: "memory_file" | "url", ref }, use }`。`use` 记录用户怎么用它（如「只看一眼」）。
+
+倒计时、剩余天数一律由渲染端按用户时区现算，不写死在内容里。
