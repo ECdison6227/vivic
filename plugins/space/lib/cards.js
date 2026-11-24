@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { cardBlocks, checklistData, checkRich, panelFields, sourceBadgeText } from './blocks.js';
+import { isDeepStrictEqual } from 'node:util';
+import { cardBlocks, checkRich, panelFields, sourceBadgeText } from './blocks.js';
 import { mergeRefreshChecklist } from './checklist-refresh.js';
 import { writeQueue } from './storage.js';
 import { SpaceError } from './errors.js';
@@ -49,7 +50,7 @@ function checkedFields(input, previous, isOwner) {
     return fields;
 }
 
-export function outward({ manuallyActive, lastCompletion, refreshHash, refreshAgentId, refreshSince, refreshSourceDone, refresh, ...card }) {
+export function outward({ manuallyActive, lastCompletion, refreshHash, refreshAgentId, refreshSince, refresh, ...card }) {
     if (manuallyActive) card.expiresAt = null;
     if (card.status === 'deleted') {
         const { icon, type, data, sources, buttons, refreshStatus, refreshError, refreshCheckedAt, refreshedAt, ...rest } = card;
@@ -114,7 +115,8 @@ export async function openCards(store, publish, now, validateMemoryFile) {
     // Purged rows keep their ID, version and conversation scope for delta replay.
     const rows = new Map();
     let version = 0;
-    for (const { key, value } of await store.entries()) {
+    // Discard the private per-item source snapshot from older rows on load.
+    for (const { key, value: { refreshSourceDone, ...value } } of await store.entries()) {
         let row = value;
         if (value.refreshCheckedAt === undefined && value.refreshedAt !== undefined) {
             // Old refreshedAt could describe a failed check or recovery without new content.
@@ -151,10 +153,9 @@ export async function openCards(store, publish, now, validateMemoryFile) {
         const blocks = cardBlocks(input.blocks, kind, type, previous?.blocks, refresh?.timezone);
         return {
             id: previous?.id ?? 'c_' + randomBytes(9).toString('base64url'), projectId: null, kind,
-            title: titleOf(input.title), icon, type, data: checklistData(type, data, blocks),
+            title: titleOf(input.title), icon, type, data,
             blocks, pinned, saved,
             sources, buttons, refresh, refreshAgentId,
-            refreshSourceDone: sameSource(previous, refresh, refreshAgentId) ? previous?.refreshSourceDone : undefined,
             refreshSince: refresh ? at : undefined,
             stale: null, status: 'active', origin: { app, ref: ref ?? null },
             createdAt: previous?.createdAt ?? at, updatedAt: at,
@@ -185,16 +186,12 @@ export async function openCards(store, publish, now, validateMemoryFile) {
             const refresh = patch.refresh === undefined ? card.refresh : patch.refresh;
             patch.blocks = cardBlocks(blocks, card.kind, type, card.blocks, refresh?.timezone, refreshing);
         }
-        if (!refreshing && (patch.blocks || input.data !== undefined))
-            patch.data = checklistData(patch.type === undefined ? card.type : patch.type,
-                patch.data === undefined ? card.data : patch.data, patch.blocks ?? card.blocks);
         if (!Object.keys(patch).length) return card;
         const at = now();
         const refreshAgentId = sourceAgent(input, card, agentId);
         if (input.refresh !== undefined && (JSON.stringify(card.refresh) !== JSON.stringify(patch.refresh) || refreshAgentId !== card.refreshAgentId)) {
             patch.refreshSince = at;
             const sourceChanged = !sameSource(card, patch.refresh, refreshAgentId);
-            if (sourceChanged) patch.refreshSourceDone = undefined;
             if (sourceChanged || card.refresh?.use !== patch.refresh?.use) {
                 patch.refreshHash = patch.refreshStatus = patch.refreshError = undefined;
                 if (!patch.refresh) patch.refreshedAt = patch.refreshCheckedAt = undefined;
@@ -263,9 +260,19 @@ export async function openCards(store, publish, now, validateMemoryFile) {
                 throw new SpaceError(404, '没有可刷新的固定面板');
             return card;
         },
-        prepareRefresh(card, input, sourceContent) {
+        prepareRefresh(card, input) {
             const staged = change('update', { ...input, id: card.id, expectedVersion: card.version }, { refreshing: true });
-            return mergeRefreshChecklist(card, staged, sourceContent);
+            mergeRefreshChecklist(card.blocks, staged.blocks);
+            const props = card.data?.record?.displayProps;
+            const hasListCopy = (card.type === 'TodoCard' && Array.isArray(props?.items)) ||
+                (Array.isArray(props?.blocks) && props.blocks.some(block => block?.type === 'list'));
+            // Compare the stored JSON form after merging. Optional undefined fields
+            // in freshly validated blocks and object key order are not content edits.
+            if (hasListCopy && !isDeepStrictEqual(card.blocks, JSON.parse(JSON.stringify(staged.blocks)))) {
+                staged.type = null;
+                staged.data = null;
+            }
+            return staged;
         },
         finishRefresh(card, staged, refreshStatus, hash, assertCurrent, refreshError) {
             return queue.run(async () => {

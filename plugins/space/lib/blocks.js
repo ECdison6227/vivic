@@ -370,28 +370,9 @@ export function checkRich(type, data) {
 const todoBlocks = (blocks, type) => type !== 'TodoCard' ? blocks
     : blocks.map(b => b.type !== 'list' || b.ordered ? b : { ...b, items: b.items.map(x => ({ ...x, done: x.done === true })) });
 export function cardBlocks(raw, kind, type, previous = [], zone, refreshing = false) {
-    const blocks = todoBlocks(checkBlocks(raw, kind, zone), type);
-    // Refresh matching must see missing IDs, before the normal writer allocates any.
+    const blocks = checkBlocks(raw, kind, zone);
+    // Refresh uses the submitted IDs and checkbox values, including absent ones.
     if (refreshing) return blocks;
     const old = new Map(previous.flatMap((b, i) => b.type === 'list' ? [[checklistKey(b, i), b]] : []));
-    return blocks.map((b, i) => b.type === 'list' ? identifyChecklistItems(b, old.get(checklistKey(b, i))) : b);
-}
-
-// The native TodoCard client addresses displayProps.items by item ID. Regenerate
-// its flat copy (including deletions and order) from the same committed blocks.
-export function checklistData(type, data, blocks) {
-    if (!data?.record || typeof data.record !== 'object') return data;
-    const props = data.record.displayProps ?? {};
-    const copiesList = Array.isArray(props.blocks) && (props.blocks.some(b => b?.type === 'list') || blocks.some(b => b.type === 'list'));
-    if (type !== 'TodoCard' && !copiesList) return data;
-    const display = { ...props };
-    if (type === 'TodoCard') {
-        const rows = blocks.filter(b => b.type === 'list' && !b.ordered).flatMap(b => b.items);
-        if (new Set(rows.map(item => item.id)).size !== rows.length)
-            throw new ChecklistMatchError('待办详情中的条目编号需要在整张卡内唯一');
-        const usesText = !Array.isArray(props.items) || !props.items.length || props.items.some(item => item?.text !== undefined);
-        display.items = rows.map(item => usesText ? { ...item, text: item.title } : { ...item });
-    }
-    if (copiesList) display.blocks = blocks;
-    return checkRich(type, { ...data, record: { ...data.record, displayProps: display } }).data;
+    return todoBlocks(blocks, type).map((b, i) => b.type === 'list' ? identifyChecklistItems(b, old.get(checklistKey(b, i))) : b);
 }

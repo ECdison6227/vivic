@@ -58,7 +58,7 @@ export function registerSpaceTools(api, getSpace) {
                 use: string('用户怎样使用面板，例如「只看一眼」'),
             }), { type: 'null' }], description: '首次设置须提供 rhythm、timezone、source、use。已有设定只传要改的字段。只有所有者能设置来源、用途或传 null 移除设定，其他人只能改 rhythm、at、timezone。' },
             icon: nullableString('图标名称，传 null 可清除'), type: nullableString('富卡片类型，例如 TodoCard，传 null 可清除'),
-            data: { description: '富卡片的 JSON 数据，与 type 一起使用。task 完成时传 status: done，可用 updated_at 指定完成时间（毫秒）、run_id 标识本次执行。每次新完成后一天归档。', anyOf: [
+            data: { description: '普通创建或修改时原样保存的富卡片 JSON，与 type 一起使用。自动刷新只能提交 blocks 和可选 title。task 完成时传 status: done，可用 updated_at 指定完成时间（毫秒）、run_id 标识本次执行。每次新完成后一天归档。', anyOf: [
                 { type: 'object', additionalProperties: true }, { type: 'array', items: {} },
                 { type: 'string' }, { type: 'number' }, { type: 'boolean' }, { type: 'null' },
             ] },

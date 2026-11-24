@@ -65,10 +65,10 @@ export function createPanelRefresh(cards, host, now) {
             const digest = createHash('sha256').update(source).digest('hex');
             if (digest !== hash) {
                 sessionKey = `agent:${agentId}:${sessionPrefix}${randomUUID()}`;
-                session = { card, content: source.toString('utf8') };
+                session = { card };
                 sessions.set(sessionKey, session);
                 const message = JSON.stringify({ id, title: card.title, blocks: card.blocks, type: card.type, data: card.data,
-                    use: card.refresh.use, content: session.content });
+                    use: card.refresh.use, content: source.toString('utf8') });
                 await host.runAgent({ sessionKey, message, signal: lifetime.signal, assertCurrent() {
                     current();
                     if (cards.panel(id) !== card) throw new SpaceError(409, '面板已被改动');
@@ -117,13 +117,13 @@ export function createPanelRefresh(cards, host, now) {
             const session = sessions.get(sessionKey);
             if (!session || input.action !== 'update' || input.id !== session.card.id)
                 throw new SpaceError(403, '刷新助手只能更新本次指定的面板');
-            const allowed = ['action', 'id', 'expectedVersion', 'title', 'blocks', 'data'];
+            const allowed = ['action', 'id', 'expectedVersion', 'title', 'blocks'];
             if (Object.keys(input).some(key => !allowed.includes(key)) || input.blocks === undefined)
-                throw new SpaceError(400, '刷新必须提交完整的新 blocks，只可同时更新 title 和 data');
+                throw new SpaceError(400, '刷新必须提交完整的新 blocks，只可同时更新 title');
             if (input.expectedVersion !== undefined && input.expectedVersion !== session.card.version)
                 throw new SpaceError(409, '面板版本不符');
             if (session.failure) throw session.failure;
-            try { session.staged = cards.prepareRefresh(session.card, input, session.content); }
+            try { session.staged = cards.prepareRefresh(session.card, input); }
             catch (error) {
                 if (error instanceof ChecklistMatchError) session.failure = error;
                 throw error;
