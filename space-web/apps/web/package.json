@@ -1,0 +1,42 @@
+{
+  "name": "@vivic/web",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --config vite.display.config.ts --open /space/display.html",
+    "build:display": "tsc -b && vite build --config vite.display.config.ts && node build/check-display-licenses.mjs",
+    "preview": "vite preview --config vite.display.config.ts",
+    "test": "vitest run",
+    "typecheck": "tsc -b",
+    "lint": "oxlint src"
+  },
+  "dependencies": {
+    "@fontsource/instrument-serif": "^5.3.0",
+    "@fontsource/inter": "^5.3.0",
+    "@fontsource/jetbrains-mono": "^5.3.0",
+    "@vivic/contracts": "workspace:*",
+    "@xyflow/react": "^12.12.0",
+    "lucide-react": "^1.56.0",
+    "motion": "^14.2.0",
+    "qrcode": "^1.5.4",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.13.3",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.7",
+    "@vitejs/plugin-legacy": "^8.2.4",
+    "@vitejs/plugin-react": "^6.1.1",
+    "jsdom": "^30.1.2",
+    "oxlint": "^1.81.0",
+    "rollup-plugin-license": "^3.7.2",
+    "terser": "^5.51.2",
+    "typescript": "~6.0.2",
+    "vite": "^8.3.0",
+    "vitest": "^5.0.4"
+  }
+}

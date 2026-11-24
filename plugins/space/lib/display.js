@@ -3,7 +3,7 @@ import { extname, join } from 'node:path';
 import { SpaceError } from './errors.js';
 
 export const spacePath = '/space';
-const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.webp': 'image/webp', '.woff2': 'font/woff2' };
+const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.webp': 'image/webp', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
 
 function mountDisplay(file, data) {
     const ext = extname(file);
@@ -25,6 +25,7 @@ function mountDisplay(file, data) {
 export async function staticPage(req, res, path, root) {
     let file;
     if (path === '/' || path === '/index.html') file = 'index.html';
+    else if (path === '/LICENSES.txt') file = 'LICENSES.txt';
     else {
         const asset = /^\/assets\/([\w.-]+\.(?:js|css|woff2|webp))$/.exec(path);
         if (!asset) throw new SpaceError(404, '未找到');
@@ -38,7 +39,7 @@ export async function staticPage(req, res, path, root) {
     }
     res.writeHead(200, {
         'Content-Type': mime[extname(file)], 'Content-Length': data.length,
-        'Cache-Control': file === 'index.html' ? 'no-store' : 'public, max-age=31536000, immutable',
+        'Cache-Control': file === 'index.html' || file === 'LICENSES.txt' ? 'no-store' : 'public, max-age=31536000, immutable',
     });
     res.end(req.method === 'HEAD' ? undefined : data);
 }

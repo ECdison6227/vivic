@@ -1,0 +1,42 @@
+{
+  "status": "original-vivic-assets",
+  "note": "Fonts, icons, continuous-corner geometry, and cloud-sea backdrop artwork are open-source or original Vivic implementations. All four cloud-sea backdrop images below are Vivic original (AI-generated, 2026-11-24).",
+  "items": [
+    {
+      "type": "backdrop",
+      "period": "dawn",
+      "target": "components/surface/assets/sky-dawn.webp",
+      "bytes": 39354,
+      "sha256": "d218b528db8eca87cd2d7fdc4ec6b712a59b50c4c5262b44ef2871cb409d1c55",
+      "origin": "Vivic original (AI-generated, 2026-11-24)",
+      "status": "active"
+    },
+    {
+      "type": "backdrop",
+      "period": "day",
+      "target": "components/surface/assets/sky-day.webp",
+      "bytes": 42364,
+      "sha256": "b4ca423bce3aad2e6eb21760cb96134efab1d7d828b4c7359d14bd7cc8d115d6",
+      "origin": "Vivic original (AI-generated, 2026-11-24)",
+      "status": "active"
+    },
+    {
+      "type": "backdrop",
+      "period": "dusk",
+      "target": "components/surface/assets/sky-dusk.webp",
+      "bytes": 36154,
+      "sha256": "01e65f0170743dbdee5125d1516520b8fc696bf124064e4e4b11cd0d29048477",
+      "origin": "Vivic original (AI-generated, 2026-11-24)",
+      "status": "active"
+    },
+    {
+      "type": "backdrop",
+      "period": "night",
+      "target": "components/surface/assets/sky-night.webp",
+      "bytes": 46270,
+      "sha256": "af376f3d4fb34ce41523b868a16806dc5519b669d6259fb37c313565fd787c7a",
+      "origin": "Vivic original (AI-generated, 2026-11-24)",
+      "status": "active"
+    }
+  ]
+}

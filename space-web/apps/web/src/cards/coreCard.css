@@ -1,0 +1,59 @@
+/* Vivic Core L0 blocks on the canvas. Ink follows the card's own color; tones only tint small marks. */
+.vivic-core-card { display: flex; flex-direction: column; gap: 12px; min-width: 0; overflow: auto; scrollbar-width: thin; font-size: 13px; line-height: 1.45; }
+/* Monochrome surface style: tones no longer tint anything; urgency reads from the words. */
+.vivic-core-card [data-tone] { --tone: currentColor; }
+.vivic-core-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.vivic-core-title { font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+.vivic-core-block-title { margin-bottom: 6px; font-size: 12px; font-weight: 600; opacity: .55; }
+.vivic-core-muted { opacity: .55; font-size: 12px; }
+.vivic-core-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0; }
+.vivic-core-pill { flex: none; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--tone, currentColor);
+  background: color-mix(in srgb, var(--tone, currentColor) 14%, transparent); }
+.vivic-core-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); gap: 12px; }
+.vivic-core-stat { display: flex; flex-direction: column; gap: 2px; }
+.vivic-core-stat-value { font-size: 28px; font-weight: 650; letter-spacing: -.02em; font-variant-numeric: tabular-nums; color: var(--tone, inherit); }
+.vivic-core-stat-value small { margin-left: 2px; font-size: 13px; font-weight: 500; opacity: .6; }
+.vivic-core-progress { padding: 3px 0; }
+.vivic-core-track { height: 6px; border-radius: 999px; background: color-mix(in srgb, currentColor 10%, transparent); overflow: hidden; }
+.vivic-core-fill { height: 100%; border-radius: inherit; background: var(--tone, currentColor); transition: width .4s cubic-bezier(.2, .8, .2, 1); }
+.vivic-core-stages { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.vivic-core-stages li { display: grid; grid-template-columns: 14px 1fr auto; align-items: center; gap: 8px; }
+.vivic-core-dot { width: 10px; height: 10px; border-radius: 999px; border: 2px solid color-mix(in srgb, currentColor 30%, transparent); }
+.vivic-core-stages li[data-state="done"] .vivic-core-dot { border-color: currentColor; background: currentColor; }
+.vivic-core-stages li[data-state="current"] .vivic-core-dot { border-color: currentColor; box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent); }
+.vivic-core-stages li[data-state="blocked"] .vivic-core-dot { border-style: dashed; opacity: .6; }
+.vivic-core-stages li[data-state="done"] > span:nth-child(2) { opacity: .55; }
+.vivic-core-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.vivic-core-list li { display: grid; grid-template-columns: 18px 1fr auto; align-items: start; gap: 8px; padding: 6px 0;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 8%, transparent); }
+.vivic-core-list li:last-child { border-bottom: 0; }
+.vivic-core-list-body { display: flex; flex-direction: column; min-width: 0; }
+.vivic-core-check { display: grid; place-items: center; width: 16px; height: 16px; margin-top: 2px; border-radius: 5px; font-size: 10px; font-weight: 700;
+  border: 1.5px solid color-mix(in srgb, var(--tone, currentColor) 45%, transparent); color: var(--tone, currentColor); }
+button.vivic-core-check { padding: 0; background: transparent; cursor: pointer; }
+.vivic-core-list[data-ordered] .vivic-core-check { border: 0; opacity: .5; }
+.vivic-core-list li[data-done] .vivic-core-check { border-color: currentColor; background: currentColor; color: var(--vh-solid, #fff); }
+.vivic-core-list li[data-done] .vivic-core-list-body > span:first-child { text-decoration: line-through; opacity: .5; }
+.vivic-core-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.vivic-core-table th { padding: 6px 8px 8px 0; text-align: left; font-size: 11px; font-weight: 600; opacity: .55; }
+.vivic-core-table td { padding: 7px 8px 7px 0; border-top: 1px solid color-mix(in srgb, currentColor 8%, transparent); }
+
+.vivic-core-text { margin: 0; white-space: pre-wrap; }
+.vivic-core-link { display: flex; align-items: center; gap: 8px; padding: 6px 0; color: inherit; text-decoration: none; }
+.vivic-core-link > span:first-child { flex: 1; font-weight: 500; }
+.vivic-core-link:hover > span:first-child { text-decoration: underline; }
+
+/* Mind map: root, a spine of branches, leaves as chips. Lines are hairlines in the text colour. */
+.vivic-core-mind { display: flex; align-items: center; gap: 18px; padding: 4px 0; }
+.vivic-core-mind-root { flex: none; max-width: 40%; padding: 6px 12px; border-radius: 999px; font-weight: 600; font-size: 13px;
+  border: 1.5px solid currentColor; }
+.vivic-core-mind-branches { position: relative; margin: 0; padding: 0 0 0 14px; list-style: none; display: grid; gap: 8px; min-width: 0; }
+.vivic-core-mind-branches::before { content: ""; position: absolute; left: 0; top: 12px; bottom: 12px;
+  border-left: 1px solid color-mix(in srgb, currentColor 22%, transparent); }
+.vivic-core-mind-branches > li { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.vivic-core-mind-branches > li::before { content: ""; position: absolute; left: -14px; top: 12px; width: 10px;
+  border-top: 1px solid color-mix(in srgb, currentColor 22%, transparent); }
+.vivic-core-mind-branch { font-weight: 500; line-height: 24px; }
+.vivic-core-mind-leaves { display: flex; flex-wrap: wrap; gap: 6px; }
+.vivic-core-mind-leaf { padding: 2px 9px; border-radius: 999px; font-size: 12px; line-height: 20px; opacity: .78;
+  background: color-mix(in srgb, currentColor 8%, transparent); }

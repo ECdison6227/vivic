@@ -14,6 +14,8 @@ openclaw plugins install --link "$PWD"
 
 插件通过 `registerHttpRoute` 注册 `/space`，使用 `match: "prefix"` 和 `auth: "plugin"`。现代浏览器和旧电视使用的脚本、样式、字体和图片都从 `/space/assets/` 加载。大屏配对和状态在 `/space/api/display/*`，卡片快照和事件流在 `/space/api/cards`、`/space/api/cards/stream`，也可使用 `/space/api/core/cards` 前缀。大屏和网页使用原有配对凭证读取卡片。根路径下的接口由 Gateway 继续分发。
 
+大屏分发包附带三款字体、Lucide 图标（含上游 Feather）和各个现代及兼容脚本所用依赖的版权与许可全文。运行中的大屏可通过 `/space/LICENSES.txt` 查看。[随包许可清单](space/LICENSES.txt)
+
 ## 安卓端 Gateway 方法
 
 在已经认证的 Gateway 连接上调用。读取使用 `operator.read`，写入使用 `operator.write`，管理员权限包含两者。只有 Gateway 确认的所有者或已配对的操作者可写。参数使用 JSON 对象，成功结果在响应的 `payload` 中。
