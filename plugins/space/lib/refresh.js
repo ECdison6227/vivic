@@ -68,7 +68,7 @@ export function createPanelRefresh(cards, host, now) {
                 const session = { card };
                 sessions.set(sessionKey, session);
                 const message = JSON.stringify({ id, title: card.title, blocks: card.blocks, type: card.type, data: card.data,
-                    use: card.refresh.use, source: card.refresh.source, content: source.toString('utf8') });
+                    use: card.refresh.use, content: source.toString('utf8') });
                 await host.runAgent({ sessionKey, message, signal: lifetime.signal, assertCurrent() {
                     current();
                     if (cards.panel(id) !== card) throw new SpaceError(409, '面板已被改动');
@@ -112,9 +112,9 @@ export function createPanelRefresh(cards, host, now) {
             const session = sessions.get(sessionKey);
             if (!session || input.action !== 'update' || input.id !== session.card.id)
                 throw new SpaceError(403, '刷新助手只能更新本次指定的面板');
-            const allowed = ['action', 'id', 'expectedVersion', 'title', 'blocks', 'type', 'data', 'icon', 'sources', 'buttons'];
-            if (Object.keys(input).some(key => !allowed.includes(key)) || (input.blocks === undefined && input.data === undefined))
-                throw new SpaceError(400, '请用 blocks 或 data 更新面板内容，保留刷新设定和固定状态');
+            const allowed = ['action', 'id', 'expectedVersion', 'title', 'blocks', 'data'];
+            if (Object.keys(input).some(key => !allowed.includes(key)) || input.blocks === undefined)
+                throw new SpaceError(400, '刷新必须提交完整的新 blocks，只可同时更新 title 和 data');
             if (input.expectedVersion !== undefined && input.expectedVersion !== session.card.version)
                 throw new SpaceError(409, '面板版本不符');
             session.staged = cards.prepareRefresh(session.card, input);

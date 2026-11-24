@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { cardBlocks, checkRich, panelFields } from './blocks.js';
+import { cardBlocks, checkRich, panelFields, sourceBadgeText } from './blocks.js';
 import { writeQueue } from './storage.js';
 import { SpaceError } from './errors.js';
 
@@ -20,7 +20,7 @@ function titleOf(value) {
 }
 
 function checkedFields(input, previous) {
-    const fields = panelFields(input);
+    const fields = panelFields(input, previous?.refresh);
     if (input.ref !== undefined && (typeof input.ref !== 'string' || !input.ref.trim() || input.ref.length > 100))
         throw new SpaceError(400, 'ref 需要非空字符串，最长 100 个字符');
     for (const key of ['pinned', 'saved']) {
@@ -39,11 +39,25 @@ function checkedFields(input, previous) {
     return fields;
 }
 
-function outward({ manuallyActive, lastCompletion, refreshHash, refreshAgentId, refreshSince, ...card }) {
+export function outward({ manuallyActive, lastCompletion, refreshHash, refreshAgentId, refreshSince, refresh, ...card }) {
     if (manuallyActive) card.expiresAt = null;
-    if (card.status !== 'deleted') return card;
-    const { icon, type, data, sources, buttons, refreshStatus, refreshedAt, ...rest } = card;
-    return { ...rest, ...(rest.refresh !== undefined && { refresh: null }), title: '', blocks: [] };
+    if (card.status === 'deleted') {
+        const { icon, type, data, sources, buttons, refreshStatus, refreshedAt, ...rest } = card;
+        return { ...rest, ...(refresh !== undefined && { refresh: null }), title: '', blocks: [] };
+    }
+    if (refresh === null) card.refresh = null;
+    if (card.sources) {
+        // Older cards may have stored a full source address as a badge.
+        card.sources = card.sources.map(({ brand, label }) => ({
+            brand: sourceBadgeText(brand), ...(label !== undefined && { label: sourceBadgeText(label) }),
+        }));
+    }
+    if (refresh?.source?.type === 'url' && URL.canParse(refresh.source.ref)) {
+        const domain = new URL(refresh.source.ref).hostname;
+        if (domain && !card.sources?.some(s => s.brand === domain || s.label === domain))
+            card.sources = [...(card.sources ?? []), { brand: domain }];
+    }
+    return card;
 }
 
 // Old Core used Task.status and Task.updated_at (milliseconds). With native
@@ -86,7 +100,7 @@ function taskTiming(data, at, card) {
     };
 }
 
-export async function openCards(store, publish, now) {
+export async function openCards(store, publish, now, validateMemoryFile) {
     // Purged rows keep their ID, version and conversation scope for delta replay.
     const rows = new Map();
     let version = 0;
@@ -103,17 +117,15 @@ export async function openCards(store, publish, now) {
         await store.register(row.id, row, assertCurrent ? { assertCurrent } : undefined);
         rows.set(row.id, row);
         version = row.version;
-        const card = outward(row);
-        publish(row.status ? { card } : { removed: row });
-        return card;
+        publish(row.status ? { card: outward(row) } : { removed: row });
+        return row;
     }
 
-    function make(input, app, agentId) {
+    function make(input, app, agentId, previous) {
         const kind = input.kind;
         if (!kinds.includes(kind)) throw new SpaceError(400, 'kind 只能是 reply / task / pinned / doc');
         if (!isMainCard(input)) throw new SpaceError(400, '卡片需属于主对话');
         const ref = input.ref;
-        const previous = ref && [...rows.values()].find(c => c.origin?.app === app && c.origin.ref === ref);
         if (!isMainCard(previous)) throw new SpaceError(404, '卡片不存在');
         const fields = checkedFields(input, previous);
         if (previous && previous.status !== 'deleted') return previous;
@@ -187,14 +199,21 @@ export async function openCards(store, publish, now) {
     return {
         write(action, input, { app = 'openclaw', assertCurrent, mainOnly = false, agentId } = {}) {
             if (!['create', 'update', 'delete'].includes(action)) throw new SpaceError(400, '请选择新建、更新或删除');
-            return queue.run(() => {
-                assertCurrent?.();
+            return queue.run(async () => {
+                const previous = action === 'create'
+                    ? input.ref && [...rows.values()].find(c => c.origin?.app === app && c.origin.ref === input.ref)
+                    : rows.get(input.id);
+                const writesSource = action !== 'delete' && (input.refresh?.source !== undefined || (input.refresh === null && Boolean(previous?.refresh)));
+                const guard = assertCurrent && (() => assertCurrent(writesSource));
+                guard?.();
                 if (mainOnly && (!isMainCard(input) || !isMainCard(rows.get(input.id))))
                     throw new SpaceError(404, '卡片不存在');
-                const card = action === 'create' ? make(input, app, agentId) : change(action, input, agentId);
+                const card = action === 'create' ? make(input, app, agentId, previous) : change(action, input, agentId);
                 if (!card) return null;
-                if (rows.get(card.id) === card) return outward(card);
-                return commit(card, assertCurrent);
+                if (rows.get(card.id) === card) return card;
+                if (card.refresh?.source?.type === 'memory_file' && (action === 'create' || writesSource))
+                    await validateMemoryFile(card.refresh.source.ref, card.refreshAgentId);
+                return commit(card, guard);
             });
         },
         get(id) {
@@ -222,7 +241,7 @@ export async function openCards(store, publish, now) {
                     const row = { ...card, refreshSince: now() };
                     await store.register(card.id, row, { assertCurrent });
                     rows.set(card.id, row);
-                    return outward(row);
+                    return row;
                 }
                 return commit({ ...(staged ?? card), refreshStatus, refreshedAt: now(), refreshHash: hash }, assertCurrent);
             });

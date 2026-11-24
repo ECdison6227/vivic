@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CoreCardSchema, type CoreCard } from "@vivic/contracts";
+import { coreToRecord } from "../../sync/coreMirror";
 import { CoreCardView, formatCalendarDay, formatRefreshedAt, formatRefreshStatus, formatUrlDomain } from "../CoreCardView";
 
 function makeCard(displayProps: Partial<CoreCard["displayProps"]> & Pick<CoreCard["displayProps"], "blocks">): CoreCard {
@@ -107,7 +108,7 @@ describe("CoreCardView panel extensions", () => {
       }],
     }));
     const list = el.querySelector(".vivic-core-list");
-    expect(list?.getAttribute("data-plain")).toBe("true");
+    expect(list?.querySelector("li")?.getAttribute("data-plain")).toBe("true");
     expect(el.querySelector(".vivic-core-check")).toBeNull();
     expect(el.querySelector(".vivic-core-list-value")?.textContent).toBe("14:00");
     expect([...el.querySelectorAll(".vivic-core-list-line")].map(n => n.textContent)).toEqual([
@@ -132,17 +133,45 @@ describe("CoreCardView panel extensions", () => {
     const el = await renderCard(makeCard({
       title: "购物清单",
       blocks: [
-        { type: "list", items: [{ id: "a", title: "买牛奶", note: "脱脂", tag: "优先", done: true }] },
-        { type: "list", ordered: true, items: [{ title: "第一步" }] },
+        { type: "list", items: [
+          { id: "a", title: "买牛奶", note: "脱脂", tag: "优先", done: true },
+          { title: "待买面包", done: false }, { title: "备注行" },
+        ] },
+        { type: "list", ordered: true, items: [{ title: "第一步", done: true }, { title: "第二步" }] },
       ],
     }));
-    const checks = el.querySelectorAll(".vivic-core-check");
-    expect(checks).toHaveLength(2);
-    expect(checks[0]?.textContent).toBe("✓");
-    expect(checks[1]?.textContent).toBe("1");
+    const rows = [...el.querySelectorAll(".vivic-core-list li")];
+    expect(rows.map(row => row.querySelector(".vivic-core-check")?.textContent)).toEqual(["✓", "", undefined, "1", "2"]);
+    expect(rows.map(row => row.hasAttribute("data-plain"))).toEqual([false, false, true, false, false]);
     expect(el.textContent).toContain("买牛奶");
     expect(el.textContent).toContain("脱脂");
     expect(el.textContent).toContain("优先");
+  });
+
+  it("uses the New York deadline on a Shanghai display for countdowns and dated list rows", async () => {
+    vi.stubEnv("TZ", "Asia/Shanghai");
+    try {
+      const at = Date.parse("2026-11-25T23:59:00-05:00");
+      expect(new Date(at).getHours()).toBe(12);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(at - 3_600_000);
+      try {
+        const date = { at, allDay: true };
+        const record = coreToRecord({ id: "deadline", blocks: [
+          { type: "countdown", items: [{ label: "截止", date }] },
+          { type: "list", items: [{ title: "提醒", date }] },
+        ] })!;
+        expect(CoreCardSchema.safeParse(record).success).toBe(true);
+        let el = await renderCard(record);
+        expect([...el.querySelectorAll(".vivic-core-pill")].map(pill => pill.textContent)).toEqual(["还剩 1 小时", "还剩 1 小时"]);
+        clock.mockReturnValue(at);
+        el = await renderCard(record);
+        expect([...el.querySelectorAll(".vivic-core-pill")].map(pill => pill.textContent)).toEqual(["已到", "已到"]);
+      } finally {
+        clock.mockRestore();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("renders sources next to the card title and hides panel buttons on the display", async () => {

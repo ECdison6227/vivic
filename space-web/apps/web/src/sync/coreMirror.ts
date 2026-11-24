@@ -2,7 +2,6 @@ import {
   CoreBlocksSchema,
   isKnownCoreBlock,
   PanelButtonsSchema,
-  PanelRefreshSchema,
   PanelSourcesSchema,
   RefreshedAtSchema,
   RefreshStatusSchema,
@@ -36,7 +35,7 @@ const blockHeight = (b: CoreBlock): number => {
 };
 export const canvasIdForCore = (coreId: string) => `core_${coreId.replace(/[^A-Za-z0-9_-]/g, "_")}`.slice(0, 128);
 
-/** Core returns epoch dates in blocks; the canvas contract uses local calendar strings. */
+/** Stage dates are display labels. Countdown and list deadlines keep the server instant. */
 export const normalizeCoreDates = (blocks: unknown): unknown => {
   if (!Array.isArray(blocks)) return blocks;
   return blocks.map(block => {
@@ -46,6 +45,8 @@ export const normalizeCoreDates = (blocks: unknown): unknown => {
       if (!date || !Number.isFinite(date.at) || typeof date.allDay !== "boolean") return item;
       const d = new Date(date.at);
       if (!Number.isFinite(d.getTime())) return item;
+      if (block.type === "countdown" || block.type === "list")
+        return { ...item, date: { at: date.at, allDay: date.allDay } };
       const pad = (n: number) => String(n).padStart(2, "0");
       const day = `${String(d.getFullYear()).padStart(4, "0")}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
       return { ...item, date: date.allDay ? day : `${day} ${pad(d.getHours())}:${pad(d.getMinutes())}` };
@@ -62,7 +63,6 @@ export const coreToRecord = (card: Json, now = new Date()): CoreCard | null => {
   const kind = ["reply", "task", "pinned", "doc"].includes(card.kind) ? card.kind : "reply";
   const sources = PanelSourcesSchema.safeParse(card.sources);
   const buttons = PanelButtonsSchema.safeParse(card.buttons);
-  const refresh = PanelRefreshSchema.nullable().safeParse(card.refresh);
   const refreshStatus = RefreshStatusSchema.safeParse(card.refreshStatus);
   const refreshedAt = RefreshedAtSchema.safeParse(card.refreshedAt);
   const height = Math.min(560, 64 + blocks.data.reduce((h, b) => h + blockHeight(b) + 12, 0));
@@ -75,7 +75,6 @@ export const coreToRecord = (card: Json, now = new Date()): CoreCard | null => {
       ...(card.stale ? { stale: String(card.stale).slice(0, 120) } : {}),
       ...(sources.success ? { sources: sources.data } : {}),
       ...(buttons.success ? { buttons: buttons.data } : {}),
-      ...(refresh.success ? { refresh: refresh.data } : {}),
       ...(refreshStatus.success ? { refreshStatus: refreshStatus.data } : {}),
       ...(refreshedAt.success ? { refreshedAt: refreshedAt.data } : {}),
     },

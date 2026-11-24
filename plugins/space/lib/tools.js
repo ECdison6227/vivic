@@ -53,7 +53,7 @@ export function registerSpaceTools(api, getSpace) {
                 rhythm: choice(['none', 'hourly', 'daily'], '不自动更新、每小时或每天更新'),
                 at: string('HH:mm，每天默认 00:00，每小时使用分钟部分，默认整点'),
                 timezone: string('用户指定的时区，如 Asia/Shanghai'),
-                source: object({ type: choice(['memory_file', 'url'], '助手工作区文件或网页'), ref: string('工作区相对路径或完整 HTTP(S) 网址') }, ['type', 'ref']),
+                source: object({ type: choice(['memory_file', 'url'], '助手记忆文件或网页'), ref: string('助手工作区 memory/ 下的相对路径，如 memory/todos.md，或完整 HTTP(S) 网址') }, ['type', 'ref']),
                 use: string('用户怎样使用面板，例如「只看一眼」'),
             }, ['rhythm', 'timezone', 'source', 'use']), { type: 'null' }], description: '面板的更新方式，传 null 可移除设定' },
             icon: nullableString('图标名称，传 null 可清除'), type: nullableString('富卡片类型，例如 TodoCard，传 null 可清除'),

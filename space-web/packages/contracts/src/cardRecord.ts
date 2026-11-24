@@ -11,8 +11,12 @@ const isValidTimeZone = (zone: string) => {
     return false;
   }
 };
-const isSafeMemoryRef = (ref: string) =>
-  ref.trim().length > 0 && !/^(?:[\\/]|[A-Za-z]:)|\0/.test(ref) && !ref.split(/[\\/]/).includes("..");
+const isSafeMemoryRef = (ref: string) => {
+  const path = ref.trim().replaceAll("\\", "/");
+  const parts = path.split("/").filter(part => part && part !== ".");
+  return !path.startsWith("/") && !path.endsWith("/") && !path.includes("\0") && !parts.includes("..")
+    && parts[0] === "memory" && parts.length >= 2;
+};
 
 export const PanelSourceSchema = z.strictObject({
   brand: nonEmpty,
@@ -33,7 +37,7 @@ export const PanelRefreshSchema = z.strictObject({
   at: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),
   timezone: nonEmpty.refine(isValidTimeZone, "需要有效的时区"),
   source: z.discriminatedUnion("type", [
-    z.strictObject({ type: z.literal("memory_file"), ref: z.string().refine(isSafeMemoryRef, "文件路径必须在助手工作区内") }),
+    z.strictObject({ type: z.literal("memory_file"), ref: z.string().refine(isSafeMemoryRef, "文件路径必须在助手工作区的 memory/ 下") }),
     z.strictObject({ type: z.literal("url"), ref: HttpUrlSchema }),
   ]),
   use: nonEmpty,
@@ -64,7 +68,6 @@ export const CoreCardSchema = z.strictObject({
     stale: z.string().max(120).optional(),
     sources: PanelSourcesSchema.optional(),
     buttons: PanelButtonsSchema.optional(),
-    refresh: PanelRefreshSchema.nullable().optional(),
     refreshStatus: RefreshStatusSchema.optional(),
     refreshedAt: RefreshedAtSchema.optional(),
   }),

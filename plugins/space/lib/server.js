@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spacePath, staticPage } from './display.js';
 import { SpaceError } from './errors.js';
-import { openCards } from './cards.js';
+import { openCards, outward } from './cards.js';
 import { openPairing } from './pairing.js';
 import { eventStream } from './streams.js';
 import { createPanelRefresh, isRefreshSession, panelReceipt } from './refresh.js';
@@ -83,7 +83,8 @@ export async function createSpace({ stores, onCardChange, panelHost, logger = co
 
     let cards, pairing, panels, panelTimer;
     try {
-        cards = await openCards(stores.cards, changed, now);
+        cards = await openCards(stores.cards, changed, now, async (ref, agentId) =>
+            panelHost.validateMemoryFile(ref, agentId ?? await panelHost.defaultAgentId()));
         pairing = await openPairing(stores.devices, id => {
             for (const client of clients) if (client.id === id) client.close();
             screens.delete(id);
@@ -229,9 +230,10 @@ export async function createSpace({ stores, onCardChange, panelHost, logger = co
             stores.close?.();
         },
         listMainCards(since) { running(); return cards.list(since, true); },
-        writeMainCard(action, input, assertCurrent) {
+        async writeMainCard(action, input, assertCurrent) {
             running();
-            return cards.write(action, input, { app: 'phone', assertCurrent, mainOnly: true });
+            const card = await cards.write(action, input, { app: 'phone', assertCurrent, mainOnly: true });
+            return card && outward(card);
         },
         refreshPanel(id) { running(); return panels.refreshNow(id); },
         async editCard(input, context = {}) {

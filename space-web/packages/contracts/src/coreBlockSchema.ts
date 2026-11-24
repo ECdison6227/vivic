@@ -5,6 +5,7 @@ export const ToneSchema = z.enum(["neutral", "accent", "green", "orange", "red",
 const s = (max: number) => z.string().max(max);
 const nonEmpty = z.string().refine(v => v.trim().length > 0, "内容不能为空");
 const LocalDate = z.string().regex(/^\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?$/);
+const Deadline = z.union([LocalDate, z.strictObject({ at: z.number().min(-8.64e15).max(8.64e15), allDay: z.boolean() })]);
 const isValidCalendarDay = (v: string) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
   if (!m) return false;
@@ -41,10 +42,10 @@ export const KNOWN_CORE_BLOCK_TYPES = new Set<string>([
 export const KnownCoreBlockSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("sentence"), runs: z.array(z.strictObject({ text: nonEmpty, secondary: z.boolean().optional() })).min(1), aside: s(120).optional() }),
   z.strictObject({ type: z.literal("stats"), items: z.array(z.strictObject({ label: s(12).min(1), value: s(10).min(1), unit: s(6).optional(), note: s(20).optional(), suffix: s(20).optional(), tone: ToneSchema.optional() })).min(1).max(3) }),
-  z.strictObject({ type: z.literal("countdown"), title: s(24).optional(), items: z.array(z.strictObject({ label: s(20).min(1), date: LocalDate, note: s(30).optional() })).min(1).max(4) }),
+  z.strictObject({ type: z.literal("countdown"), title: s(24).optional(), items: z.array(z.strictObject({ label: s(20).min(1), date: Deadline, note: s(30).optional() })).min(1).max(4) }),
   z.strictObject({ type: z.literal("progress"), title: s(24).optional(), items: z.array(z.strictObject({ label: s(20).min(1), value: z.number().int().min(0).max(100), note: s(24).optional(), tone: ToneSchema.optional() })).min(1).max(6) }),
   z.strictObject({ type: z.literal("stages"), title: s(24).optional(), items: z.array(z.strictObject({ label: s(10).min(1), state: z.enum(["done", "current", "todo", "blocked"]), date: LocalDate.optional(), note: s(30).optional() })).min(1).max(6) }),
-  z.strictObject({ type: z.literal("list"), title: s(24).optional(), empty: s(80).optional(), ordered: z.literal(true).optional(), items: z.array(z.strictObject({ id: CoreListItemIdSchema.optional(), title: s(40).min(1), note: s(80).optional(), tag: s(8).optional(), tone: ToneSchema.optional(), date: LocalDate.optional(), done: z.boolean().optional(), value: s(80).optional(), lines: z.array(nonEmpty).optional(), day: CalendarDaySchema.optional(), url: HttpUrlSchema.optional() })).max(12) }),
+  z.strictObject({ type: z.literal("list"), title: s(24).optional(), empty: s(80).optional(), ordered: z.literal(true).optional(), items: z.array(z.strictObject({ id: CoreListItemIdSchema.optional(), title: s(40).min(1), note: s(80).optional(), tag: s(8).optional(), tone: ToneSchema.optional(), date: Deadline.optional(), done: z.boolean().optional(), value: s(80).optional(), lines: z.array(nonEmpty).optional(), day: CalendarDaySchema.optional(), url: HttpUrlSchema.optional() })).max(12) }),
   z.strictObject({ type: z.literal("table"), title: s(24).optional(), columns: z.array(s(10).min(1)).min(1).max(4), rows: z.array(z.strictObject({ cells: z.array(s(24)), tone: ToneSchema.optional() })).min(1).max(12) }),
   z.strictObject({ type: z.literal("text"), text: s(300).min(1) }),
   z.strictObject({ type: z.literal("mindmap"), title: s(24).optional(), root: MindRootSchema }),

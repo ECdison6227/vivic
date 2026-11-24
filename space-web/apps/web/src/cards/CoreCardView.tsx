@@ -17,8 +17,8 @@ const parseLocal = (date: string) => {
   const [h, min] = t.split(":").map(Number);
   return new Date(y, m - 1, day, h, min).getTime();
 };
-const remaining = (date: string, now = Date.now()) => {
-  const ms = parseLocal(date) - now;
+const remaining = (date: string | { at: number }, now = Date.now()) => {
+  const ms = (typeof date === "string" ? parseLocal(date) : date.at) - now;
   if (ms <= 0) return { text: "已到", tone: "red" };
   const hours = ms / 3_600_000;
   if (hours < 1) return { text: `还剩 ${Math.max(1, Math.round(ms / 60_000))} 分钟`, tone: "red" };
@@ -120,10 +120,10 @@ function ListBlock({ block }: { block: Extract<KnownCoreBlock, { type: "list" }>
       {block.empty ? <p className="vivic-core-list-empty vivic-core-muted">{block.empty}</p> : null}
     </div>;
   }
-  const showCheck = Boolean(block.ordered || block.items.some(item => typeof item.done === "boolean"));
   return <div>
     <Title text={block.title} />
-    <ul className="vivic-core-list" data-ordered={block.ordered || undefined} data-plain={!showCheck || undefined}>{block.items.map((item, i) => {
+    <ul className="vivic-core-list" data-ordered={block.ordered || undefined}>{block.items.map((item, i) => {
+      const showMarker = block.ordered || typeof item.done === "boolean";
       const dayLabel = item.day ? formatCalendarDay(item.day) : null;
       const domain = item.url ? formatUrlDomain(item.url) : null;
       const badge = item.tag
@@ -132,8 +132,8 @@ function ListBlock({ block }: { block: Extract<KnownCoreBlock, { type: "list" }>
           ? <span className="vivic-core-pill" data-tone={remaining(item.date).tone}>{remaining(item.date).text}</span>
           : null;
       const hasRight = Boolean(item.value || dayLabel || badge);
-      return <li key={item.id ?? i} data-done={item.done || undefined}>
-        {showCheck ? <span className="vivic-core-check" data-tone={item.tone} aria-hidden="true">{block.ordered ? i + 1 : item.done ? "✓" : ""}</span> : null}
+      return <li key={item.id ?? i} data-done={item.done || undefined} data-plain={!showMarker || undefined}>
+        {showMarker ? <span className="vivic-core-check" data-tone={item.tone} aria-hidden="true">{block.ordered ? i + 1 : item.done ? "✓" : ""}</span> : null}
         <span className="vivic-core-list-body">
           <span>{item.title}</span>
           {item.note ? <span className="vivic-core-muted">{item.note}</span> : null}

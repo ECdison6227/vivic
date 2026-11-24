@@ -1,5 +1,6 @@
 // Card components and checklist identity follow vivic-core/panels.js and cards.js.
 import { randomUUID } from 'node:crypto';
+import { posix } from 'node:path';
 import { SpaceError } from './errors.js';
 
 const TONES = ['neutral', 'accent', 'green', 'orange', 'red', 'blue'];
@@ -111,11 +112,26 @@ function urlOf(v) {
     if (!/^https?:\/\//i.test(url) || !URL.canParse(url)) throw new PanelError('需要完整的 HTTP 或 HTTPS 网址');
     return url;
 }
+// Source badges are display text. A URL used as a badge must never carry credentials or a query.
+export function sourceBadgeText(value) {
+    if (typeof value !== 'string') return value;
+    const text = value.trim();
+    if (/^https?:\/\//i.test(text) && URL.canParse(text)) return new URL(text).hostname;
+    if (/^(?:\.\/)*memory[\\/]/.test(text)) return '记忆文件';
+    return value;
+}
 function calendarDay(v) {
     const match = typeof v === 'string' && /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
     if (!match || !validFields(+match[1], +match[2], +match[3], 0, 0, 0))
         throw new PanelError('day 需要有效的 YYYY-MM-DD 日期');
     return v;
+}
+export function memoryFileRef(value) {
+    const path = literal(value, '文件路径').replaceAll('\\', '/');
+    const ref = posix.normalize(path);
+    if (path.includes('\0') || path.split('/').includes('..') || !ref.startsWith('memory/') || ref.endsWith('/'))
+        throw new PanelError('需要助手工作区 memory/ 下的文件路径，不允许 ..');
+    return ref;
 }
 function refreshOf(value) {
     if (value === null) return null;
@@ -127,19 +143,14 @@ function refreshOf(value) {
     try { new Intl.DateTimeFormat('en', { timeZone: timezone }); }
     catch { throw new PanelError('refresh.timezone 需要有效的时区'); }
     const { type, ref } = obj(source, 'refresh.source');
-    if (type === 'memory_file') {
-        literal(ref, '文件路径');
-        if (/^(?:[\\/]|[A-Za-z]:)|\0/.test(ref) || ref.split(/[\\/]/).includes('..'))
-            throw new PanelError('文件路径必须在助手工作区内');
-    } else if (type === 'url') urlOf(ref);
-    else throw new PanelError('refresh.source.type 需要 memory_file 或 url');
-    return { rhythm, at, timezone, source: { type, ref }, use: literal(use, '面板用途') };
+    if (type !== 'memory_file' && type !== 'url') throw new PanelError('refresh.source.type 需要 memory_file 或 url');
+    return { rhythm, at, timezone, source: { type, ref: type === 'memory_file' ? memoryFileRef(ref) : urlOf(ref) }, use: literal(use, '面板用途') };
 }
-export function panelFields(input) {
+export function panelFields(input, previousRefresh) {
     const fields = {};
     if (input.sources !== undefined) fields.sources = list(input.sources, Infinity, '来源', true).map(s => {
         const { brand, label } = obj(s, '来源');
-        return { brand: literal(brand, '来源品牌'), label: str(label, 60, '来源名称', false) };
+        return { brand: literal(sourceBadgeText(brand), '来源品牌'), label: str(sourceBadgeText(label), 60, '来源名称', false) };
     });
     if (input.buttons !== undefined) fields.buttons = list(input.buttons, 2, '按钮', true).map(b => {
         const { kind, label, url, prompt, compose } = obj(b, '按钮');
@@ -148,7 +159,11 @@ export function panelFields(input) {
         if (kind === 'prompt') return { kind, label: name, prompt: literal(prompt, '提示词'), compose: boolean(compose, 'compose') };
         throw new PanelError('按钮 kind 需要 prompt 或 url');
     });
-    if (input.refresh !== undefined) fields.refresh = refreshOf(input.refresh);
+    if (input.refresh !== undefined) {
+        const refresh = input.refresh;
+        fields.refresh = refreshOf(previousRefresh && refresh && typeof refresh === 'object' && !Array.isArray(refresh) && refresh.source === undefined
+            ? { ...previousRefresh, ...refresh } : refresh);
+    }
     return fields;
 }
 function mindmap(raw) {

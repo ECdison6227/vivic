@@ -35,7 +35,7 @@
 .vivic-core-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
 .vivic-core-list li { display: grid; grid-template-columns: 18px 1fr auto; align-items: start; gap: 8px; padding: 6px 0;
   border-bottom: 1px solid color-mix(in srgb, currentColor 8%, transparent); }
-.vivic-core-list[data-plain] li { grid-template-columns: 1fr auto; }
+.vivic-core-list li[data-plain] { grid-template-columns: 1fr auto; }
 .vivic-core-list li:last-child { border-bottom: 0; }
 .vivic-core-list-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .vivic-core-list-aside { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; text-align: right; min-width: 0; }
@@ -47,7 +47,7 @@
   border: 1.5px solid color-mix(in srgb, var(--tone, currentColor) 45%, transparent); color: var(--tone, currentColor); }
 button.vivic-core-check { padding: 0; background: transparent; cursor: pointer; }
 .vivic-core-list[data-ordered] .vivic-core-check { border: 0; opacity: .5; }
-.vivic-core-list li[data-done] .vivic-core-check { border-color: currentColor; background: currentColor; color: var(--vh-solid, #fff); }
+.vivic-core-list:not([data-ordered]) li[data-done] .vivic-core-check { border-color: currentColor; background: currentColor; color: var(--vh-solid, #fff); }
 .vivic-core-list li[data-done] .vivic-core-list-body > span:first-child { text-decoration: line-through; opacity: .5; }
 .vivic-core-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 2px; padding-top: 8px;
   border-top: 1px solid color-mix(in srgb, currentColor 8%, transparent); }

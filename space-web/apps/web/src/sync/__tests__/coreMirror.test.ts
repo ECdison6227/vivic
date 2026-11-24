@@ -29,7 +29,7 @@ describe("Vivic Core mirror", () => {
         rhythm: "daily",
         at: "08:00",
         timezone: "Asia/Shanghai",
-        source: { type: "memory_file", ref: "notes/today.md" },
+        source: { type: "memory_file", ref: "memory/today.md" },
         use: "早上看一眼",
       },
       refreshStatus: "ok",
@@ -57,6 +57,7 @@ describe("Vivic Core mirror", () => {
     expect(CoreCardSchema.safeParse(record).success).toBe(true);
     expect(record.displayProps.sources).toEqual([{ brand: "calendar", label: "日历" }]);
     expect(record.displayProps.buttons).toHaveLength(2);
+    expect(record.displayProps).not.toHaveProperty("refresh");
     expect(record.displayProps.refreshStatus).toBe("ok");
     expect(record.displayProps.refreshedAt).toBe(refreshedAt);
     expect(record.displayProps.blocks).toHaveLength(5);

@@ -29,12 +29,12 @@ describe("Display card projection", () => {
     expect(toDisplayCard(raw("todo", { type: "TodoCard", data: { record: {} } }))?.readonlyChecklist).toBeFalsy();
   });
 
-  it("normalizes dates and renders both old and ID-bearing Core list items", () => {
+  it("preserves absolute deadlines and renders both old and ID-bearing Core list items", () => {
     const dated = toDisplayCard(raw("pin", { blocks: [{ type: "list", items: [
       { id: "todo_1", title: "First", date: { at: NOW, allDay: false } }, { title: "Old", done: true },
     ] }] }));
     expect(dated?.record.displayProps.blocks).toEqual([{ type: "list", items: [
-      { id: "todo_1", title: "First", date: "2026-11-18 12:00" }, { title: "Old", done: true },
+      { id: "todo_1", title: "First", date: { at: NOW, allDay: false } }, { title: "Old", done: true },
     ] }]);
     expect(toDisplayCard(raw("invalid", { blocks: [{ type: "unexpected" }] }))).toBeNull();
   });
