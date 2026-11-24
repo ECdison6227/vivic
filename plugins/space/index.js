@@ -1,10 +1,9 @@
 import { buildJsonPluginConfigSchema, definePluginEntry } from 'openclaw/plugin-sdk/plugin-entry';
-import { join } from 'node:path';
 import manifest from './openclaw.plugin.json' with { type: 'json' };
-import { createSpace } from './lib/server.js';
-import { pluginStores } from './lib/storage.js';
+import { registerSpaceGateway } from './lib/gateway.js';
 
 const string = description => ({ type: 'string', description });
+const nullableString = description => ({ anyOf: [{ type: 'string' }, { type: 'null' }], description });
 const choice = (values, description) => ({ type: 'string', enum: values, description });
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const blocks = {
@@ -33,35 +32,13 @@ export default definePluginEntry({
     id: manifest.id, name: manifest.name, description: manifest.description,
     configSchema: () => buildJsonPluginConfigSchema(manifest.configSchema, { cacheKey: manifest.id }),
     register(api) {
-        let space;
-        api.registerService({
-            id: manifest.id,
-            async start(ctx) {
-                const next = await createSpace({
-                    ...api.pluginConfig, stores: pluginStores(api.runtime.state), logger: ctx.logger,
-                    staticRoot: api.rootDir && join(api.rootDir, 'space'),
-                });
-                try {
-                    await next.listen();
-                    space = next;
-                } catch (error) {
-                    await next.close();
-                    throw error;
-                }
-            },
-            async stop() {
-                const previous = space;
-                space = undefined;
-                await previous?.close();
-            },
-        });
+        const getSpace = registerSpaceGateway(api);
 
         function tool(name, label, description, parameters, run) {
             return {
                 name, label, description, parameters,
                 async execute(_callId, input) {
-                    if (!space) throw new Error('Vivic Space 大屏服务尚未启动');
-                    const details = await run(space, input);
+                    const details = await run(getSpace(), input);
                     return { content: [{ type: 'text', text: JSON.stringify(details) }], details };
                 },
             };
@@ -71,12 +48,12 @@ export default definePluginEntry({
                 action: choice(['create', 'update', 'delete'], '操作'), id: string('要更新或删除的卡片 id'),
                 kind: choice(['reply', 'task', 'pinned', 'doc'], '新建卡片的种类，默认 reply'), title: string('卡片标题'), blocks,
                 pinned: { type: 'boolean', description: '钉在大屏上' }, saved: { type: 'boolean', description: '保留此卡片' },
-                icon: string('图标名称'), type: string('可选的富卡片类型，例如 TodoCard'),
-                data: { description: '富卡片的 JSON 数据，与 type 一起使用', anyOf: [
+                icon: nullableString('图标名称，传 null 可清除'), type: nullableString('富卡片类型，例如 TodoCard，传 null 可清除'),
+                data: { description: '富卡片的 JSON 数据，与 type 一起使用。task 完成时传 status: done，可用 updated_at 指定完成时间（毫秒）、run_id 标识本次执行。每次新完成后一天归档。', anyOf: [
                     { type: 'object', additionalProperties: true }, { type: 'array', items: {} },
                     { type: 'string' }, { type: 'number' }, { type: 'boolean' }, { type: 'null' },
                 ] },
-                ref: string('新建时可传稳定的来源标识，重复创建返回同一 id'),
+                ref: string('新建时可传稳定的来源标识，必须含非空白字符，最长 100 个 UTF-16 码元。重复创建返回同一 id'),
                 expectedVersion: { type: 'integer', minimum: 0, description: '更新或删除时可校验版本号' },
                 status: choice(['active', 'archived'], '更新卡片状态'),
             }, ['action']), (service, input) => service.editCard(input)));
