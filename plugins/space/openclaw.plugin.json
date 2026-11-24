@@ -7,9 +7,6 @@
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
-    "properties": {
-      "host": { "type": "string", "minLength": 1, "default": "0.0.0.0" },
-      "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 19310 }
-    }
+    "properties": {}
   }
 }
