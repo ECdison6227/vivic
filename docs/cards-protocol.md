@@ -21,7 +21,7 @@
 
 面板就是 `pinned` 卡，内容由 `blocks` 组成。在现有组件（text、stats、countdown、progress、stages、list、table、links、mindmap）之外新增或扩展：
 
-- `sentence`：`{ type: "sentence", runs: [{ text, secondary? }], aside? }`。一句话说重点，`secondary` 的字淡显；`aside` 为底部小字备注。
+- `sentence`：`{ type: "sentence", runs: [{ text, secondary? }], aside? }`。一句话说重点，`secondary` 的字淡显；`aside` 是一段文字（120 字内），显示为句子下方的小字备注。
 - `stats` 每项可带 `suffix`（如「当前」）。
 - `list`：项带 `done`（true/false）时画勾选框、可点切换，不带 `done` 的是普通行。每项可带 `value`（右侧状态或数值）、`lines`（灰色副行，字符串数组）、`day`（YYYY-MM-DD）、`url`（点开）；整块可带 `empty`（没有内容时显示的话）。
 - 卡片级 `sources: [{ brand, label? }]`：数据来源，显示在标题旁。
