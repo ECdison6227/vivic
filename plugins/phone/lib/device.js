@@ -236,7 +236,9 @@ export class AndroidDevice {
     if (!components.every(s => /^[a-zA-Z0-9_.$/]+$/.test(s))) throw new PhoneError('无障碍服务清单格式无效');
     if (!components.includes(service)) await shell(['settings', '--user', '0', 'put', 'secure',
       'enabled_accessibility_services', [...components, service].join(':')]);
+    await shell(['settings', '--user', '0', 'put', 'secure', 'accessibility_enabled', '0']);
     await shell(['settings', '--user', '0', 'put', 'secure', 'accessibility_enabled', '1']);
+    await pause(1500, undefined, { signal: this.life.signal });
     await this.connectApp();
   }
 
