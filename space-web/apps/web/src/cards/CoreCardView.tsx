@@ -138,7 +138,7 @@ function ListBlock({ block }: { block: Extract<KnownCoreBlock, { type: "list" }>
           <span>{item.title}</span>
           {item.note ? <span className="vivic-core-muted">{item.note}</span> : null}
           {item.lines?.map((line, j) => <span key={j} className="vivic-core-list-line vivic-core-muted">{line}</span>)}
-          {domain ? <span className="vivic-core-list-domain vivic-core-muted">{domain}</span> : null}
+          {domain ? <a className="vivic-core-list-domain vivic-core-muted" href={item.url} target="_blank" rel="noopener noreferrer">{domain}</a> : null}
         </span>
         {hasRight ? <span className="vivic-core-list-aside">
           {item.value ? <span className="vivic-core-list-value" data-tone={item.tone}>{item.value}</span> : null}

@@ -41,7 +41,7 @@
 .vivic-core-list-aside { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; text-align: right; min-width: 0; }
 .vivic-core-list-value { font-weight: 500; font-variant-numeric: tabular-nums; color: var(--tone, inherit); }
 .vivic-core-list-day { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.vivic-core-list-domain { font-size: 11px; opacity: .48; }
+.vivic-core-list-domain { align-self: flex-start; color: inherit; font-size: 11px; opacity: .48; }
 .vivic-core-list-empty { margin: 0; padding: 4px 0; }
 .vivic-core-check { display: grid; place-items: center; width: 16px; height: 16px; margin-top: 2px; border-radius: 5px; font-size: 10px; font-weight: 700;
   border: 1.5px solid color-mix(in srgb, var(--tone, currentColor) 45%, transparent); color: var(--tone, currentColor); }

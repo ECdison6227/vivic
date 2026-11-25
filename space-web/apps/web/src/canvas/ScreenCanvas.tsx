@@ -44,7 +44,7 @@ function Tile({ node, focused, tabbable, expanded, open }: TileData) {
       data-overflow={overflowing ? "true" : undefined}
       data-screen-expanded={expanded || undefined} role={expanded ? "article" : "button"} tabIndex={tabbable ? 0 : -1}
       aria-label={record.displayProps.title} onClick={event => {
-        if (expanded || (event.target instanceof Element && event.target.closest("[data-readonly-checklist] .vivic-core-list li"))) return;
+        if (expanded || (event.target instanceof Element && event.target.closest("a[href], [data-readonly-checklist] .vivic-core-list li"))) return;
         open(id);
       }}>
       <CoreCardView card={record} />

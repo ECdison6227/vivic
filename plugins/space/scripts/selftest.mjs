@@ -812,13 +812,17 @@ async function testTodoRefreshIdentity() {
     await stop();
     await start();
     const before = stored();
-    for (const ambiguous of [
-        [{ ...items[0], id: 'a' }, items[1]],
-        [items[0], { ...items[1], text: b.text }],
-        [items[0], { ...items[1], text: '编号和全文都变了' }],
+    for (const [input, response] of [
+        [source + '\n', [{ ...items[0], id: 'a' }, items[1]]],
+        [source + '\n', [items[0], { ...items[1], text: b.text }]],
+        [source + '\n', [items[0], { ...items[1], text: '编号和全文都变了' }]],
+        ['# 交接\r\n  * [ ] ' + b.text, []],
+        ['+ [X] ' + a.text, []],
+        ['> 1. [x] ' + a.text, []],
+        [source + '\n', []],
     ]) {
         at += 1_000;
-        const failed = await immediate(source + '\n', ambiguous, '不应写入');
+        const failed = await immediate(input, response, '不应写入');
         assert.equal(failed.refreshStatus, 'failed');
         assert.match(failed.refreshError, /无法确认/);
         assert.equal(failed.updated, false);
@@ -842,6 +846,8 @@ async function testTodoRefreshIdentity() {
     const reused = [{ ...numbered[0], id: b.id, text: '另一个来源条目' }, numbered[1]];
     assert.equal((await immediate(JSON.stringify(reused), reused)).refreshStatus, 'failed');
     assert.deepEqual((await read()).data, renamed.data);
+    assert.equal((await immediate('暂无待办。以下只是格式示例：\n~~~markdown\n- [ ] 示例\n~~~', [])).refreshStatus, 'ok');
+    assert.deepEqual((await read()).data.record.displayProps.items, []);
     await rpc('delete', { id });
 }
 
@@ -886,7 +892,7 @@ async function testNumberedTodoRefresh() {
     const stored = () => stores.cards.entries().find(row => row.key === id).value;
     let calls = 0;
     const run = (source, items, title) => {
-        onRead = () => Buffer.from(JSON.stringify(source));
+        onRead = () => Buffer.from(typeof source === 'string' ? source : JSON.stringify(source));
         onComplete = () => { calls++; return modelText(JSON.stringify({ items, title })); };
         at += 1_000;
         return useTool('vivic_panel_refresh', { id });
@@ -900,10 +906,16 @@ async function testNumberedTodoRefresh() {
         assert.equal(after.refreshStatus, 'failed');
         for (const key of ['title', 'data', 'blocks', 'refreshHash', 'refreshTodoIds', 'refreshedAt', 'updatedAt'])
             assert.deepEqual(after[key], before[key], key);
+        return result;
     };
     await reject([a, b], []); // No bindings yet.
     assert.equal((await run([a, b], [a, b])).refreshStatus, 'ok');
     const checked = [{ ...a, done: true }, b];
+    // Compare the source flag even when the model renumbers an item and only its text matches.
+    const wrongCheck = await reject({ items: [a, b] }, [{ ...a, id: 'model-1', done: true }, b]);
+    assert.match(wrongCheck.refreshError, /无法确认/);
+    const wrongUncheck = await reject(checked, [a, b]);
+    assert.match(wrongUncheck.refreshError, /无法确认/);
     await reject(checked, checked.slice(0, 1));
     await reject([a, { id: b.id, title: b.text }], [a]);
     await reject([a, { text: a.text }, b], [{ ...a, id: 'unnumbered' }, b]);
@@ -924,9 +936,12 @@ async function testNumberedTodoRefresh() {
     await stop();
     await start();
     const replacements = [{ ...a, text: '核对新发票' }, b]; // Even an identical ID and title belong to the new source.
+    await reject('- [ ] 核对新发票', []);
     await reject(replacements, [b]);
     assert.equal((await run(replacements, replacements)).refreshStatus, 'ok');
     assert.deepEqual(stored().data.record.displayProps.items, replacements);
+    const unspecified = [{ id: a.id, text: replacements[0].text }, { ...b, done: 'false' }];
+    assert.equal((await run(unspecified, replacements)).refreshStatus, 'ok');
     await rpc('delete', { id });
 }
 

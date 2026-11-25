@@ -166,15 +166,30 @@ function numberedSource(source) {
     for (const item of items) {
         if (typeof item?.id !== 'string' || !item.id.trim()) continue;
         if (ids.has(item.id)) throw new TodoIdentityError();
-        ids.set(item.id, typeof item.text === 'string' ? item.text.trim() : undefined);
+        ids.set(item.id, item);
     }
     const byText = Map.groupBy(items.filter(item => typeof item?.text === 'string'), item => item.text.trim());
     return { ids, byText, allNumbered: ids.size === items.length };
 }
 
-function matchTodoItems(card, items, source) {
+function hasMarkdownTask(source) {
+    let fence;
+    for (const raw of source.split(/\r\n?|\n/)) {
+        const line = raw.replace(/^(?:[ \t]*>[ \t]?)+/, '').trimStart();
+        const marker = /^(`{3,}|~{3,})(.*)$/.exec(line);
+        if (marker) {
+            if (!fence) fence = marker[1];
+            else if (marker[1].startsWith(fence) && !marker[2].trim()) fence = undefined;
+        } else if (!fence && /^(?:[-*+]|\d{1,9}[.)])[ \t]+\[[ xX]\](?:[ \t]|$)/.test(line)) return true;
+    }
+    return false;
+}
+
+function matchTodoItems(card, items, source = '') {
     todoBlocks({ record: { displayProps: { items } } }, card.refresh.timezone);
-    const previous = card.refreshTodoIds === null ? [] : card.data.record.displayProps.items;
+    const saved = card.data.record.displayProps.items;
+    if (saved.length && !items.length && hasMarkdownTask(source)) throw new TodoIdentityError();
+    const previous = card.refreshTodoIds === null ? [] : saved;
     const byId = new Map(previous.map(item => [item.id, item]));
     const byText = Map.groupBy(previous, item => item.text.trim());
     const incoming = Map.groupBy(items, item => item.text.trim());
@@ -187,12 +202,14 @@ function matchTodoItems(card, items, source) {
         if (Object.keys(item).some(key => !['id', 'text', 'done'].includes(key)))
             throw new SpaceError(400, '待办刷新条目只允许 id、text 和 done');
         const text = item.text.trim();
-        const sourceText = numbered.get(item.id);
-        if (sourceText !== undefined && sourceText !== text) throw new TodoIdentityError();
+        const sourceText = numbered.get(item.id)?.text;
+        if (typeof sourceText === 'string' && sourceText.trim() !== text) throw new TodoIdentityError();
         const sourceMatches = sourceList?.byText.get(text);
         const candidateId = sourceMatches?.length === 1 ? sourceMatches[0].id : undefined;
         const sourceId = numbered.has(item.id) ? item.id : numbered.has(candidateId) ? candidateId : undefined;
         if (!sourceId && (sourceList?.allNumbered || sourceMatches?.length > 1)) throw new TodoIdentityError();
+        const sourceDone = numbered.get(sourceId)?.done;
+        if (typeof sourceDone === 'boolean' && sourceDone !== item.done) throw new TodoIdentityError();
         let old = byId.get(known.get(sourceId));
         if (!old) {
             const sameId = byId.get(sourceId ?? item.id);

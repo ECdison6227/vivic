@@ -93,7 +93,7 @@ describe("CoreCardView panel extensions", () => {
     expect(el.textContent).toContain("58%");
   });
 
-  it("renders list value, multi-line grey lines, local calendar day, and non-clickable url domain", async () => {
+  it("renders list value, multi-line grey lines, local calendar day, and a domain link", async () => {
     const el = await renderCard(makeCard({
       title: "待看与安排",
       blocks: [{
@@ -118,8 +118,19 @@ describe("CoreCardView panel extensions", () => {
       "带设计稿和排期表",
     ]);
     expect(el.querySelector(".vivic-core-list-day")?.textContent).toBe("11月16日 周一");
-    expect(el.querySelector(".vivic-core-list-domain")?.textContent).toBe("github.com");
-    expect(el.querySelector(".vivic-core-list a")).toBeNull();
+    const link = list?.querySelector<HTMLAnchorElement>("a.vivic-core-list-domain");
+    expect(link?.textContent).toBe("github.com");
+    expect(link?.href).toBe("https://www.github.com/vivic/space/pull/42");
+    expect(link?.target).toBe("_blank");
+    expect(link?.rel).toBe("noopener noreferrer");
+    link?.focus();
+    expect(document.activeElement).toBe(link);
+  });
+
+  it("only links list domains for absolute HTTP and HTTPS URLs", async () => {
+    const urls = ["http://example.org/path?q=1#item", "ftp://example.org", "javascript:alert(1)", "/relative", "invalid"];
+    const el = await renderCard(makeCard({ blocks: [{ type: "list", items: urls.map(url => ({ title: "查看", url })) }] }));
+    expect([...el.querySelectorAll(".vivic-core-list a")].map(link => link.getAttribute("href"))).toEqual([urls[0]]);
   });
 
   it("renders empty state text when a list block has no items", async () => {

@@ -23,11 +23,11 @@
 
 - `sentence`：`{ type: "sentence", runs: [{ text, secondary? }], aside? }`。一句话说重点，`secondary` 的字淡显；`aside` 是一段文字（120 字内），显示为句子下方的小字备注。
 - `stats` 每项可带 `suffix`（如「当前」）。
-- `list` 项可带 `done`（布尔值）、`value`（右侧文字）、`lines`（副行数组）、`day`（YYYY-MM-DD）、`url`。无条目时显示块上的 `empty`。清单块的 `id` 在卡内唯一，条目 `id` 在块内唯一。
-- 配有 `refresh` 的面板在回包中带 `readonlyChecklist: true`，包括仅手动刷新的面板。手机和大屏只显示勾选状态，清单行不响应点击。客户端用顶层 `blocks` 显示来源决定的整份正文。
+- `list` 项可带 `done`（布尔值）、`value`（右侧文字）、`lines`（副行数组）、`day`（YYYY-MM-DD）、`url`。大屏把 HTTP 或 HTTPS 网址显示为域名链接，点击在新标签页打开。无条目时显示块上的 `empty`。清单块的 `id` 在卡内唯一，条目 `id` 在块内唯一。
+- 配有 `refresh` 的面板在回包中带 `readonlyChecklist: true`，包括仅手动刷新的面板。手机和大屏只显示勾选状态，清单行本身不响应点击，行内网址可单独打开。客户端用顶层 `blocks` 显示来源决定的整份正文。
 - `TodoCard` 的待办条目只存于 `data.record.displayProps.items`。每项含唯一 `id`、完整 `text` 和布尔值 `done`。服务端按详情顺序生成顶层清单，每块最多 12 项，长文字仅在显示标题中截短。创建时可省略 `blocks`，另传的组件放在清单之后。普通待办勾选时按编号修改详情中的 `done`，提交完整 `data` 和所见的 `expectedVersion`。
 - 卡片级 `sources: [{ brand, label? }]`：数据来源，显示在标题旁。
 - 卡片级 `buttons`（最多 2 个）：`{ label, kind: "prompt", prompt, compose }` 点了把 `prompt` 填进输入框。只有所有者能设 `compose: false` 直接发送，其他操作者写入的提示词按钮一律保存为 `compose: true` 草稿。`{ label, kind: "url", url }` 打开网页。
-- 卡片级 `refresh`（面板自动更新的设定）：`{ rhythm: "none" | "hourly" | "daily", at?: "HH:mm", timezone, source: { type: "memory_file" | "url", ref }, use }`。`use` 记录用户怎么用它（如「只看一眼」）。只有所有者能设置或修改 `source`、`use` 或移除已有设定。服务端在卡片顶层返回 `refreshStatus`，取值为 `ok`（检查成功）、`needs_reconnect`（需要重新认证）、`limited`（额度或频率受限）、`failed`（其他失败）。首次检查前此字段可缺省。卡片顶层的 `refreshCheckedAt` 是最近一次检查完成的时间，`refreshedAt` 是最近一次成功应用新标题或正文的时间，均为 Unix 毫秒时间戳。未应用过新内容时省略 `refreshedAt`。网关拒绝模型许可时记为 `failed`，卡片和立即刷新结果的 `refreshError` 说明原因。来源网址不得内嵌用户名或密码。文件来源在设置时绑定通过校验的助手，刷新始终读取该助手的工作区。助手不存在时返回 `failed` 并在 `refreshError` 说明原因。刷新模型为待办卡返回完整 `items`，可选新 `title` 和其他组件。每个刷新条目只允许 `id`、`text`、`done`。回包须覆盖带编号来源中的所有条目。服务端优先按同一来源已确认的编号保留原详情，更换来源后重新建立对应。漏项、额外字段或对应不明确时，整次刷新记为 `failed`，原内容和来源指纹均保留。对应不明确时另返回 `refreshError`。其余卡片返回完整 `blocks` 和可选 `title`。任务可单独上报执行状态。内容未变时只记检查时间和来源指纹。
+- 卡片级 `refresh`（面板自动更新的设定）：`{ rhythm: "none" | "hourly" | "daily", at?: "HH:mm", timezone, source: { type: "memory_file" | "url", ref }, use }`。`use` 记录用户怎么用它（如「只看一眼」）。只有所有者能设置或修改 `source`、`use` 或移除已有设定。服务端在卡片顶层返回 `refreshStatus`，取值为 `ok`（检查成功）、`needs_reconnect`（需要重新认证）、`limited`（额度或频率受限）、`failed`（其他失败）。首次检查前此字段可缺省。卡片顶层的 `refreshCheckedAt` 是最近一次检查完成的时间，`refreshedAt` 是最近一次成功应用新标题或正文的时间，均为 Unix 毫秒时间戳。未应用过新内容时省略 `refreshedAt`。网关拒绝模型许可时记为 `failed`，卡片和立即刷新结果的 `refreshError` 说明原因。来源网址不得内嵌用户名或密码。文件来源在设置时绑定通过校验的助手，刷新始终读取该助手的工作区。助手不存在时返回 `failed` 并在 `refreshError` 说明原因。刷新模型为待办卡返回完整 `items`，可选新 `title` 和其他组件。每个刷新条目只允许 `id`、`text`、`done`。带编号的 JSON 来源中，回包须覆盖所有编号，且勾选状态须与来源明确给出的布尔值 `done` 一致。卡片已有待办且 Markdown 来源仍有待办行时，空 `items` 也会导致整次刷新失败。服务端优先按同一来源已确认的编号保留原详情，更换来源后重新建立对应。漏项、额外字段或对应不明确时，整次刷新记为 `failed`，原内容和来源指纹均保留。对应不明确时另返回 `refreshError`。其余卡片返回完整 `blocks` 和可选 `title`。任务可单独上报执行状态。内容未变时只记检查时间和来源指纹。
 
 倒计时、剩余天数一律由渲染端按用户时区现算，不写死在内容里。
