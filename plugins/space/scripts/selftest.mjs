@@ -813,6 +813,11 @@ async function testTodoRefreshIdentity() {
     await start();
     const before = stored();
     for (const [input, response] of [
+        [source + '\n', [items[0]]],
+        [source + '\n', [{ ...items[0], done: true }, items[1]]],
+        [source + '\n', [items[0], { ...items[1], done: false }]],
+        [source + '\n', [...items, { id: 'extra', text: '来源中没有', done: false }]],
+        [source + '\n', [items[0], { ...items[1], text: a.text.slice(0, 40) }]],
         [source + '\n', [{ ...items[0], id: 'a' }, items[1]]],
         [source + '\n', [items[0], { ...items[1], text: b.text }]],
         [source + '\n', [items[0], { ...items[1], text: '编号和全文都变了' }]],
@@ -827,10 +832,13 @@ async function testTodoRefreshIdentity() {
         assert.match(failed.refreshError, /无法确认/);
         assert.equal(failed.updated, false);
         const after = stored();
-        for (const key of ['data', 'blocks', 'title', 'refreshHash', 'refreshedAt', 'updatedAt'])
+        for (const key of ['data', 'blocks', 'title', 'refreshHash', 'refreshTodoIds', 'refreshedAt', 'updatedAt'])
             assert.deepEqual(after[key], before[key], key);
     }
     assert.equal((await immediate(source + '\n', items)).refreshStatus, 'ok');
+    assert.deepEqual((await read()).data.record.displayProps.items, expected);
+    const reordered = ['# 待办', '* [X] ' + a.text, '> 1. [ ] ' + b.text, '~~~', '- [ ] 示例', '~~~'].join('\r\n');
+    assert.equal((await immediate(reordered, items)).refreshStatus, 'ok');
     assert.deepEqual((await read()).data.record.displayProps.items, expected);
 
     const numbered = items.map((item, i) => ({ ...item, id: 'source-' + i }));
@@ -848,6 +856,12 @@ async function testTodoRefreshIdentity() {
     assert.deepEqual((await read()).data, renamed.data);
     assert.equal((await immediate('暂无待办。以下只是格式示例：\n~~~markdown\n- [ ] 示例\n~~~', [])).refreshStatus, 'ok');
     assert.deepEqual((await read()).data.record.displayProps.items, []);
+    const repeated = '- [ ] 复核\n* [x] 复核';
+    const repeatedItems = [{ id: 'first', text: '复核', done: false }, { id: 'second', text: '复核', done: true }];
+    assert.equal((await immediate(repeated, repeatedItems.slice(0, 1))).refreshStatus, 'failed');
+    assert.equal((await immediate(repeated, repeatedItems.map(item => ({ ...item, done: true })))).refreshStatus, 'failed');
+    assert.equal((await immediate(repeated, repeatedItems)).refreshStatus, 'ok');
+    assert.deepEqual((await read()).data.record.displayProps.items, repeatedItems);
     await rpc('delete', { id });
 }
 
@@ -855,7 +869,7 @@ async function testInvalidStoredCards() {
     await tick();
     const { card } = await rpc('create', { kind: 'reply', title: '正常卡', blocks: [{ type: 'text', text: '保留' }] });
     const due = { ...card, id: 'good-due', expiresAt: at, version: card.version + 1 };
-    const bad = { ...due, id: 'bad-todo', type: 'TodoCard', blocks: [{ type: 'list', items: [{ title: '只有清单' }] }],
+    const bad = { ...due, id: 'bad-todo', type: 'TodoCard', blocks: [{ type: 'list', items: [{ title: ' ', done: true }] }],
         version: due.version + 1 };
     stores.cards.register(due.id, due);
     stores.cards.register(bad.id, bad);
@@ -981,6 +995,58 @@ async function testLegacyTodoMigration() {
     await start();
     assert.deepEqual(stored(), persisted);
     assert.deepEqual(await read(), visible);
+}
+
+async function testLegacyTodoItemFormats() {
+    const full = '采购材料时需要保存的完整说明'.repeat(6);
+    const extra = { type: 'text', text: '交接说明' };
+    const fixtures = [
+        {
+            data: { items: ['买牛奶', full], owner: '小张' },
+            rows: [{ id: 'long', title: full.slice(0, 39) + '…', done: false }, { title: '买牛奶', done: true }],
+            expected: [{ text: '买牛奶', done: true }, { id: 'long', text: full, done: false }],
+        },
+        {
+            data: { items: [{ id: 'file', text: full, assignee: '小李', done: false }, { title: '签收', note: '带原件', done: true }] },
+            rows: [{ title: '签收', done: false }, { id: 'file', title: '材料', done: true }],
+            expected: [{ id: 'file', text: full, assignee: '小李', done: true }, { text: '签收', note: '带原件', done: false }],
+        },
+        {
+            rows: [{ title: '同名', done: true }, { id: 'legacy_1', title: '同名', done: false }, { title: full, note: '保留' }],
+            expected: [{ text: '同名', done: true }, { id: 'legacy_1', text: '同名', done: false }, { text: full, note: '保留', done: false }],
+        },
+        { data: { items: ['仅详情'] }, expected: [{ text: '仅详情', done: false }] },
+    ];
+    const { card: base } = await rpc('create', { kind: 'doc', title: '旧待办', blocks: [extra] });
+    const originals = fixtures.map(({ data, rows }, i) => ({
+        ...base, id: 'legacy-format-' + i, version: base.version + i + 1, type: 'TodoCard',
+        ...(data && { data }), blocks: [...(rows ? [{ type: 'list', items: rows }] : []), extra],
+    }));
+    for (const card of originals) stores.cards.register(card.id, card);
+    await stop();
+    await start();
+    const snapshot = await rpc('list');
+    const delta = await rpc('list', { since: originals.at(-1).version });
+    for (const [i, original] of originals.entries()) {
+        const card = snapshot.cards.find(row => row.id === original.id);
+        assert.ok(card, original.id);
+        const items = card.data.record.displayProps.items;
+        assert.equal(items.length, fixtures[i].expected.length);
+        assert.equal(new Set(items.map(item => item.id)).size, items.length);
+        for (const [j, item] of items.entries()) {
+            assert.match(item.id, /^[A-Za-z0-9_-]{1,64}$/);
+            assert.partialDeepStrictEqual(item, fixtures[i].expected[j]);
+        }
+        assert.ok(!Object.hasOwn(card.data, 'items'));
+        assert.equal(card.data.owner, original.data?.owner);
+        assert.deepEqual(delta.cards.find(row => row.id === original.id), card);
+        const persisted = stores.cards.entries().find(row => row.key === original.id).value;
+        assert.deepEqual(persisted.blocks, [extra]);
+        assert.deepEqual(migrateLegacyTodoCard(original), { ...persisted, version: original.version });
+    }
+    await stop();
+    await start();
+    assert.deepEqual(await rpc('list'), snapshot);
 }
 
 async function testHourlyWeek() {
@@ -1462,6 +1528,7 @@ try {
     await testTodoRefreshIdentity();
     await testNumberedTodoRefresh();
     await testLegacyTodoMigration();
+    await testLegacyTodoItemFormats();
     await testHourlyWeek();
     await testInvalidStoredCards();
     assert.deepEqual(history, []);

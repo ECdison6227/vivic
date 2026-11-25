@@ -342,20 +342,11 @@ export function checkRich(type, data) {
     return { type, data: JSON.parse(text) };
 }
 
-// Main stored the phone's checkbox in the list and the full text and other
-// details in the rich record. Match by ID before trying unique display titles.
-export function migrateLegacyTodoCard(card) {
-    if (card.type !== 'TodoCard' || !Array.isArray(card.blocks)) return card;
-    const checklist = block => block.type === 'list' && !block.ordered;
-    const lists = card.blocks.filter(checklist);
-    if (!lists.length) return card;
-    const record = card.data?.record;
-    const { items, blocks: copy, ...props } = record?.displayProps ?? {};
-    if (!Array.isArray(items)) throw new PanelError('旧待办缺少完整详情');
-    const extras = card.blocks.filter(block => !checklist(block));
-    if (copy !== undefined && (!Array.isArray(copy) || copy.some(b => !checklist(b) && !extras.some(block => isDeepStrictEqual(b, block)))))
-        throw new PanelError('旧待办的两份正文无法核对');
-    const rows = lists.flatMap(block => list(block.items, 12, '旧待办清单', true));
+function mergeLegacyTodoRows(details, rows) {
+    if (details === undefined)
+        return rows.map(({ title, ...row }) => ({ ...row, text: row.text ?? title }));
+    const items = list(details, 72, '旧待办详情', true).map(item =>
+        typeof item === 'string' ? { text: item } : obj(item, '旧待办条目'));
     const byId = new Map();
     for (const row of rows) {
         if (row.id === undefined) continue;
@@ -371,20 +362,50 @@ export function migrateLegacyTodoCard(card) {
         matches.set(item, row);
         used.add(row);
     }
-    const byTitle = Map.groupBy(items.filter(item => !matches.has(item)),
-        item => str(item.text ?? item.title, 40, '旧待办全文'));
+    const unmatched = items.filter(item => !matches.has(item));
+    const byText = Map.groupBy(unmatched, item => literal(item.text ?? item.title, '旧待办全文'));
+    const byTitle = Map.groupBy(unmatched, item => str(item.text ?? item.title, 40, '旧待办全文'));
     for (const row of rows) {
         if (used.has(row)) continue;
-        const candidates = byTitle.get(row.title);
-        if (candidates?.length !== 1 || matches.has(candidates[0])) throw new PanelError('旧待办清单无法与详情一一对应');
+        const title = literal(row.title, '旧待办清单标题');
+        const candidates = (byTitle.get(title) ?? byText.get(title) ?? []).filter(item => !matches.has(item));
+        if (!candidates.length || !candidates.every(item => isDeepStrictEqual(item, candidates[0])))
+            throw new PanelError('旧待办清单无法与详情一一对应');
         matches.set(candidates[0], row);
     }
-    const merged = items.map(item => {
+    return items.map(item => {
         const { id, title, done, ...displayFields } = matches.get(item) ?? {};
         const detailId = typeof item.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(item.id) ? item.id : id;
-        return { ...displayFields, ...item, id: detailId, text: item.text ?? item.title ?? title, done: done ?? item.done ?? false };
+        return { ...displayFields, ...item, id: detailId, text: item.text ?? item.title ?? title, done: done ?? item.done };
     });
-    const data = { ...card.data, record: { ...record, displayProps: { ...props, items: merged } } };
+}
+
+export function migrateLegacyTodoCard(card) {
+    if (card.type !== 'TodoCard') return card;
+    const blocks = card.blocks === undefined ? [] : card.blocks;
+    if (!Array.isArray(blocks)) return card;
+    const checklist = block => block.type === 'list' && !block.ordered;
+    const lists = blocks.filter(checklist);
+    const record = card.data?.record;
+    const { items: richItems, blocks: copy, ...props } = record?.displayProps ?? {};
+    const flatItems = card.data?.items;
+    if (!lists.length && (richItems !== undefined || flatItems === undefined)) return card;
+    const extras = blocks.filter(block => !checklist(block));
+    if (copy !== undefined && (!Array.isArray(copy) || copy.some(b => !checklist(b) && !extras.some(block => isDeepStrictEqual(b, block)))))
+        throw new PanelError('旧待办的两份正文无法核对');
+    const rows = lists.flatMap(block => list(block.items, 12, '旧待办清单', true));
+    const merged = mergeLegacyTodoRows(richItems === undefined ? flatItems : richItems, rows);
+    const reserved = new Set(merged.map(item => item.id));
+    let serial = 0;
+    const items = merged.map(item => {
+        let id = item.id;
+        if (id === undefined) {
+            do { id = `legacy_${++serial}`; } while (reserved.has(id));
+        }
+        return { ...item, id, done: item.done ?? false };
+    });
+    const data = { ...card.data, record: { ...record, displayProps: { ...props, items } } };
+    if (richItems === undefined) delete data.items;
     const migrated = { ...card, data, blocks: extras };
     checkRich(card.type, data);
     cardBlocks(migrated.blocks, card.kind, migrated);

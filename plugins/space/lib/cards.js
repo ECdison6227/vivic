@@ -172,28 +172,38 @@ function numberedSource(source) {
     return { ids, byText, allNumbered: ids.size === items.length };
 }
 
-function hasMarkdownTask(source) {
+function checkMarkdownTasks(source, items) {
     let fence;
+    let remaining;
     for (const raw of source.split(/\r\n?|\n/)) {
         const line = raw.replace(/^(?:[ \t]*>[ \t]?)+/, '').trimStart();
         const marker = /^(`{3,}|~{3,})(.*)$/.exec(line);
         if (marker) {
             if (!fence) fence = marker[1];
             else if (marker[1].startsWith(fence) && !marker[2].trim()) fence = undefined;
-        } else if (!fence && /^(?:[-*+]|\d{1,9}[.)])[ \t]+\[[ xX]\](?:[ \t]|$)/.test(line)) return true;
+            continue;
+        }
+        if (fence) continue;
+        const task = /^(?:[-*+]|\d{1,9}[.)])[ \t]+\[([ xX])\](?:[ \t]+(.*))?$/s.exec(line);
+        if (!task) continue;
+        const text = (task[2] ?? '').trim();
+        const done = task[1] !== ' ';
+        remaining ??= items.slice();
+        const index = remaining.findIndex(item => item.text.trim() === text && item.done === done);
+        if (index < 0) throw new TodoIdentityError();
+        remaining.splice(index, 1);
     }
-    return false;
+    if (remaining?.length) throw new TodoIdentityError();
 }
 
 function matchTodoItems(card, items, source = '') {
     todoBlocks({ record: { displayProps: { items } } }, card.refresh.timezone);
-    const saved = card.data.record.displayProps.items;
-    if (saved.length && !items.length && hasMarkdownTask(source)) throw new TodoIdentityError();
-    const previous = card.refreshTodoIds === null ? [] : saved;
+    const sourceList = numberedSource(source);
+    if (!sourceList) checkMarkdownTasks(source, items);
+    const previous = card.refreshTodoIds === null ? [] : card.data.record.displayProps.items;
     const byId = new Map(previous.map(item => [item.id, item]));
     const byText = Map.groupBy(previous, item => item.text.trim());
     const incoming = Map.groupBy(items, item => item.text.trim());
-    const sourceList = numberedSource(source);
     const numbered = sourceList?.ids ?? new Map();
     const known = new Map(card.refreshTodoIds);
     const previousSources = new Map([...known].map(([sourceId, id]) => [id, sourceId]));
