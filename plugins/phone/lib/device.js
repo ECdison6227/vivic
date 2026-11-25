@@ -52,7 +52,7 @@ export class AndroidDevice {
     this.avds = join(android, 'avd');
     this.env = { ...process.env, ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk, ANDROID_USER_HOME: android,
       ANDROID_EMULATOR_HOME: android, ANDROID_AVD_HOME: this.avds, ANDROID_ADB_SERVER_PORT: '5041',
-      ANDROID_ADB_SERVER_ADDRESS: '127.0.0.1', ADB_SERVER_SOCKET: 'tcp:127.0.0.1:5041',
+      ANDROID_ADB_SERVER_ADDRESS: '127.0.0.1', ADB_SERVER_SOCKET: 'tcp:5041',
       ADB_LOCAL_TRANSPORT_MAX_PORT: '1', ADB_MDNS_AUTO_CONNECT: '0' };
     this.sdk = sdk;
     this.adb = join(sdk, 'platform-tools/adb');
@@ -114,7 +114,7 @@ export class AndroidDevice {
     life.signal.throwIfAborted();
     const bootSignal = AbortSignal.any([life.signal, AbortSignal.timeout(180000)]);
     this.bootStage = '启动专用 adb 服务';
-    this.child(this.adb, ['-L', 'tcp:127.0.0.1:5041', 'nodaemon', 'server']);
+    this.child(this.adb, ['-L', 'tcp:5041', 'nodaemon', 'server']);
     const adbRead = async (args, timeout = 4000) => (await exec(this.adb, ['-P', '5041', ...args],
       { env: this.env, timeout, signal: bootSignal, maxBuffer: 1024 * 1024 })).stdout.trim();
     // Wait for the owned daemon without invoking a client that might auto-start another daemon.
