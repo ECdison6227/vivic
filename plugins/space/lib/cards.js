@@ -346,7 +346,7 @@ export async function openCards(store, publish, now, panelHost, logger = console
                 throw new SpaceError(404, '没有可刷新的固定面板');
             return card;
         },
-        prepareRefresh(card, input) {
+        prepareRefresh(card, input, taskCounts) {
             const todo = card.type === 'TodoCard';
             const allowed = todo ? ['title', 'items', 'blocks'] : ['title', 'blocks'];
             if (!input || !Array.isArray(todo ? input.items : input.blocks) || Object.keys(input).some(key => !allowed.includes(key)))
@@ -364,6 +364,8 @@ export async function openCards(store, publish, now, panelHost, logger = console
                 if (items.some(item => !item || typeof item !== 'object' || Array.isArray(item) ||
                     Object.keys(item).some(key => !['id', 'text', 'done'].includes(key))))
                     throw new SpaceError(400, '待办刷新条目只允许 id、text 和 done');
+                if (taskCounts && (items.length !== taskCounts.total || items.filter(item => item.done === true).length !== taskCounts.checked))
+                    throw new SpaceError(400, '待办总数或已勾选数与来源清单不一致');
                 data = checkRich(card.type, { ...data, record: { ...record, displayProps: { ...record.displayProps, items } } }).data;
                 if (!isDeepStrictEqual(data, card.data)) patch.data = data;
             }

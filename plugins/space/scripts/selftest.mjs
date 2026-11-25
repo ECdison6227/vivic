@@ -39,6 +39,16 @@ const agentScope = {
     resolveDefaultAgentId: () => 'main',
 };
 const modelText = text => ({ stopReason: 'stop', text });
+const markdownTasks = ['# 交接', '- [ ] 甲', '  补充资料', '  1. [X] 乙', '', '~~~md', '- [x] 示例', '~~~'].join('\r\n');
+const fencedExample = '~~~md\n- [x] 示例\n~~~';
+// SDK render text and task-marker offsets for the two source fixtures.
+const markdown = { markdownToIR(source, options) {
+    assert.deepEqual(options, { enableTaskLists: true });
+    if (source === fencedExample) return { text: '- [x] 示例\n' };
+    assert.equal(source, markdownTasks);
+    return { text: '交接\n\n• [ ] 甲\n补充资料\n  1. [X] 乙\n\n- [x] 示例\n',
+        listItems: [{ taskMarker: { start: 22, end: 26 } }, { taskMarker: { start: 6, end: 10 } }] };
+} };
 const pluginApi = {
     registerService(value) { service = value; },
     registerHttpRoute(value) { assert.equal(route, undefined); route = value; },
@@ -60,7 +70,7 @@ const pluginApi = {
     },
 };
 const getSpace = registerSpaceGateway(pluginApi, clock, api => {
-    const host = createRefreshHost(api, () => agentScope);
+    const host = createRefreshHost(api, () => agentScope, () => markdown);
     return { ...host, readSource: (...args) => (onRead ?? host.readSource)(...args) };
 }, async () => ({ resolveMainSessionKeyFromConfig: () => mainSessionKey }));
 registerSpaceTools(pluginApi, getSpace);
@@ -340,7 +350,7 @@ async function testPanelFields() {
     function checkPublic(value) {
         assert.ok(!('refresh' in value));
         assert.equal(value.readonlyChecklist, true);
-        assert.doesNotMatch(JSON.stringify(value), /memory\/todos\.md|private-key|8443|private\/data|secret-value|private-fragment/);
+        assert.doesNotMatch(JSON.stringify(value), /memory\/todos\.md|private-key|8443|private\/data|secret-value|private-fragment|token=|<private>|private-tail/);
         return value;
     }
     checkPublic(card);
@@ -382,15 +392,22 @@ async function testPanelFields() {
     const { card: badges } = await rpc('patch', { id: card.id, sources: [{ brand: signed.replace('https://', 'https://reader:private-key@'), label: refresh.source.ref }] });
     assert.deepEqual(checkPublic(badges).sources, [{ brand: 'feed.example.org', label: '记忆文件' }]);
     const embedded = [{ brand: '接口（' + signed + '）更新', label: '报表（' + signed.replace('https://', 'HTTPS://reader:private-key@') + '）' },
-        { brand: '附件', label: '[甲](https://a.example/r(1)?sig=private-key)、乙（https://b.example/?sig=secret-value）' }];
+        { brand: '附件', label: '[甲](https://a.example/r(1)?sig=private-key)、乙（https://b.example/?sig=secret-value）' },
+        { brand: 'https://feed.example.org/data?token=<private>',
+        label: '报表：https://feed.example.org/data?token=<private>#fragment，今日更新' },
+        { brand: '详情', label: '见 (https://feed.example.org/data?token=abc)private-tail 后续' },
+        { brand: 'https://feed.example.org/data?token=【private】', label: 'https://feed.example.org/报表（明细）?token=<private>' }];
     const safe = [{ brand: '接口（feed.example.org）更新', label: '报表（feed.example.org）' },
-        { brand: '附件', label: '[甲](a.example)、乙（b.example）' }];
+        { brand: '附件', label: '[甲](a.example)、乙（b.example）' },
+        { brand: 'feed.example.org', label: '报表：feed.example.org，今日更新' },
+        { brand: '详情', label: '见 (feed.example.org) 后续' },
+        { brand: 'feed.example.org', label: 'feed.example.org' }];
     await rpc('patch', { id: card.id, sources: embedded });
     assert.deepEqual(stored().sources, safe);
     stores.cards.register(card.id, { ...stored(), sources: embedded });
     await stop();
     await start();
-    assert.deepEqual(checkPublic(await readHttp()).sources, [...safe, { brand: 'feed.example.org' }]);
+    assert.deepEqual(checkPublic(await readHttp()).sources, safe);
     await rpc('patch', { id: card.id, refresh: null }, owner);
     assert.deepEqual(stored().sources, safe);
 }
@@ -623,11 +640,11 @@ async function testRefreshEngine() {
         assert.doesNotMatch(JSON.stringify(stores.cards.entries()), /只给所有者的备注|来源备注已修改/);
         assert.deepEqual(history, []);
         assert.equal((await immediate()).updated, false);
-        assert.equal(runs, 2);
-        await writeFile(path, '第二版');
-        const results = await Promise.all([immediate(), immediate()]);
-        assert.equal(results.filter(r => r.updated).length, 1);
         assert.equal(runs, 3);
+        await writeFile(path, '第二版');
+        const results = await Promise.all([immediate(), immediate(), immediate()]);
+        assert.equal(results.filter(r => r.updated).length, 1);
+        assert.equal(runs, 6);
         assert.equal((await read()).blocks[0].text, '第二版');
         const secondApplied = at;
         const beforeDenial = stores.cards.entries().find(row => row.key === id).value;
@@ -637,7 +654,7 @@ async function testRefreshEngine() {
         assert.equal(denied.refreshStatus, 'failed');
         assert.match(denied.refreshError, /模型许可名单/);
         assert.equal(denied.updated, false);
-        assert.equal(runs, 3);
+        assert.equal(runs, 6);
         const afterDenial = stores.cards.entries().find(row => row.key === id).value;
         assert.deepEqual(afterDenial.blocks, beforeDenial.blocks);
         assert.equal(afterDenial.refreshHash, beforeDenial.refreshHash);
@@ -659,11 +676,11 @@ async function testRefreshEngine() {
         await writeFile(path, '第三版');
         at += 14 * 60_000;
         await panelTick();
-        assert.equal(runs, 3);
+        assert.equal(runs, 7);
         at += 60_000;
         outcome = '429 quota exhausted';
         await panelTick();
-        assert.equal(runs, 4);
+        assert.equal(runs, 8);
         let current = await read();
         assert.equal(current.refreshStatus, 'limited');
         assert.equal(current.refreshCheckedAt, at);
@@ -716,8 +733,8 @@ async function testRefreshTimezone() {
     const localDate = '2027-12-01 09:00';
     const blocks = [{ type: 'countdown', items: [{ label: '截止', date: localDate }] }];
     const { card } = await rpc('create', { kind: 'pinned', title: '截止时间', blocks, refresh }, owner);
-    let renders = 0;
-    onRead = () => Buffer.from(localDate);
+    let reads = 0, renders = 0;
+    onRead = () => { reads++; return Buffer.from(localDate); };
     onComplete = () => { renders++; return modelText(JSON.stringify({ blocks })); };
     const check = () => useTool('vivic_panel_refresh', { id: card.id });
     assert.equal((await check()).refreshStatus, 'ok');
@@ -729,7 +746,11 @@ async function testRefreshTimezone() {
     const updated = (await rpc('list')).cards.find(row => row.id === card.id);
     assert.equal(updated.blocks[0].items[0].date.at, Date.parse('2027-12-01T14:00:00Z'));
     assert.equal((await check()).updated, false);
-    assert.equal(renders, 2);
+    assert.equal(renders, 3);
+    at += 2 * day;
+    const [, manual] = await Promise.all([panelTick(), check()]);
+    assert.equal(manual.refreshStatus, 'ok');
+    assert.deepEqual({ reads, renders }, { reads: 5, renders: 4 });
     await rpc('delete', { id: card.id });
 }
 
@@ -847,12 +868,14 @@ async function testChecklistWrites() {
     for (const key of ['version', 'refreshedAt', 'updatedAt'])
         assert.equal(stored()[key], applied[key]);
     const before = stored();
-    assert.equal((await refreshWith(sameBody, {})).updated, false);
-    assert.equal(renders, 2);
+    assert.equal((await refreshWith(sameBody, {})).refreshStatus, 'failed');
+    assert.equal(renders, 3);
 
     const newItems = [{ id: 'c', text: fromSource[0].text, done: false }, { id: 'a', text: '新事项', done: true }];
-    const source = '- [ ] 另一项\n- [x] 新事项';
-    for (const response of [{ items: [] }, { blocks: projected }, { items: '无' }, { items: [null] }, { items: [newItems[0], newItems[0]] },
+    const source = markdownTasks;
+    for (const response of [{ items: [newItems[1]] }, { items: [...newItems, { id: 'extra', text: '额外', done: false }] },
+        { items: newItems.map(item => ({ ...item, done: false })) }, { items: newItems.map(item => ({ ...item, done: true })) },
+        { items: [] }, { blocks: projected }, { items: '无' }, { items: [null] }, { items: [newItems[0], newItems[0]] },
         { items: [{ ...newItems[0], done: 'false' }] }, { items: [{ ...newItems[0], text: ' ' }] },
         { items: [{ ...newItems[0], id: '!' }] }, { items: [{ text: '无编号', done: false }] },
         { items: [{ ...newItems[0], note: '多余备注' }] }, { items: [{ ...newItems[0], assignee: '负责人' }] },
@@ -870,6 +893,10 @@ async function testChecklistWrites() {
     assert.deepEqual(refreshed.blocks[0].items.map(i => i.id), ['c', 'a']);
     const snapshot = await get('/space/api/display/state', token);
     assert.deepEqual(snapshot.cards.find(c => c.id === id), refreshed);
+    const revised = [{ id: 'z', text: '重新整理的第二项', done: true }, { id: 'y', text: '重新整理的第一项', done: false }];
+    assert.equal((await refreshWith(source, { items: revised })).updated, true);
+    assert.deepEqual(stored().data.record.displayProps.items, revised);
+    assert.equal((await refreshWith(fencedExample, { items: newItems })).refreshStatus, 'ok');
     assert.deepEqual(stored().blocks, []);
     const { card: completed } = await rpc('patch', { id, data: { status: 'done', run_id: 'run-2', updated_at: at } });
     assert.equal(completed.expiresAt, at + day);

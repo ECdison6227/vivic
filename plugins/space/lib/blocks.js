@@ -114,22 +114,33 @@ function urlOf(v) {
     if (!/^https?:\/\//i.test(url) || !URL.canParse(url)) throw new PanelError('需要完整的 HTTP 或 HTTPS 网址');
     return url;
 }
-const badgeBrackets = new Map([['（', '）'], ['(', ')'], ['[', ']'], ['【', '】'], ['《', '》'], ['「', '」'], ['“', '”']]);
+function redactBadgeWord(word) {
+    // ASCII punctuation can be part of a credential, path, query or fragment.
+    const urls = /https?:\/\/[^，。！？；：、（）【】《》〈〉〔〕「」『』“”‘’…—]*/giu;
+    const continuation = /[/?#&=%@<>]/u;
+    let result = '', end = 0;
+    for (const { 0: token, index } of word.matchAll(urls)) {
+        const prefix = word.slice(end, index);
+        // Discard an unspaced tail if URL syntax resumes after Chinese punctuation.
+        if (end && continuation.test(prefix)) return result;
+        const closing = { '(': ')', '[': ']', '<': '>' }[word[index - 1]];
+        const url = URL.parse(closing && token.endsWith(closing) ? token.slice(0, -1) : token);
+        // WHATWG accepts punctuation such as '=' in hostnames.
+        const host = url?.hostname;
+        const domain = host && (/^[a-z\d._-]+$/i.test(host) || host.startsWith('[')) ? host : '网页来源';
+        result += prefix + domain;
+        if (closing && token.includes(closing)) result += closing;
+        if (/[?&#%=]$/u.test(token)) return result;
+        end = index + token.length;
+    }
+    const tail = word.slice(end);
+    return end && continuation.test(tail) ? result : result + tail;
+}
 export function sourceBadgeText(value) {
     if (typeof value !== 'string') return value;
     const text = value.trim();
     if (/^(?:\.\/)*memory[\\/]/.test(text)) return '记忆文件';
-    // Stop before another wrapped link in the same label. In an ambiguous
-    // token consume the whole address rather than exposing a path or query.
-    const urls = /https?:\/\/(?:(?![(（【「《“\[]https?:\/\/)[^\s<>])*/giu;
-    return text.replace(urls, (token, offset) => {
-        const closing = badgeBrackets.get(text[offset - 1]);
-        const end = closing ? token.lastIndexOf(closing) : -1;
-        const wrapped = end >= 0 && !/[/?#&=%@]/.test(token.slice(end + 1));
-        const url = wrapped ? token.slice(0, end) : token;
-        const hostname = URL.canParse(url) ? new URL(url).hostname : '网页来源';
-        return hostname + (wrapped ? token.slice(end) : '');
-    });
+    return text.replace(/\S+/gu, redactBadgeWord);
 }
 function calendarDay(v) {
     const match = typeof v === 'string' && /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);

@@ -49,7 +49,7 @@ export function createPanelRefresh(cards, host, now) {
     const lifetime = new AbortController();
     const current = () => lifetime.signal.throwIfAborted();
 
-    async function update(id, signal) {
+    async function update(id, signal, manual) {
         current();
         const card = cards.panel(id);
         let hash, content, refreshError, status = 'ok';
@@ -59,16 +59,18 @@ export function createPanelRefresh(cards, host, now) {
             const source = await host.readSource(card.refresh.source, agentId, signal);
             signal.throwIfAborted();
             const digest = createHash('sha256').update(source).digest('hex');
-            if (digest !== card.refreshHash) {
+            if (manual || digest !== card.refreshHash) {
                 const assertCurrent = () => {
                     signal.throwIfAborted();
                     if (cards.panel(id) !== card) throw new SpaceError(409, '面板已被改动');
                 };
                 const text = source.toString('utf8');
+                const todo = card.type === 'TodoCard';
                 const response = await host.renderPanel({ agentId, title: card.title, use: card.refresh.use,
-                    content: text, todo: card.type === 'TodoCard', signal, assertCurrent });
+                    content: text, todo, signal, assertCurrent });
+                const taskCounts = todo ? await host.markdownTaskCounts(text) : undefined;
                 assertCurrent();
-                content = cards.prepareRefresh(card, JSON.parse(response));
+                content = cards.prepareRefresh(card, JSON.parse(response), taskCounts);
                 hash = digest;
             }
         } catch (error) {
@@ -88,18 +90,18 @@ export function createPanelRefresh(cards, host, now) {
     }
 
     function refresh(id, manual = false) {
-        const pending = active.get(id);
-        if (pending) {
-            // A manual request can follow a data edit after this check read the source.
-            if (manual && !pending.recheck) {
-                const recheck = () => refresh(id);
-                pending.recheck = pending.work.then(recheck, recheck);
-            }
-            return pending.recheck ?? pending.work;
-        }
-        const controller = new AbortController();
-        const work = update(id, AbortSignal.any([lifetime.signal, controller.signal])).finally(() => active.delete(id));
-        active.set(id, { work, controller });
+        const entry = active.get(id) ?? {};
+        if (entry.work && !manual) return entry.work;
+        const run = () => {
+            entry.controller = new AbortController();
+            return update(id, AbortSignal.any([lifetime.signal, entry.controller.signal]), manual);
+        };
+        // Each manual request gets a fresh read and generation, after any in-flight check.
+        const work = (entry.work ? entry.work.then(run, run) : run()).finally(() => {
+            if (entry.work === work) active.delete(id);
+        });
+        entry.work = work;
+        active.set(id, entry);
         return work;
     }
 
