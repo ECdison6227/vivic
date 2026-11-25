@@ -5,6 +5,8 @@ import { scheduleAccepted } from './background.js';
 import { PhoneError, requirePhone } from './control.js';
 import { readJson, safeError, sendJson } from './transport.js';
 
+const resumeInstruction = '请直接调用顶层 mobile_ui 观察新画面后继续执行。若本轮没有该顶层工具，请停止平板操作并告知用户。';
+
 export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod) {
   let lease, scheduler, serviceRpc;
   const watchers = new Map();
@@ -122,7 +124,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
         }
         const message = t.failureReason
           ? '虚拟平板启动失败。请告诉用户原因：' + t.failureReason + '。可回到原任务面板重试。'
-          : '虚拟平板已就绪。请查询原任务并用 mobile_ui.observe 获取新画面，继续执行。';
+          : '虚拟平板已就绪。请查询原任务。' + resumeInstruction;
         await notify(phone, t, startup, message + ' 任务 ' + t.id, rpc, guard, retain);
       } finally { signal.removeEventListener('abort', revoked); }
     }).catch(revoked).finally(() => { delete startup.work; });
@@ -195,7 +197,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     if (!receipt.sent && !receipt.work) {
       const current = () => phone.task === t && t.resume === receipt && phone.epoch === receipt.epoch;
       receipt.work = scheduleAccepted(scheduler, t.life.signal, c.auth, serviceRpc, false, (rpc, check, _signal, retain) =>
-        notify(phone, t, receipt, '用户已交还虚拟平板。请查询任务 ' + t.id + '，先观察再继续。', rpc, () => {
+        notify(phone, t, receipt, '用户已交还虚拟平板。请查询任务 ' + t.id + '。' + resumeInstruction, rpc, () => {
           check(); requirePhone(current(), '交还入口已失效');
         }, retain)).catch(() => {
           if (current()) {

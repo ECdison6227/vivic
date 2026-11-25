@@ -14,7 +14,7 @@ import { handleLocal, listen, localCall } from './lib/transport.js';
 const string = { type: 'string', minLength: 1, maxLength: 160 };
 const choice = values => ({ type: 'string', enum: values });
 const description = '管理本对话的专用虚拟平板。先 begin 填 intent 和 plan。若 phase 为 awaiting_activation，请向用户展示 activation.notice，并结束本轮等待用户在任务面板明确确认。' +
-  '用内置 mobile_ui.observe 读取原任务节点。每次 act 只提交一个 mobileAction，带最近的 snapshotId 及 confirmed:true。交还、快照过期后重新 observe。禁止直接运行 adb、emulator 或改用 nodes.invoke。' +
+  '直接调用顶层核心工具 mobile_ui，先用 observe 读取原任务节点。若本轮只提供 Code Mode 或目录内嵌入口，请停止平板操作并告知用户。每次 act 只提交一个 mobileAction，带最近的 snapshotId 及 confirmed:true。交还、快照过期后重新 observe。禁止直接运行 adb、emulator 或改用 nodes.invoke。' +
   'progress 更新已完成步数和当前动作。到实际登录、密码、验证码或人机验证页面立即 request_user，填写 app 和 reason，然后结束本轮等待用户，勿索取或读取凭据。' +
   '支付或对外发送前必须核对回答卡。动作被拦截时先 status 查看 confirmationRequired，再调用 confirm，填 kind、对象 recipient、操作和内容 description，付款还要填含币种的 amount 和 method。' +
   '确认卡已送达时结束本轮等待用户。若工具返回卡片正文，把它原样单独发在原对话。交还后先截图。finish 前报告全部已完成数，填 summary。';

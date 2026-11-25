@@ -3,9 +3,26 @@ import { PhoneError } from './control.js';
 
 const privateDevice = /(?:^|[^\w])(?:adb(?:\.exe)?|emulator(?:\.exe)?|qemu-system-[\w-]+|avdmanager|fastboot|scrcpy)(?:$|[^\w])|ANDROID_ADB_SERVER_PORT|ADB_SERVER_SOCKET|vivic-tablet-agent|vivic-phone\/control\.sock|(?:localhost|127\.0\.0\.1|tcp)[:/]+(?:5041|566[01]|8556)\b/i;
 const directError = '禁止通过 exec、adb 或模拟器端口直接操作设备。请使用 mobile_ui，先 observe 再 act。';
+const nestedMobileError = '请直接调用顶层核心工具 mobile_ui。Code Mode 和工具目录的内嵌调用已拦截。若本轮没有顶层 mobile_ui，请停止平板操作并告知用户。';
 function identity(event, ctx) {
   return { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId ?? event.runId,
     toolCallId: event.toolCallId ?? ctx.toolCallId };
+}
+
+function mobileIdentityError(event, ctx) {
+  // The stock catalog mints tool_call: IDs even without a parent. Only read
+  // host metadata: the guest may choose its own arguments and callable name.
+  const ids = [event.toolCallId, ctx.toolCallId];
+  if (ids.some(id => typeof id === 'string' && id.startsWith('tool_call:'))) return nestedMobileError;
+  if (event.toolCallId !== undefined && ctx.toolCallId !== undefined && event.toolCallId !== ctx.toolCallId)
+    return 'mobile_ui 的宿主工具调用标识不一致';
+  if (!ctx.sessionKey || !ctx.sessionId) return 'mobile_ui 缺少宿主提供的原会话身份';
+  const { runId, toolCallId } = identity(event, ctx);
+  if (!runId || typeof toolCallId !== 'string' || !toolCallId.trim()) return 'mobile_ui 缺少宿主提供的运行或工具调用标识';
+}
+
+function hiddenResult(text) {
+  return { result: { content: [{ type: 'text', text }], details: { status: 'blocked' } } };
 }
 
 export function mobileHooks(call) {
@@ -41,14 +58,11 @@ export function mobileHooks(call) {
         return { block: true, blockReason: '平板操作和配对须通过 mobile_ui 与原任务面板' };
     }
     if (toolName !== 'mobile_ui') return;
+    const blockReason = mobileIdentityError(event, ctx);
+    if (blockReason) return { block: true, blockReason };
     let admission;
     try {
       const id = identity(event, ctx);
-      if (!id.sessionKey || !id.sessionId) throw new PhoneError('mobile_ui 缺少宿主提供的原会话身份');
-      if (!id.runId || !id.toolCallId) throw new PhoneError('mobile_ui 缺少宿主提供的运行或工具调用标识');
-      // ToolSearchRuntime.executeEntry mints this prefix. Its inner tool result
-      // goes straight to the guest/catalog without the mobile_ui result middleware.
-      if (id.toolCallId.startsWith('tool_call:')) throw new PhoneError('请直接调用核心 mobile_ui。Code Mode 或工具目录内嵌调用无法过滤敏感画面');
       if (['gatewayUrl','gatewayToken','gatewayPassword'].some(k => k in p)) throw new PhoneError('只允许使用本机网关的 mobile_ui');
       if (pending.has(key(id))) throw new PhoneError('此工具调用正在执行');
       if (ctx.abortSignal?.aborted) throw new PhoneError('操作已中断');
@@ -75,6 +89,8 @@ export function mobileHooks(call) {
   }
   async function result(event, ctx) {
     if (event.toolName !== 'mobile_ui') return;
+    const blockReason = mobileIdentityError(event, ctx);
+    if (blockReason) return hiddenResult(blockReason);
     const host = identity(event, ctx);
     const id = pending.get(key(host))?.id ?? host;
     try {
@@ -84,15 +100,16 @@ export function mobileHooks(call) {
     } catch (e) {
       await abandon(id);
       const text = e instanceof PhoneError ? e.message : '平板结果已隐藏，请查询原任务状态';
-      return { result: { content: [{ type: 'text', text }], details: { status: 'blocked' } } };
+      return hiddenResult(text);
     } finally { forget(id); }
   }
   async function after(event, ctx) {
     // Codex calls onError instead of result middleware when execution throws.
     // A success hook can precede result filtering on other harnesses.
     if (event.toolName !== 'mobile_ui' || event.error === undefined) return;
+    if (mobileIdentityError(event, ctx)) return;
     const id = identity(event, ctx);
-    if (id.sessionKey && id.sessionId && id.runId && id.toolCallId) await abandon(pending.get(key(id))?.id ?? id);
+    await abandon(pending.get(key(id))?.id ?? id);
   }
   async function end(event, ctx) {
     const id = identity(event, ctx);

@@ -418,6 +418,27 @@ test('缺失身份、目录内嵌调用及被拒的预检不占用平板', async
   assert.equal(f.phone.busy, undefined);
 });
 
+test('内嵌或冲突的宿主标识无法借用在途的顶层调用，结果和清理回调均与设备隔离', async t => {
+  const f = fixture(t);
+  const direct = 'direct-call', nested = 'tool_call:direct:mobile_ui:1';
+  await f.before({ action: 'observe' }, direct);
+  for (const [eventId, contextId] of [[nested, direct], [direct, nested], [undefined, nested], [direct, 'another-call']]) {
+    const event = { toolName: 'mobile_ui', toolCallId: eventId, params: { action: 'observe', toolCallId: direct } };
+    const host = { ...ctx, toolCallId: contextId };
+    assert.equal((await f.hooks.before(event, host)).block, true);
+    let rawReads = 0;
+    const output = await f.hooks.result({ ...event, get result() { rawReads++; return { details: snapshot('秘密') }; } }, host);
+    assert.equal(rawReads, 0);
+    assert.equal(output.result.details.status, 'blocked');
+    await f.hooks.after({ ...event, error: '测试失败' }, host);
+    assert.ok(f.phone.busy);
+  }
+  const result = await f.result(snapshot('验证码'), direct, 'private-tablet-fixture');
+  assert.equal(f.phone.status().owner, 'waiting_user');
+  assert.doesNotMatch(JSON.stringify(result), /验证码|private-tablet-fixture|frame-data/);
+  assert.equal(f.phone.busy, undefined);
+});
+
 test('确认者撤权后唤醒轮次失效，在途结果隐藏，下一步不会沿用旧占用', async t => {
   for (const revokeDuringPreflight of [true, false]) {
     const f = fixture(t), g = gatewayFixture(f);

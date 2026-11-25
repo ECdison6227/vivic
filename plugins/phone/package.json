@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Vivic 专用虚拟平板",
   "main": "./index.js",
-  "files": ["index.js", "openclaw.plugin.json", "lib", "patches", "README.md"],
+  "files": ["index.js", "openclaw.plugin.json", "lib", "README.md"],
   "engines": { "node": ">=24" },
   "peerDependencies": { "openclaw": ">=2026.11.7" },
   "openclaw": { "extensions": ["./index.js"], "compat": { "minGatewayVersion": "2026.11.7" } },
