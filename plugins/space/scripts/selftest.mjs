@@ -83,9 +83,9 @@ const host = http.createServer(async (req, res) => {
         res.end('unclaimed');
     }
 });
-async function start() {
+async function start(logger = console) {
     stores = await localStores(directory);
-    await service.start({ config, logger: console, gatewayEvents: {
+    await service.start({ config, logger, gatewayEvents: {
         emit(event, payload, { scope }) {
             assert.equal(event, 'cards-changed');
             assert.equal(scope, 'operator.read');
@@ -754,14 +754,14 @@ async function testChecklistWrites() {
     };
     const items = edited.record.displayProps.items;
     const fromSource = items.map(({ id, text, done }) => ({ id, text, done }));
-    assert.equal((await refreshWith('无变化', { items: fromSource })).updated, false);
-    assert.equal((await refreshWith('只改标题', { title: '新标题', items: fromSource })).updated, true);
+    assert.equal((await refreshWith(JSON.stringify(fromSource), { items: fromSource })).updated, false);
+    assert.equal((await refreshWith(JSON.stringify({ title: '新标题', items: fromSource }), { title: '新标题', items: fromSource })).updated, true);
     assert.deepEqual((await read()).data, edited);
     for (const response of [{ blocks: projected }, { items: [{ id: 'a', title: '简称', done: false }] }])
         assert.equal((await refreshWith('简称不能覆盖全文', response)).refreshStatus, 'failed');
     assert.deepEqual((await read()).data, edited);
     const newItems = [{ id: 'c', text: '新增', done: false }, { ...fromSource[1], done: false }];
-    assert.equal((await refreshWith('更新来源', { items: newItems })).updated, true);
+    assert.equal((await refreshWith(JSON.stringify(newItems), { items: newItems })).updated, true);
     const refreshed = await read();
     assert.deepEqual(refreshed.data, detail([newItems[0], { ...items[1], done: false }]));
     assert.deepEqual(refreshed.blocks[0].items.map(i => i.id), ['c', 'a']);
@@ -787,6 +787,91 @@ async function testChecklistWrites() {
     assert.deepEqual(restored.data, base.data);
     await rpc('delete', { id: restored.id });
     await rpc('delete', { id });
+}
+
+async function testTodoRefreshIdentity() {
+    const text = '这两项待办在大屏上有相同的简称'.repeat(4);
+    const a = { id: 'a', text: text + '甲', done: false, note: '带原件', assignee: '小李' };
+    const b = { id: 'b', text: text + '乙', done: false, note: '带复印件' };
+    const data = { record: { displayProps: { items: [a, b] } } };
+    const { card } = await rpc('create', { kind: 'pinned', title: '交接', type: 'TodoCard', data, refresh }, owner);
+    const { id } = card;
+    const stored = () => stores.cards.entries().find(row => row.key === id).value;
+    const read = async () => (await rpc('list')).cards.find(row => row.id === id);
+    const immediate = (source, items, title) => {
+        onRead = () => Buffer.from(source);
+        onComplete = () => modelText(JSON.stringify({ items, title }));
+        return useTool('vivic_panel_refresh', { id });
+    };
+    const source = '- [ ] ' + b.text + '\n- [x] ' + a.text;
+    const items = [{ id: 'row1', text: b.text, done: false }, { id: 'row2', text: a.text, done: true }];
+    assert.equal((await immediate(source, items)).refreshStatus, 'ok');
+    const expected = [b, { ...a, done: true }];
+    assert.deepEqual((await read()).data.record.displayProps.items, expected);
+    await stop();
+    await start();
+    const before = stored();
+    for (const ambiguous of [
+        [{ ...items[0], id: 'a' }, items[1]],
+        [items[0], { ...items[1], text: b.text }],
+        [items[0], { ...items[1], text: '编号和全文都变了' }],
+    ]) {
+        at += 1_000;
+        const failed = await immediate(source + '\n', ambiguous, '不应写入');
+        assert.equal(failed.refreshStatus, 'failed');
+        assert.match(failed.refreshError, /无法确认/);
+        assert.equal(failed.updated, false);
+        const after = stored();
+        for (const key of ['data', 'blocks', 'title', 'refreshHash', 'refreshedAt', 'updatedAt'])
+            assert.deepEqual(after[key], before[key], key);
+    }
+    assert.equal((await immediate(source + '\n', items)).refreshStatus, 'ok');
+    assert.deepEqual((await read()).data.record.displayProps.items, expected);
+
+    const numbered = items.map((item, i) => ({ ...item, id: 'source-' + i }));
+    assert.equal((await immediate(JSON.stringify(numbered), items)).updated, false);
+    await stop();
+    await start();
+    numbered[0].text = '来源有编号，改了全文';
+    assert.equal((await immediate(JSON.stringify(numbered), numbered)).refreshStatus, 'ok');
+    const renamed = await read();
+    assert.deepEqual(renamed.data.record.displayProps.items, [{ ...b, text: numbered[0].text }, expected[1]]);
+    assert.ok(!('refreshTodoIds' in renamed));
+    // A new source ID happens to equal an existing card-local ID.
+    const reused = [{ ...numbered[0], id: b.id, text: '另一个来源条目' }, numbered[1]];
+    assert.equal((await immediate(JSON.stringify(reused), reused)).refreshStatus, 'failed');
+    assert.deepEqual((await read()).data, renamed.data);
+    await rpc('delete', { id });
+}
+
+async function testInvalidStoredCards() {
+    await tick();
+    const { card } = await rpc('create', { kind: 'reply', title: '正常卡', blocks: [{ type: 'text', text: '保留' }] });
+    const due = { ...card, id: 'good-due', expiresAt: at, version: card.version + 1 };
+    const bad = { ...due, id: 'bad-todo', type: 'TodoCard', blocks: [{ type: 'list', items: [{ title: '只有清单' }] }],
+        version: due.version + 1 };
+    stores.cards.register(due.id, due);
+    stores.cards.register(bad.id, bad);
+    stores.cards.register('bad-version', { ...card, id: 'bad-version', version: '无效' });
+    stores.cards.register('bad-date', { ...due, id: 'bad-date', updatedAt: { toString: null } });
+    await stop();
+    const warnings = [];
+    await start({ ...console, warn: message => warnings.push(message) });
+    assert.deepEqual(warnings.sort(), ['跳过格式无效的卡片 bad-date', '跳过格式无效的卡片 bad-todo', '跳过格式无效的卡片 bad-version']);
+    assert.deepEqual(stores.cards.entries().find(row => row.key === bad.id).value, bad);
+    const archived = { ...due, status: 'archived', updatedAt: at, version: bad.version + 1 };
+    const { token } = await post('/space/api/display/pair/redeem', { invite: space.createInvite({}).invite });
+    for (const result of [await rpc('list'), await get('/space/api/cards', token), await get('/space/api/display/state', token)]) {
+        assert.equal(result.version, archived.version);
+        assert.ok(result.cards.some(row => row.id === card.id));
+        assert.ok(!result.cards.some(row => row.id.startsWith('bad-')));
+    }
+    const delta = { version: archived.version, cards: [archived], removed: [] };
+    assert.deepEqual(await rpc('list', { since: card.version }), delta);
+    assert.deepEqual(await get('/space/api/cards?since=' + card.version, token), delta);
+    const replay = await events('/space/api/cards/stream?since=' + card.version, token);
+    assert.deepEqual(await replay('card'), archived);
+    assert.deepEqual(await replay('ready'), { version: archived.version });
 }
 
 async function testHourlyWeek() {
@@ -1265,7 +1350,9 @@ try {
     await testPanelWriteAuthority();
     await testRefreshEngine();
     await testChecklistWrites();
+    await testTodoRefreshIdentity();
     await testHourlyWeek();
+    await testInvalidStoredCards();
     assert.deepEqual(history, []);
     console.log('大屏路由、静态资源、配对、事件流、卡片字段与去留、网关和工具写入权限、按钮草稿、面板只读、待办全文、无会话刷新、跨时区调度、哈希去重、立即刷新、失败保旧和重启持久化通过。');
 } finally {

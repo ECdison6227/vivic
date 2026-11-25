@@ -2,9 +2,10 @@ import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { cardBlocks, checkRich, panelFields, sourceBadgeText, todoBlocks } from './blocks.js';
 import { writeQueue } from './storage.js';
-import { SpaceError } from './errors.js';
+import { SpaceError, TodoIdentityError } from './errors.js';
 
 const day = 86_400_000;
+const maxVersion = 999_999_999_999_999;
 const kinds = ['reply', 'task', 'pinned', 'doc'];
 
 export function isMainCard(card) {
@@ -50,7 +51,7 @@ function checkedFields(input, previous, isOwner) {
     return fields;
 }
 
-export function outward({ manuallyActive, lastCompletion, refreshHash, refreshAgentId, refreshSince, refresh, ...card }) {
+export function outward({ manuallyActive, lastCompletion, refreshHash, refreshAgentId, refreshSince, refreshTodoIds, refresh, ...card }) {
     if (manuallyActive) card.expiresAt = null;
     if (card.status === 'deleted') {
         const { icon, type, data, sources, buttons, refreshStatus, refreshError, refreshCheckedAt, refreshedAt, ...rest } = card;
@@ -146,13 +147,101 @@ function checkPanelBodyWrite(card, { type, data, blocks }, restoring = false) {
         throw new SpaceError(403, '自动更新的面板不能直接勾选，请告诉助手或改数据来源');
 }
 
-export async function openCards(store, publish, now, panelHost) {
+// An explicit ID in the source can establish identity across text edits and
+// simultaneous removals/additions. A model-generated ID alone cannot do that.
+function numberedSource(source) {
+    let body;
+    try { body = JSON.parse(source); } catch { return new Map(); }
+    const items = Array.isArray(body) ? body : body?.items;
+    const ids = new Map();
+    if (Array.isArray(items)) {
+        for (const item of items) {
+            if (typeof item?.id !== 'string' || !item.id.trim() || typeof item.text !== 'string' || ids.has(item.id)) return new Map();
+            ids.set(item.id, item.text.trim());
+        }
+    }
+    return ids;
+}
+
+function matchTodoItems(card, items, source) {
+    todoBlocks({ record: { displayProps: { items } } }, card.refresh.timezone);
+    const previous = card.data.record.displayProps.items;
+    const byId = new Map(previous.map(item => [item.id, item]));
+    const byText = Map.groupBy(previous, item => item.text.trim());
+    const incoming = Map.groupBy(items, item => item.text.trim());
+    const numbered = numberedSource(source);
+    const sourceByText = Map.groupBy(numbered, ([, text]) => text);
+    const known = new Map(card.refreshTodoIds);
+    const previousSources = new Map([...known].map(([sourceId, id]) => [id, sourceId]));
+    const bindings = new Map(), retained = new Set(), added = [];
+    const merged = items.map(item => {
+        const text = item.text.trim();
+        const sourceMatches = sourceByText.get(text);
+        const sourceId = numbered.get(item.id) === text ? item.id
+            : sourceMatches?.length === 1 ? sourceMatches[0][0] : undefined;
+        const sameId = byId.get(known.get(sourceId) ?? sourceId ?? item.id);
+        const sameText = byText.get(text) ?? [];
+        if (sourceMatches?.length > 1 && !sourceId) throw new TodoIdentityError();
+        if (sameId && sameText.length && !sameText.includes(sameId)) throw new TodoIdentityError();
+        if (sameText.length && (sameText.length > 1 || incoming.get(text).length > 1) && !(sourceId && sameId))
+            throw new TodoIdentityError();
+        const old = sameId ?? sameText[0];
+        if (old) {
+            if (retained.has(old.id) || (!sameText.length && !sourceId)) throw new TodoIdentityError();
+            if (sourceId && previousSources.has(old.id) && previousSources.get(old.id) !== sourceId) throw new TodoIdentityError();
+            retained.add(old.id);
+        } else {
+            added.push(sourceId);
+        }
+        const id = old?.id ?? item.id;
+        if (sourceId !== undefined) {
+            if (bindings.has(sourceId)) throw new TodoIdentityError();
+            bindings.set(sourceId, id);
+        }
+        return { ...old, ...item, id };
+    });
+    if (added.length && retained.size < previous.length) {
+        // A replacement and a rename look identical when both ID and text
+        // change. Accept a replacement only when both sources identify it.
+        const removed = new Set([...known].filter(([id]) => !numbered.has(id)).map(([, id]) => id));
+        if (added.includes(undefined) || previous.some(item => !retained.has(item.id) && !removed.has(item.id)))
+            throw new TodoIdentityError();
+    }
+    return { items: merged, bindings: [...bindings] };
+}
+
+function validateStoredCard(key, card) {
+    if (card.id !== key) throw new Error();
+    if (card.status === undefined) {
+        if (Object.keys(card).some(field => !['id', 'version', 'projectId'].includes(field))) throw new Error();
+        return;
+    }
+    if (!Number.isSafeInteger(card.updatedAt) || !Number.isSafeInteger(card.createdAt)) throw new Error();
+    if (card.status === 'deleted') return;
+    if (!['active', 'archived'].includes(card.status) || !kinds.includes(card.kind) || !Array.isArray(card.blocks))
+        throw new Error();
+    if (card.expiresAt != null && !Number.isSafeInteger(card.expiresAt)) throw new Error();
+    if (card.lastCompletion && !Number.isSafeInteger(card.lastCompletion.completedAt)) throw new Error();
+    titleOf(card.title);
+    checkedFields(card, undefined, true);
+    cardBlocks(card.blocks, card.kind, card);
+}
+
+export async function openCards(store, publish, now, panelHost, logger = console) {
     // Purged rows keep their ID, version and conversation scope for delta replay.
     const rows = new Map();
-    let version = 0;
+    let version = 0, mainVersion = 0;
     for (const { key, value } of await store.entries()) {
-        rows.set(key, value);
-        version = Math.max(version, value.version);
+        try {
+            if (!Number.isSafeInteger(value?.version) || value.version < 1 || value.version > maxVersion) throw new Error();
+            // Keep issued versions reserved even when the body is unreadable.
+            version = Math.max(version, value.version);
+            if (isMainCard(value)) mainVersion = Math.max(mainVersion, value.version);
+            validateStoredCard(key, value);
+            rows.set(key, value);
+        } catch {
+            logger.warn(`跳过格式无效的卡片 ${key}`);
+        }
     }
     const queue = writeQueue();
 
@@ -160,10 +249,12 @@ export async function openCards(store, publish, now, panelHost) {
         // Component validation leaves absent optional fields undefined. SDK
         // state accepts exactly JSON values, as does the Vivic wire format.
         const row = JSON.parse(JSON.stringify({ ...value, version: version + 1 }));
+        const event = row.status ? { card: outward(row) } : { removed: row };
         await store.register(row.id, row, assertCurrent ? { assertCurrent } : undefined);
         rows.set(row.id, row);
         version = row.version;
-        publish(row.status ? { card: outward(row) } : { removed: row });
+        if (isMainCard(row)) mainVersion = version;
+        publish(event);
         return row;
     }
 
@@ -225,6 +316,7 @@ export async function openCards(store, publish, now, panelHost) {
             patch.refreshSince = at;
             const sourceChanged = !sameSource(card, patch.refresh, refreshAgentId);
             if (sourceChanged || card.refresh?.use !== patch.refresh?.use) {
+                patch.refreshTodoIds = undefined;
                 patch.refreshHash = patch.refreshStatus = patch.refreshError = undefined;
                 if (!patch.refresh) patch.refreshedAt = patch.refreshCheckedAt = undefined;
             }
@@ -239,7 +331,7 @@ export async function openCards(store, publish, now, panelHost) {
     function feed(since, mainOnly = false) {
         const stored = [...rows.values()];
         const all = mainOnly ? stored.filter(isMainCard) : stored;
-        const cursor = mainOnly ? all.reduce((max, row) => Math.max(max, row.version), 0) : version;
+        const cursor = mainOnly ? mainVersion : version;
         if (since === undefined) {
             const ordered = all.filter(c => c.status && c.status !== 'deleted').sort((a, b) => b.updatedAt - a.updatedAt);
             let archived = 0;
@@ -295,37 +387,34 @@ export async function openCards(store, publish, now, panelHost) {
                 throw new SpaceError(404, '没有可刷新的固定面板');
             return card;
         },
-        prepareRefresh(card, input) {
+        prepareRefresh(card, input, source) {
             const todo = card.type === 'TodoCard';
             const allowed = todo ? ['title', 'items', 'blocks'] : ['title', 'blocks'];
             if (!input || !Array.isArray(todo ? input.items : input.blocks) || Object.keys(input).some(key => !allowed.includes(key)))
                 throw new SpaceError(400, todo ? '待办刷新需要完整的 items' : '刷新需要完整的 blocks 和可选的 title');
             const title = input.title === undefined ? card.title : titleOf(input.title);
             const patch = title === card.title ? {} : { title };
-            let data = card.data;
+            let data = card.data, bindings;
             if (todo) {
                 const { record } = data;
-                const previous = new Map(record.displayProps.items.map(item => [item.id, item]));
-                // Refresh owns the source text and flags. Keep other detail fields of retained IDs.
-                const items = input.items.map(item => {
-                    if (typeof item?.text !== 'string' || typeof item.done !== 'boolean')
-                        throw new SpaceError(400, '来源待办需要全文和勾选状态');
-                    return { ...previous.get(item.id), ...item };
-                });
+                const matched = matchTodoItems(card, input.items, source);
+                const items = matched.items;
+                bindings = matched.bindings;
                 data = checkRich(card.type, { ...data, record: { ...record, displayProps: { ...record.displayProps, items } } }).data;
                 if (!isDeepStrictEqual(data, card.data)) patch.data = data;
             }
             const blocks = cardBlocks(input.blocks === undefined ? card.blocks : input.blocks, card.kind, { ...card, data });
             const normalized = JSON.parse(JSON.stringify(blocks));
             if (!isDeepStrictEqual(normalized, card.blocks)) patch.blocks = normalized;
-            return Object.keys(patch).length ? patch : null;
+            return { content: Object.keys(patch).length ? patch : null, bindings };
         },
-        finishRefresh(card, content, refreshStatus, hash, assertCurrent, refreshError) {
+        finishRefresh(card, content, refreshStatus, hash, assertCurrent, refreshError, bindings) {
             return queue.run(async () => {
                 assertCurrent();
                 if (rows.get(card.id) !== card) throw new SpaceError(409, '面板已被改动，本次刷新已放弃');
                 const refreshCheckedAt = now();
                 const row = { ...card, ...content, refreshStatus, refreshHash: hash, refreshCheckedAt };
+                if (bindings) row.refreshTodoIds = bindings;
                 if (refreshError) row.refreshError = refreshError;
                 else delete row.refreshError;
                 if (!content && refreshStatus === 'ok' && card.refreshStatus === 'ok') {
@@ -339,7 +428,7 @@ export async function openCards(store, publish, now, panelHost) {
         },
         feed,
         list(since, mainOnly) {
-            if (since !== undefined && (!Number.isSafeInteger(since) || since < 0 || since > 999_999_999_999_999))
+            if (since !== undefined && (!Number.isSafeInteger(since) || since < 0 || since > maxVersion))
                 throw new SpaceError(400, 'since 要是版本号');
             const snapshot = feed(since, mainOnly);
             return { ...snapshot, removed: snapshot.removed.map(row => row.id) };

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { parts } from './blocks.js';
-import { MissingSourceAgentError, SpaceError } from './errors.js';
+import { MissingSourceAgentError, SpaceError, TodoIdentityError } from './errors.js';
 
 const minute = 60_000;
 function dailySlot(p, scheduledMinute) {
@@ -52,7 +52,7 @@ export function createPanelRefresh(cards, host, now) {
     async function update(id, signal) {
         current();
         const card = cards.panel(id);
-        let hash = card.refreshHash, content, refreshError, status = 'ok';
+        let hash = card.refreshHash, content, bindings, refreshError, status = 'ok';
         try {
             if (card.refresh.source.type === 'memory_file' && !card.refreshAgentId) throw new MissingSourceAgentError();
             const agentId = card.refreshAgentId ?? await host.defaultAgentId();
@@ -64,14 +64,15 @@ export function createPanelRefresh(cards, host, now) {
                     signal.throwIfAborted();
                     if (cards.panel(id) !== card) throw new SpaceError(409, '面板已被改动');
                 };
+                const text = source.toString('utf8');
                 const response = await host.renderPanel({ agentId, title: card.title, use: card.refresh.use,
-                    content: source.toString('utf8'), todo: card.type === 'TodoCard', signal, assertCurrent });
+                    content: text, todo: card.type === 'TodoCard', signal, assertCurrent });
                 assertCurrent();
-                content = cards.prepareRefresh(card, JSON.parse(response));
+                ({ content, bindings } = cards.prepareRefresh(card, JSON.parse(response), text));
                 hash = digest;
             }
         } catch (error) {
-            if (error instanceof MissingSourceAgentError) {
+            if (error instanceof MissingSourceAgentError || error instanceof TodoIdentityError) {
                 status = 'failed';
                 refreshError = error.message;
             } else if (error?.code === 'LLM_COMPLETION_NOT_AUTHORIZED') {
@@ -81,7 +82,7 @@ export function createPanelRefresh(cards, host, now) {
                     : '网关未授权插件使用所选助手或模型';
             } else status = failureStatus(error);
         }
-        const { refreshedAt, refreshCheckedAt } = await cards.finishRefresh(card, content, status, hash, current, refreshError);
+        const { refreshedAt, refreshCheckedAt } = await cards.finishRefresh(card, content, status, hash, current, refreshError, bindings);
         return { id, refreshStatus: status, refreshCheckedAt, ...(refreshedAt !== undefined && { refreshedAt }),
             ...(refreshError && { refreshError }), updated: Boolean(content) };
     }
