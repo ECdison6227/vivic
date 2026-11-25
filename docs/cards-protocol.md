@@ -24,9 +24,9 @@
 - `sentence`：`{ type: "sentence", runs: [{ text, secondary? }], aside? }`。一句话说重点，`secondary` 的字淡显；`aside` 是一段文字（120 字内），显示为句子下方的小字备注。
 - `stats` 每项可带 `suffix`（如「当前」）。
 - `list` 项可带 `done`（布尔值）、`value`（右侧文字）、`lines`（副行数组）、`day`（YYYY-MM-DD）、`url`。无条目时显示块上的 `empty`。清单块的 `id` 在卡内唯一，条目 `id` 在块内唯一。
-- 配有 `refresh` 的面板在回包中带 `readonlyChecklist: true`，包括仅手动刷新的面板。手机和大屏只显示勾选状态，清单行不响应点击。客户端用顶层 `blocks` 显示来源决定的整份正文。普通 `TodoCard` 可以勾选，正文和详情用同一个条目 `id`，勾选只改该项的 `done`。
+- 配有 `refresh` 的面板在回包中带 `readonlyChecklist: true`，包括仅手动刷新的面板。手机和大屏只显示勾选状态，清单行不响应点击。客户端用顶层 `blocks` 显示来源决定的整份正文。普通 `TodoCard` 可以勾选，正文和详情用同一个条目 `id`，勾选只改该项的 `done`。仅提交详情时，正文跟随详情的勾选值。同时提交两者时，正文中明确改动的勾选优先。
 - 卡片级 `sources: [{ brand, label? }]`：数据来源，显示在标题旁。
 - 卡片级 `buttons`（最多 2 个）：`{ label, kind: "prompt", prompt, compose }` 点了把 `prompt` 填进输入框。只有所有者能设 `compose: false` 直接发送，其他操作者写入的提示词按钮一律保存为 `compose: true` 草稿。`{ label, kind: "url", url }` 打开网页。
-- 卡片级 `refresh`（面板自动更新的设定）：`{ rhythm: "none" | "hourly" | "daily", at?: "HH:mm", timezone, source: { type: "memory_file" | "url", ref }, use }`。`use` 记录用户怎么用它（如「只看一眼」）。只有所有者能设置或修改 `source`、`use` 或移除已有设定。服务端在卡片顶层返回 `refreshStatus`，取值为 `ok`（检查成功）、`needs_reconnect`（需要重新认证）、`limited`（额度或频率受限）、`failed`（其他失败）。首次检查前此字段可缺省。卡片顶层的 `refreshCheckedAt` 是最近一次检查完成的时间，`refreshedAt` 是最近一次成功应用新正文的时间，均为 Unix 毫秒时间戳。未应用过新正文时省略 `refreshedAt`。来源网址不得内嵌用户名或密码。刷新用无会话模型调用生成完整的 `blocks` 和可选的 `title`，校验通过后整块替换。标题和正文均未变时只记检查时间和来源指纹。
+- 卡片级 `refresh`（面板自动更新的设定）：`{ rhythm: "none" | "hourly" | "daily", at?: "HH:mm", timezone, source: { type: "memory_file" | "url", ref }, use }`。`use` 记录用户怎么用它（如「只看一眼」）。只有所有者能设置或修改 `source`、`use` 或移除已有设定。服务端在卡片顶层返回 `refreshStatus`，取值为 `ok`（检查成功）、`needs_reconnect`（需要重新认证）、`limited`（额度或频率受限）、`failed`（其他失败）。首次检查前此字段可缺省。卡片顶层的 `refreshCheckedAt` 是最近一次检查完成的时间，`refreshedAt` 是最近一次成功应用新标题或正文的时间，均为 Unix 毫秒时间戳。未应用过新内容时省略 `refreshedAt`。网关拒绝模型许可时记为 `failed`，卡片和立即刷新结果的 `refreshError` 说明原因。来源网址不得内嵌用户名或密码。刷新用网关受管的无会话模型调用生成完整的 `blocks` 和可选的 `title`，校验通过后整块替换。仅更新标题时保留整份详情。正文变更只同步对应显示字段，任务可单独上报执行状态。标题和正文均未变时只记检查时间和来源指纹。
 
 倒计时、剩余天数一律由渲染端按用户时区现算，不写死在内容里。

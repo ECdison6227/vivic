@@ -1,21 +1,77 @@
 --- a/apps/android/app/src/main/java/ai/openclaw/app/vivic/cards/VivicCardModels.kt
 +++ b/apps/android/app/src/main/java/ai/openclaw/app/vivic/cards/VivicCardModels.kt
-@@ -320,6 +320,7 @@
+@@ -320,8 +320,10 @@
    val sources: List<VivicCardSource> = emptyList(),
    val buttons: List<VivicCardButton> = emptyList(),
    val refresh: VivicCardRefresh? = null,
 +  val readonlyChecklist: Boolean = false,
    val refreshStatus: VivicRefreshStatusInfo? = null,
    val refreshedAt: Long? = null,
++  val refreshCheckedAt: Long? = null,
    val pinned: Boolean = false,
-@@ -395,6 +396,7 @@
+   val saved: Boolean = false,
+   val status: VivicCardStatus = VivicCardStatus.Active,
+@@ -395,7 +397,9 @@
        sources = sources,
        buttons = buttons,
        refresh = refresh,
+-      refreshStatus = refreshStatus,
 +      readonlyChecklist = obj["readonlyChecklist"].asBooleanFlexible() == true || refresh != null,
-       refreshStatus = refreshStatus,
++      refreshStatus = refreshStatus?.copy(message = obj["refreshError"].asStringFlexible()?.takeIf(String::isNotBlank) ?: refreshStatus.message),
++      refreshCheckedAt = parseEpochMillis(obj["refreshCheckedAt"]),
        refreshedAt = refreshedAt,
        pinned = obj["pinned"].asBooleanFlexible() == true,
+       saved = obj["saved"].asBooleanFlexible() == true,
+@@ -990,12 +994,19 @@
+ }
+
+ /**
+- * Formats a panel's `refreshedAt` timestamp in the phone's timezone (e.g. "8:00 更新").
++ * Formats a panel timestamp in the phone's timezone.
+  */
+ internal fun formatVivicRefreshedAt(
+   timestampMillis: Long,
+   nowMillis: Long = System.currentTimeMillis(),
+   zone: ZoneId = ZoneId.systemDefault(),
++): String = formatVivicRefreshTime(timestampMillis, nowMillis, zone, "更新")
++
++private fun formatVivicRefreshTime(
++  timestampMillis: Long,
++  nowMillis: Long,
++  zone: ZoneId,
++  label: String,
+ ): String {
+   if (timestampMillis <= 0L) return ""
+   val target = Instant.ofEpochMilli(timestampMillis).atZone(zone)
+@@ -1005,10 +1016,24 @@
+   val timeText = "$hh:$mm"
+   val targetDate = target.toLocalDate()
+   return when {
+-    targetDate == today -> "$timeText 更新"
+-    targetDate == today.minusDays(1) -> "昨天 $timeText 更新"
+-    else -> "${target.monthValue}月${target.dayOfMonth}日 $timeText 更新"
+-  }
++    targetDate == today -> "$timeText $label"
++    targetDate == today.minusDays(1) -> "昨天 $timeText $label"
++    else -> "${target.monthValue}月${target.dayOfMonth}日 $timeText $label"
++  }
++}
++
++internal val VivicCard.contentRefreshedAt: Long?
++  get() = if (refreshStatus?.isWarning == true && refreshCheckedAt == null) null else refreshedAt
++
++internal fun VivicCard.refreshWarningLabel(
++  nowMillis: Long = System.currentTimeMillis(),
++  zone: ZoneId = ZoneId.systemDefault(),
++): String? {
++  val warning = refreshStatus?.takeIf { it.isWarning } ?: return null
++  val stamp = refreshCheckedAt ?: refreshedAt
++  val checked = stamp?.let { formatVivicRefreshTime(it, nowMillis, zone, "检查失败") }?.takeIf(String::isNotEmpty) ?: "检查失败"
++  val reason = warning.message ?: warning.displayWarningZh?.takeUnless { warning.status == VivicRefreshStatus.Failed }
++  return listOfNotNull(checked, reason).joinToString(" · ")
+ }
+
+ /**
 --- a/apps/android/app/src/main/java/ai/openclaw/app/vivic/cards/VivicCardBlocks.kt
 +++ b/apps/android/app/src/main/java/ai/openclaw/app/vivic/cards/VivicCardBlocks.kt
 @@ -62,6 +62,7 @@
@@ -55,6 +111,17 @@
            hasUrl -> openExternalUrlSafely(context, item.url.orEmpty())
 --- a/apps/android/app/src/main/java/ai/openclaw/app/vivic/cards/VivicCardsScreen.kt
 +++ b/apps/android/app/src/main/java/ai/openclaw/app/vivic/cards/VivicCardsScreen.kt
+@@ -566,8 +566,8 @@
+       }
+     }
+
+-  val refreshWarning = card.refreshStatus?.displayWarningZh
+-  val refreshedAtText = card.refreshedAt?.let { formatVivicRefreshedAt(it) }?.takeIf(String::isNotEmpty)
++  val refreshWarning = card.refreshWarningLabel()
++  val refreshedAtText = card.contentRefreshedAt?.let { formatVivicRefreshedAt(it) }?.takeIf(String::isNotEmpty)
+
+   Surface(
+     modifier =
 @@ -763,8 +763,9 @@
            card.blocks.forEachIndexed { blockIdx, block ->
              VivicCardBlockView(
@@ -66,6 +133,15 @@
                    { itemIdx, done -> onToggleCheck(blockIdx, itemIdx, done) }
                  } else {
                    null
+@@ -840,7 +841,7 @@
+                 text = refreshWarning,
+                 style = VivicType.caption,
+                 color = palette.orange,
+-                maxLines = 1,
++                maxLines = 2,
+                 overflow = TextOverflow.Ellipsis,
+               )
+             }
 --- a/apps/android/app/src/main/java/ai/openclaw/app/vivic/cards/VivicCardsStore.kt
 +++ b/apps/android/app/src/main/java/ai/openclaw/app/vivic/cards/VivicCardsStore.kt
 @@ -200,6 +200,7 @@
@@ -90,7 +166,7 @@
 @@ -182,6 +182,12 @@
        assertEquals(3L, store.state.value.lastVersion)
        assertEquals(VIVIC_CARDS_LIST_METHOD to "{}", calls[0])
- 
+
 +      val panel = store.state.value.cards.single()
 +      assertTrue(panel.readonlyChecklist)
 +      store.toggleChecklistItem(panel, blockIndex = 0, itemIndex = 0, done = true)
@@ -103,8 +179,54 @@
 @@ -247,6 +253,7 @@
      assertNotNull(card)
      card!!
- 
+
 +    assertFalse(card.readonlyChecklist)
      val unorderedBlock = card.blocks[0] as VivicCardBlock.ListBlock
      assertTrue(isVivicListItemCheckable(ordered = false, item = unorderedBlock.items[0]))
      assertTrue(isVivicListItemCheckable(ordered = false, item = unorderedBlock.items[1]))
+@@ -310,6 +317,7 @@
+         },
+         "refreshStatus": "needs_reconnect",
+         "refreshedAt": "2026-11-24T00:00:00Z",
++        "refreshCheckedAt": 1795479300000,
+         "blocks": [
+           {
+             "type": "sentence",
+@@ -391,7 +399,13 @@
+
+     val zone = ZoneId.of("Asia/Shanghai")
+     val now = Instant.parse("2026-11-24T04:00:00Z").toEpochMilli() // 2026-11-24 12:00 +08
+-    assertEquals("8:00 更新", formatVivicRefreshedAt(card.refreshedAt!!, nowMillis = now, zone = zone))
++    assertEquals("8:00 更新", formatVivicRefreshedAt(card.contentRefreshedAt!!, nowMillis = now, zone = zone))
++    assertEquals("8:15 检查失败 · 需要重新连接", card.refreshWarningLabel(now, zone))
++    val refusal = json.parseToJsonElement(
++      """{"refreshStatus":"failed","refreshError":"刷新模型不在网关的模型许可名单内"}""",
++    ) as JsonObject
++    val denied = VivicCardJsonParser.parseCard(JsonObject(raw + refusal))!!
++    assertEquals("8:15 检查失败 · 刷新模型不在网关的模型许可名单内", denied.refreshWarningLabel(now, zone))
+
+     // Sentence block preserves boundary whitespace
+     val sentence = card.blocks[0] as VivicCardBlock.SentenceBlock
+--- a/apps/android/app/src/main/java/ai/openclaw/app/vivic/replies/VivicReplyCards.kt
++++ b/apps/android/app/src/main/java/ai/openclaw/app/vivic/replies/VivicReplyCards.kt
+@@ -7,8 +7,10 @@
+ import ai.openclaw.app.vivic.VivicTheme
+ import ai.openclaw.app.vivic.VivicType
+ import ai.openclaw.app.vivic.cards.VivicCard
++import ai.openclaw.app.vivic.cards.contentRefreshedAt
+ import ai.openclaw.app.vivic.cards.formatVivicRefreshedAt
+ import ai.openclaw.app.vivic.cards.openExternalUrlSafely
++import ai.openclaw.app.vivic.cards.refreshWarningLabel
+ import ai.openclaw.app.vivic.vivicPressScale
+ import android.content.ClipData
+ import android.content.ClipboardManager
+@@ -133,7 +135,8 @@
+   val preview =
+     listOfNotNull(
+       sourceText.takeIf(String::isNotEmpty),
+-      card.refreshedAt?.let { formatVivicRefreshedAt(it) },
++      card.refreshWarningLabel(),
++      card.contentRefreshedAt?.let { formatVivicRefreshedAt(it) },
+     ).joinToString(" · ")
+       .ifEmpty { card.kind.labelZh }
+   val payload =

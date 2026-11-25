@@ -77,6 +77,7 @@ export const coreToRecord = (card: Json, now = new Date()): CoreCard | null => {
       ...(sources.success ? { sources: sources.data } : {}),
       ...(buttons.success ? { buttons: buttons.data } : {}),
       ...(refreshStatus.success ? { refreshStatus: refreshStatus.data } : {}),
+      ...(typeof card.refreshError === "string" && { refreshError: card.refreshError.slice(0, 120) }),
       ...(checkedAt.success ? { refreshCheckedAt: checkedAt.data } : {}),
       ...((card.readonlyChecklist === true || card.refresh) && { readonlyChecklist: true }),
       ...(refreshedAt.success ? { refreshedAt: refreshedAt.data } : {}),

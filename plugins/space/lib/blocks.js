@@ -347,9 +347,10 @@ export function cardBlocks(raw, kind, { type, refresh, data }) {
     for (const block of blocks) {
         if (block.type !== 'list' || block.ordered) continue;
         for (const item of block.items) {
-            if (type === 'TodoCard') item.done ??= false;
+            if (richTodo && !item.id) throw new PanelError('待办正文与详情需使用相同的条目 id');
+            // Rich rows inherit a missing flag from the detail during reconciliation.
+            if (type === 'TodoCard' && !richTodo) item.done ??= false;
             if (typeof item.done !== 'boolean' || item.id) continue;
-            if (richTodo) throw new PanelError('待办正文与详情需使用相同的条目 id');
             item.id = `check_${randomUUID()}`;
         }
     }

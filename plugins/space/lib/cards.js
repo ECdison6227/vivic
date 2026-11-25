@@ -52,7 +52,7 @@ function checkedFields(input, previous, isOwner) {
 export function outward({ manuallyActive, lastCompletion, refreshHash, refreshAgentId, refreshSince, refresh, ...card }) {
     if (manuallyActive) card.expiresAt = null;
     if (card.status === 'deleted') {
-        const { icon, type, data, sources, buttons, refreshStatus, refreshCheckedAt, refreshedAt, ...rest } = card;
+        const { icon, type, data, sources, buttons, refreshStatus, refreshError, refreshCheckedAt, refreshedAt, ...rest } = card;
         return { ...rest, ...(refresh !== undefined && { refresh: null }), title: '', blocks: [] };
     }
     if (refresh) card.readonlyChecklist = true;
@@ -111,31 +111,110 @@ function taskTiming(data, at, card) {
     };
 }
 
-// The list is a short display projection. Only copy completion flags into the rich items.
-function syncTodoData(data, blocks) {
-    const props = data?.record?.displayProps;
-    if (!Array.isArray(props?.items)) return data;
-    const details = new Set(props.items.map(item => item?.id));
-    if (details.size !== props.items.length) throw new SpaceError(400, '待办详情中的条目 id 不能重复');
-    const done = new Map();
-    for (const block of blocks) {
-        if (block.type !== 'list' || block.ordered) continue;
-        for (const item of block.items) {
-            if (!details.has(item.id) || done.has(item.id))
-                throw new SpaceError(400, '待办正文与详情需使用相同且唯一的条目 id');
-            done.set(item.id, item.done);
-        }
-    }
-    const items = props.items.map(item => done.has(item?.id) ? { ...item, done: done.get(item.id) } : item);
-    return checkRich('TodoCard', { ...data, record: { ...data.record, displayProps: { ...props, items } } }).data;
+const todoList = block => block.type === 'list' && !block.ordered;
+const todoRows = blocks => blocks.filter(todoList).flatMap(block => block.items);
+function detailTitle(item) {
+    const text = item?.text ?? item?.title;
+    if (typeof text !== 'string') return;
+    const title = text.trim();
+    return title.length > 40 ? title.slice(0, 39) + '…' : title;
 }
 
-// Task producers may continue reporting execution state while the display body is read-only.
+// IDs take priority. A shortened title can link two legacy rows only when both sides are unique.
+function matchTodoItems(rows, items) {
+    const rowsById = Map.groupBy(rows, row => row.id);
+    const detailsById = Map.groupBy(items, item => item?.id);
+    const rowsByTitle = Map.groupBy(rows, row => row.title);
+    const detailsByTitle = Map.groupBy(items, detailTitle);
+    return rows.map(row => {
+        const identified = row.id && detailsById.get(row.id);
+        if (identified) return identified.length === 1 && rowsById.get(row.id).length === 1 ? identified[0] : undefined;
+        const named = detailsByTitle.get(row.title);
+        if (named?.length !== 1 || rowsByTitle.get(row.title).length !== 1) return;
+        const detail = named[0];
+        if (!detail?.id || (!row.id && !rowsById.has(detail.id))) return detail;
+    });
+}
+
+function withTodoItems(data, items, props = data.record.displayProps) {
+    return { ...data, record: { ...data.record, displayProps: { ...props, items } } };
+}
+
+function identifyLegacyItems(items, previousRows) {
+    if (!previousRows.length || items.every(item => item?.id)) return items;
+    const ids = new Map();
+    matchTodoItems(previousRows, items).forEach((item, i) => {
+        if (item && !item.id && previousRows[i].id) ids.set(item, previousRows[i].id);
+    });
+    return items.map(item => ids.has(item) ? { ...item, id: ids.get(item) } : item);
+}
+
+// A source-owned list may omit IDs. Materialize shared IDs when it becomes editable.
+function unlockTodo(card) {
+    const props = card.data?.record?.displayProps;
+    if (!Array.isArray(props?.items)) return {};
+    const rows = todoRows(card.blocks);
+    const ids = new Map();
+    matchTodoItems(rows, props.items).forEach((detail, i) => {
+        const row = rows[i];
+        if (!detail || row.id) return;
+        const id = detail.id ?? 'check_' + randomBytes(9).toString('base64url');
+        if (typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+            ids.set(row, id);
+            ids.set(detail, id);
+        }
+    });
+    if (!ids.size) return {};
+    const identify = item => ids.has(item) ? { ...item, id: ids.get(item) } : item;
+    const blocks = card.blocks.map(block => todoList(block) ? { ...block, items: block.items.map(identify) } : block);
+    const data = withTodoItems(card.data, props.items.map(identify), Array.isArray(props.blocks) ? { ...props, blocks } : props);
+    return { blocks, data: checkRich(card.type, data).data };
+}
+
+// Only an explicitly changed checkbox takes precedence over an incoming rich detail.
+function syncTodo(data, blocks, previousBlocks, writesBlocks) {
+    const props = data?.record?.displayProps;
+    if (!Array.isArray(props?.items)) return { data, blocks };
+    const previous = todoRows(previousBlocks);
+    const items = identifyLegacyItems(props.items, previous);
+    const identified = items.filter(item => item?.id);
+    const details = new Map(identified.map(item => [item.id, item]));
+    if (details.size !== identified.length) throw new SpaceError(400, '待办详情中的条目 id 不能重复');
+    const oldFlags = new Map(previous.map(item => [item.id, item.done]));
+    const done = new Map();
+    for (const item of todoRows(blocks)) {
+        const detail = details.get(item.id);
+        if (!detail || done.has(item.id)) throw new SpaceError(400, '待办正文与详情需使用相同且唯一的条目 id');
+        const changed = writesBlocks && typeof item.done === 'boolean' && item.done !== oldFlags.get(item.id);
+        const flag = changed ? item.done : detail.done ?? false;
+        if (typeof flag !== 'boolean') throw new SpaceError(400, '待办详情的 done 需要布尔值');
+        done.set(item.id, flag);
+    }
+    const withFlag = item => done.has(item?.id) ? { ...item, done: done.get(item.id) } : item;
+    return {
+        blocks: blocks.map(block => todoList(block) ? { ...block, items: block.items.map(withFlag) } : block),
+        data: checkRich('TodoCard', withTodoItems(data, items.map(withFlag))).data,
+    };
+}
+
+// Keep execution reports independent of display edits, including reports echoing an older record.
+const executionKeys = ['status', 'run_id', 'updated_at'];
 function taskBody(data) {
     if (data == null) return {};
     if (typeof data !== 'object' || Array.isArray(data)) return data;
     const { status, run_id, updated_at, ...body } = data;
     return body;
+}
+
+function panelTaskReport(card, input) {
+    const data = input.data;
+    if (!card.refresh || card.kind !== 'task' || !data || typeof data !== 'object' || Array.isArray(data)) return input;
+    const state = Object.fromEntries(executionKeys.filter(key => Object.hasOwn(data, key)).map(key => [key, data[key]]));
+    if (!Object.keys(state).length) return input;
+    const onlyState = !Object.keys(taskBody(data)).length;
+    if (!onlyState && !Object.keys(state).some(key => state[key] !== card.data?.[key])) return input;
+    const base = Object.hasOwn(state, 'status') ? taskBody(card.data) : card.data;
+    return { ...input, data: { ...base, ...state } };
 }
 
 function checkPanelBodyWrite(card, { type, data, blocks }, restoring = false) {
@@ -148,10 +227,10 @@ function checkPanelBodyWrite(card, { type, data, blocks }, restoring = false) {
 }
 
 // A shortened checkbox echo is not a replacement for the saved rich record.
-function isShortTodoEcho(card, blocks, data) {
+function todoUpdateData(card, blocks, data) {
     const savedItems = card.data?.record?.displayProps?.items;
     const sentItems = data?.record?.displayProps?.items;
-    if (!Array.isArray(savedItems) || !Array.isArray(sentItems)) return false;
+    if (!Array.isArray(savedItems) || !Array.isArray(sentItems)) return data;
     const sent = new Map(sentItems.map(item => [item?.id, item]));
     const saved = new Map(savedItems.map(item => [item?.id, item]));
     const missingFields = (previous, next) => Object.keys(previous).some(key => !Object.hasOwn(next, key));
@@ -167,7 +246,35 @@ function isShortTodoEcho(card, blocks, data) {
             return { ...item, done: blocks[i]?.items?.[j]?.done };
         }) };
     });
-    return shortened && isDeepStrictEqual(projected, blocks);
+    if (!shortened || !isDeepStrictEqual(projected, blocks)) return data;
+    const items = identifyLegacyItems(savedItems, todoRows(card.blocks)).map(item => {
+        const flag = sent.get(item?.id)?.done;
+        return typeof flag === 'boolean' ? { ...item, done: flag } : item;
+    });
+    return withTodoItems(card.data, items);
+}
+
+function refreshedTodoItems(items, previous, next) {
+    if (isDeepStrictEqual(previous, next)) return items;
+    const details = identifyLegacyItems(items, previous);
+    const old = matchTodoItems(previous, details);
+    const current = matchTodoItems(next, details);
+    const updates = new Map();
+    const visible = next.map((row, i) => {
+        const detail = current[i];
+        const textKey = detail?.title !== undefined && detail.text === undefined ? 'title' : 'text';
+        const item = { ...detail, ...(row.id && { id: row.id }), done: row.done === true,
+            [textKey]: detailTitle(detail) === row.title ? detail[textKey] : row.title };
+        if (detail) updates.set(detail, item);
+        return item;
+    });
+    if (updates.size === next.length && old.length === current.length && old.every((item, i) => item === current[i]))
+        return details.map(item => updates.get(item) ?? item);
+    const projected = new Set([...old, ...current]);
+    const oldIds = new Set(previous.filter(row => row.id).map(row => row.id));
+    const oldTitles = new Set(previous.filter(row => !row.id).map(row => row.title));
+    const hidden = details.filter(item => !projected.has(item) && !oldIds.has(item?.id) && !oldTitles.has(detailTitle(item)));
+    return [...visible, ...hidden];
 }
 
 export async function openCards(store, publish, now, validateMemoryFile) {
@@ -207,8 +314,8 @@ export async function openCards(store, publish, now, validateMemoryFile) {
             checkPanelBodyWrite(previous, { blocks: JSON.parse(JSON.stringify(blocks)), type, data }, true);
         return {
             id: previous?.id ?? 'c_' + randomBytes(9).toString('base64url'), projectId: null, kind,
-            title: titleOf(input.title), icon, type, data: type === 'TodoCard' && !refresh ? syncTodoData(data, blocks) : data,
-            blocks, pinned, saved,
+            title: titleOf(input.title), icon, type, pinned, saved,
+            ...(type === 'TodoCard' && !refresh ? syncTodo(data, blocks, previous?.blocks ?? [], true) : { data, blocks }),
             sources, buttons, refresh, refreshAgentId,
             refreshSince: refresh ? at : undefined,
             stale: null, status: 'active', origin: { app, ref: ref ?? null },
@@ -228,6 +335,7 @@ export async function openCards(store, publish, now, validateMemoryFile) {
         if (input.expectedVersion !== undefined && input.expectedVersion !== card.version)
             throw new SpaceError(409, '卡片已被别处改过，请按最新版本再改', outward(card));
         if (action === 'delete') return { ...card, status: 'deleted', updatedAt: now() };
+        input = panelTaskReport(card, input);
         checkPanelBodyWrite(card, input);
         const patch = checkedFields(input, card, isOwner);
         if (input.title !== undefined) patch.title = titleOf(input.title);
@@ -236,12 +344,16 @@ export async function openCards(store, publish, now, validateMemoryFile) {
             patch.status = input.status;
         }
         const next = { ...card, ...patch };
+        if (card.refresh && patch.refresh === null && next.type === 'TodoCard') {
+            Object.assign(patch, unlockTodo(next));
+            Object.assign(next, patch);
+        }
         if (input.blocks !== undefined || input.type !== undefined)
-            patch.blocks = cardBlocks(input.blocks === undefined ? card.blocks : input.blocks, card.kind, next);
-        if (!next.refresh && next.type === 'TodoCard' && (patch.blocks || input.data !== undefined)) {
-            const echo = input.data !== undefined && patch.blocks && card.type === 'TodoCard' &&
-                isShortTodoEcho(card, JSON.parse(JSON.stringify(patch.blocks)), next.data);
-            patch.data = syncTodoData(echo ? card.data : next.data, patch.blocks ?? card.blocks);
+            patch.blocks = cardBlocks(input.blocks === undefined ? next.blocks : input.blocks, card.kind, next);
+        if (!next.refresh && next.type === 'TodoCard' && (input.blocks !== undefined || input.type !== undefined || input.data !== undefined)) {
+            const data = input.data !== undefined && input.blocks !== undefined && card.type === 'TodoCard'
+                ? todoUpdateData(card, JSON.parse(JSON.stringify(patch.blocks)), next.data) : next.data;
+            Object.assign(patch, syncTodo(data, patch.blocks ?? card.blocks, card.blocks, input.blocks !== undefined));
         }
         if (!Object.keys(patch).length) return card;
         const at = now();
@@ -250,7 +362,7 @@ export async function openCards(store, publish, now, validateMemoryFile) {
             patch.refreshSince = at;
             const sourceChanged = !sameSource(card, patch.refresh, refreshAgentId);
             if (sourceChanged || card.refresh?.use !== patch.refresh?.use) {
-                patch.refreshHash = patch.refreshStatus = undefined;
+                patch.refreshHash = patch.refreshStatus = patch.refreshError = undefined;
                 if (!patch.refresh) patch.refreshedAt = patch.refreshCheckedAt = undefined;
             }
             patch.refreshAgentId = refreshAgentId;
@@ -323,20 +435,27 @@ export async function openCards(store, publish, now, validateMemoryFile) {
                 throw new SpaceError(400, '刷新需要完整的 blocks 和可选的 title');
             const title = input.title === undefined ? card.title : titleOf(input.title);
             const blocks = JSON.parse(JSON.stringify(cardBlocks(input.blocks, card.kind, card)));
-            if (title === card.title && isDeepStrictEqual(blocks, card.blocks)) return null;
-            // The new blocks replace the rich display record. Task execution data is independent.
-            if (card.data?.record?.displayProps) {
-                const { record, ...metadata } = card.data;
-                return { title, blocks, type: null, data: Object.keys(metadata).length ? metadata : null };
-            }
-            return { title, blocks };
+            if (isDeepStrictEqual(blocks, card.blocks)) return title === card.title ? null : { title };
+            const patch = { title, blocks };
+            const props = card.data?.record?.displayProps;
+            const hasTodoItems = card.type === 'TodoCard' && Array.isArray(props?.items);
+            if (!hasTodoItems && !Array.isArray(props?.blocks)) return patch;
+            const displayProps = { ...props };
+            if (Array.isArray(props.blocks)) displayProps.blocks = blocks;
+            if (hasTodoItems)
+                displayProps.items = refreshedTodoItems(props.items, todoRows(card.blocks), todoRows(blocks));
+            if (!isDeepStrictEqual(displayProps, props))
+                patch.data = checkRich(card.type, { ...card.data, record: { ...card.data.record, displayProps } }).data;
+            return patch;
         },
-        finishRefresh(card, content, refreshStatus, hash, assertCurrent) {
+        finishRefresh(card, content, refreshStatus, hash, assertCurrent, refreshError) {
             return queue.run(async () => {
                 assertCurrent();
                 if (rows.get(card.id) !== card) throw new SpaceError(409, '面板已被改动，本次刷新已放弃');
                 const refreshCheckedAt = now();
                 const row = { ...card, ...content, refreshStatus, refreshHash: hash, refreshCheckedAt };
+                if (refreshError) row.refreshError = refreshError;
+                else delete row.refreshError;
                 if (!content && refreshStatus === 'ok' && card.refreshStatus === 'ok') {
                     await store.register(card.id, row, { assertCurrent });
                     rows.set(card.id, row);

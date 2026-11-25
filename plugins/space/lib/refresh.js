@@ -49,32 +49,37 @@ export function createPanelRefresh(cards, host, now) {
     const lifetime = new AbortController();
     const current = () => lifetime.signal.throwIfAborted();
 
-    async function update(id) {
+    async function update(id, signal) {
         current();
         const card = cards.panel(id);
-        let hash = card.refreshHash, content, status = 'ok';
+        let hash = card.refreshHash, content, refreshError, status = 'ok';
         try {
             const agentId = card.refreshAgentId ?? await host.defaultAgentId();
-            const source = await host.readSource(card.refresh.source, agentId, lifetime.signal);
-            current();
+            const source = await host.readSource(card.refresh.source, agentId, signal);
+            signal.throwIfAborted();
             const digest = createHash('sha256').update(source).digest('hex');
             if (digest !== hash) {
                 const assertCurrent = () => {
-                    current();
+                    signal.throwIfAborted();
                     if (cards.panel(id) !== card) throw new SpaceError(409, '面板已被改动');
                 };
                 const response = await host.renderPanel({ agentId, title: card.title, use: card.refresh.use,
-                    content: source.toString('utf8'), signal: lifetime.signal, assertCurrent });
+                    content: source.toString('utf8'), signal, assertCurrent });
                 assertCurrent();
                 content = cards.prepareRefresh(card, JSON.parse(response));
                 hash = digest;
             }
         } catch (error) {
-            status = failureStatus(error);
+            if (error?.code === 'LLM_COMPLETION_NOT_AUTHORIZED') {
+                status = 'failed';
+                refreshError = /allowlist/i.test(error.message)
+                    ? '刷新模型不在网关的模型许可名单内'
+                    : '网关未授权插件使用所选助手或模型';
+            } else status = failureStatus(error);
         }
-        const { refreshedAt, refreshCheckedAt } = await cards.finishRefresh(card, content, status, hash, current);
+        const { refreshedAt, refreshCheckedAt } = await cards.finishRefresh(card, content, status, hash, current, refreshError);
         return { id, refreshStatus: status, refreshCheckedAt, ...(refreshedAt !== undefined && { refreshedAt }),
-            updated: Boolean(content) };
+            ...(refreshError && { refreshError }), updated: Boolean(content) };
     }
 
     function refresh(id, manual = false) {
@@ -87,12 +92,14 @@ export function createPanelRefresh(cards, host, now) {
             }
             return pending.recheck ?? pending.work;
         }
-        const work = update(id).finally(() => active.delete(id));
-        active.set(id, { work });
+        const controller = new AbortController();
+        const work = update(id, AbortSignal.any([lifetime.signal, controller.signal])).finally(() => active.delete(id));
+        active.set(id, { work, controller });
         return work;
     }
 
     return {
+        cardChanged(id) { active.get(id)?.controller.abort(); },
         refreshNow: id => refresh(id, true),
         async tick() {
             const at = now();

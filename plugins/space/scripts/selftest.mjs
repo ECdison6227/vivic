@@ -29,14 +29,15 @@ const clock = {
 };
 let onComplete, onRead;
 const history = [];
-const completionSdk = {
-    async prepareSimpleCompletionModelForAgent({ agentId, useUtilityModel }) {
-        assert.equal(useUtilityModel, true);
-        return { model: { agentId }, auth: {} };
-    },
-    completeWithPreparedSimpleCompletionModel: params => onComplete(params),
+const config = { agents: { defaults: { systemAgent: { agentId: 'main' } }, entries: {
+    main: {}, planner: { utilityModel: { primary: 'local/panel' } }, writer: {},
+} } };
+const agentScope = {
+    resolveAgentConfig: (cfg, id) => cfg.agents.entries[id],
+    tryResolveDefaultAgentId: () => 'main',
+    resolveDefaultAgentId: () => 'main',
 };
-const modelText = text => ({ stopReason: 'stop', content: [{ type: 'text', text }] });
+const modelText = text => ({ stopReason: 'stop', text });
 const pluginApi = {
     registerService(value) { service = value; },
     registerHttpRoute(value) { assert.equal(route, undefined); route = value; },
@@ -48,11 +49,16 @@ const pluginApi = {
     runtime: {
         state: { openKeyedStoreV2: ({ namespace }) => stores[namespace] },
         agent: { resolveAgentTimeoutMs: () => 30_000, resolveAgentWorkspaceDir: () => directory },
+        llm: { complete(params) {
+            if (params.model && params.model !== 'local/panel') throw Object.assign(
+                new Error('Plugin LLM completion model is not allowlisted for completions'), { code: 'LLM_COMPLETION_NOT_AUTHORIZED' });
+            return onComplete(params);
+        } },
         subagent: { run(params) { history.push(params); throw new Error('不应创建刷新会话'); } },
     },
 };
 const getSpace = registerSpaceGateway(pluginApi, clock, (api, ctx) => ({
-    ...createRefreshHost(api, ctx, () => completionSdk), defaultAgentId: () => 'main', readSource: (...args) => onRead(...args),
+    ...createRefreshHost(api, ctx, () => agentScope), readSource: (...args) => onRead(...args),
 }));
 registerSpaceTools(pluginApi, getSpace);
 async function useTool(name, input, context = {}) {
@@ -76,7 +82,7 @@ const host = http.createServer(async (req, res) => {
 });
 async function start() {
     stores = await localStores(directory);
-    await service.start({ logger: console, gatewayEvents: {
+    await service.start({ config, logger: console, gatewayEvents: {
         emit(event, payload, { scope }) {
             assert.equal(event, 'cards-changed');
             assert.equal(scope, 'operator.read');
@@ -471,7 +477,7 @@ async function testRefreshEngine() {
         assert.deepEqual((await read()).blocks.at(-1).items[0].date, { allDay: true, at: Date.parse('2027-01-10T15:59:00Z') });
         const immediate = () => useTool('vivic_panel_refresh', { id });
         const path = join(directory, refresh.source.ref);
-        let runs = 0, reads = 0, outcome = 'ok', duringCompletion;
+        let runs = 0, reads = 0, outcome = 'ok', duringCompletion, inFlightSignal;
         onRead = async (source, agentId) => {
             assert.equal(agentId, worker.agentId);
             reads++;
@@ -479,24 +485,27 @@ async function testRefreshEngine() {
             assert.deepEqual(source, refresh.source);
             return readFile(path);
         };
-        onComplete = async ({ context, model, options, assertCurrent }) => {
+        onComplete = async params => {
             runs++;
-            assertCurrent();
-            assert.equal(model.agentId, 'planner');
-            assert.ok(options.signal instanceof AbortSignal);
-            assert.deepEqual(context.tools, []);
-            assert.deepEqual(context.messages.map(message => message.role), ['user']);
-            assert.ok(!('sessionId' in options));
-            const payload = JSON.parse(context.messages[0].content);
+            assert.equal(params.agentId, 'planner');
+            assert.equal(params.model, 'local/panel');
+            assert.ok(params.signal instanceof AbortSignal);
+            assert.deepEqual(Object.keys(params).sort(), ['agentId', 'messages', 'model', 'purpose', 'signal', 'systemPrompt']);
+            assert.deepEqual(params.messages.map(message => message.role), ['user']);
+            const payload = JSON.parse(params.messages[0].content);
             assert.deepEqual(Object.keys(payload).sort(), ['content', 'title', 'use']);
             assert.equal(payload.use, refresh.use);
-            if (duringCompletion) await duringCompletion();
+            if (duringCompletion) {
+                inFlightSignal = params.signal;
+                await duringCompletion();
+                params.signal.throwIfAborted();
+            }
             if (outcome === 'invalid-json') return modelText('不能生成面板');
             if (outcome === 'invalid-done') return modelText('{"blocks":[{"type":"list","items":[{"title":"待办","done":"false"}]}]}');
             if (outcome === 'invalid-block') return modelText('{"blocks":[{"type":"image"}]}');
             if (outcome === 'extra-field') return modelText('{"data":{},"blocks":[{"type":"text","text":"越界"}]}');
-            if (outcome !== 'ok') return { ...modelText('{"blocks":[{"type":"text","text":"不应发布"}]}'),
-                stopReason: 'error', errorMessage: outcome };
+            if (outcome === '429 quota exhausted') throw new Error(outcome);
+            if (outcome !== 'ok') return { ...modelText('{"blocks":[{"type":"text","text":"不应发布"}]}'), stopReason: 'length' };
             // Only the summary belongs in the shared card; the source includes a private second line.
             const text = payload.content.split('\n')[0];
             return modelText(JSON.stringify({ blocks: [{ type: 'text', text }], title: '待办进度' }));
@@ -545,6 +554,21 @@ async function testRefreshEngine() {
         assert.equal(runs, 3);
         assert.equal((await read()).blocks[0].text, '第二版');
         const secondApplied = at;
+        const beforeDenial = stores.cards.entries().find(row => row.key === id).value;
+        config.agents.entries.planner.utilityModel.primary = 'cloud/blocked';
+        await writeFile(path, '这段内容不能发送给云端');
+        const denied = await immediate();
+        assert.equal(denied.refreshStatus, 'failed');
+        assert.match(denied.refreshError, /模型许可名单/);
+        assert.equal(denied.updated, false);
+        assert.equal(runs, 3);
+        const afterDenial = stores.cards.entries().find(row => row.key === id).value;
+        assert.deepEqual(afterDenial.blocks, beforeDenial.blocks);
+        assert.equal(afterDenial.refreshHash, beforeDenial.refreshHash);
+        assert.equal(afterDenial.refreshedAt, secondApplied);
+        assert.equal((await read()).refreshError, denied.refreshError);
+        config.agents.entries.planner.utilityModel.primary = 'local/panel';
+        await writeFile(path, '第二版');
         const normalRead = onRead;
         at += 1_000;
         onRead = async () => { throw new Error('来源暂时无法读取'); };
@@ -553,6 +577,7 @@ async function testRefreshEngine() {
         onRead = normalRead;
         const recovered = await immediate();
         assert.deepEqual(recovered, { id, refreshStatus: 'ok', refreshCheckedAt: at, refreshedAt: secondApplied, updated: false });
+        assert.ok(!('refreshError' in await read()));
 
         await rpc('patch', { id, refresh: { rhythm: 'hourly', at: '09:15' } });
         await writeFile(path, '第三版');
@@ -583,6 +608,7 @@ async function testRefreshEngine() {
         await writeFile(path, '第四版');
         duringCompletion = () => rpc('patch', { id, title: '手动编辑' });
         await assert.rejects(immediate(), /面板已被改动/);
+        assert.ok(inFlightSignal.aborted);
         duringCompletion = undefined;
         assert.equal((await read()).title, '手动编辑');
         await rpc('patch', { id, refresh: { ...refresh, rhythm: 'none', source: { type: 'url', ref: 'https://example.org/' } } }, owner);
@@ -645,6 +671,24 @@ async function testChecklistWrites() {
     await useTool('vivic_card', { action: 'update', id, blocks: toggled, data: updatedDetail });
     updatedDetail.record.displayProps.items[1].done = true;
     assert.deepEqual((await read(id)).data, updatedDetail);
+
+    const dataOnly = structuredClone(updatedDetail);
+    dataOnly.record.displayProps.items[0].done = true;
+    const { card: fromDetail } = await rpc('patch', { id, data: dataOnly });
+    assert.deepEqual(fromDetail.data, dataOnly);
+    assert.deepEqual(fromDetail.blocks[0].items.map(item => item.done), [true, true]);
+    // B's flag changes only in the detail. A's new explicit checkbox takes precedence.
+    const mixed = structuredClone(fromDetail.blocks);
+    mixed[0].items[0].done = false;
+    const mixedDetail = structuredClone(dataOnly);
+    mixedDetail.record.displayProps.items[0].done = false;
+    const { card: combined } = await rpc('patch', { id, blocks: mixed, data: mixedDetail });
+    assert.deepEqual(combined.blocks[0].items.map(item => item.done), [false, false]);
+    assert.deepEqual(combined.data.record.displayProps.items.map(item => item.done), [false, false]);
+    const noFlags = structuredClone(combined.blocks);
+    for (const item of noFlags[0].items) delete item.done;
+    await useTool('vivic_card', { action: 'update', id, blocks: noFlags, data: dataOnly });
+    assert.deepEqual((await read(id)).blocks, fromDetail.blocks);
     const missingId = structuredClone(blocks);
     delete missingId[0].items[0].id;
     await rpc('create', { ...base, blocks: missingId }, owner, 400);
@@ -652,8 +696,31 @@ async function testChecklistWrites() {
     differentId[0].items[0].id = 'different';
     await rpc('create', { ...base, blocks: differentId }, owner, 400);
 
+    // Boot from previous-format rows with IDs only on the short, reordered projection.
+    const stored = stores.cards.entries().find(row => row.key === id).value;
+    const legacy = structuredClone(stored);
+    for (const item of legacy.data.record.displayProps.items) delete item.id;
+    stores.cards.register(id, legacy);
+    await stop();
+    await start();
+    const legacyToggle = structuredClone(legacy.blocks);
+    legacyToggle[0].items[0].done = false;
+    const { card: migrated } = await rpc('patch', { id, blocks: legacyToggle, expectedVersion: legacy.version });
+    const identified = structuredClone(dataOnly);
+    identified.record.displayProps.items[1].done = false;
+    assert.deepEqual(migrated.data, identified);
+    const ambiguous = structuredClone(legacy);
+    ambiguous.data.record.displayProps.items[0].text = ambiguous.data.record.displayProps.items[1].text;
+    stores.cards.register(id, ambiguous);
+    await stop();
+    await start();
+    await rpc('patch', { id, blocks: legacyToggle }, paired, 400);
+    assert.deepEqual((await read(id)).data, ambiguous.data);
+
     const ref = 'readonly-todo';
-    const { card: panel } = await rpc('create', { ...base, ref, refresh: { ...refresh, rhythm: 'none' } }, owner);
+    const panelData = structuredClone(details);
+    panelData.record.displayProps.blocks = todo.blocks;
+    const { card: panel } = await rpc('create', { ...base, data: panelData, ref, refresh: { ...refresh, rhythm: 'none' } }, owner);
     const panelId = panel.id;
     const error = '自动更新的面板不能直接勾选，请告诉助手或改数据来源';
     for (const patch of [{ blocks: toggled }, { data: revised }, { blocks: toggled, data: revised }]) {
@@ -665,7 +732,7 @@ async function testChecklistWrites() {
     assert.equal(panel.readonlyChecklist, true);
     assert.ok(!('readonlyChecklist' in todo));
 
-    await rpc('patch', { id: panelId, data: { ...details, run_id: 'run-2' } });
+    await rpc('patch', { id: panelId, data: { ...panelData, run_id: 'run-2' } });
     const beforeCheck = await read(panelId);
     onRead = async () => Buffer.from('初次检查');
     onComplete = () => modelText(JSON.stringify({ title: panel.title, blocks: panel.blocks }));
@@ -676,22 +743,66 @@ async function testChecklistWrites() {
     assert.ok(!('refreshedAt' in firstCheck));
     assert.equal(firstCheck.refreshCheckedAt, at);
 
+    onRead = async () => Buffer.from('只改标题');
+    onComplete = () => modelText(JSON.stringify({ title: '新标题', blocks: panel.blocks }));
+    assert.equal((await useTool('vivic_panel_refresh', { id: panelId })).updated, true);
+    const retitled = await read(panelId);
+    assert.equal(retitled.title, '新标题');
+    assert.equal(retitled.type, panel.type);
+    assert.deepEqual(retitled.data, beforeCheck.data);
+    assert.deepEqual(retitled.blocks, panel.blocks);
+    const { card: running } = await rpc('patch', { id: panelId, data: { ...panelData, run_id: 'run-3', status: 'running' } });
+    assert.equal(running.expiresAt, null);
+
+    const plus = structuredClone(toggled);
+    plus[0].items.push({ id: 'c', title: '新增事项', done: false });
+    onRead = async () => Buffer.from('勾选并新增');
+    onComplete = () => modelText(JSON.stringify({ blocks: plus }));
+    await useTool('vivic_panel_refresh', { id: panelId });
+    const expanded = await read(panelId);
+    assert.equal(expanded.type, panel.type);
+    assert.deepEqual(expanded.data, { ...running.data, record: { ...panelData.record, displayProps: {
+        ...panelData.record.displayProps, blocks: plus, items: [
+            { ...panelData.record.displayProps.items[1], done: true }, panelData.record.displayProps.items[0],
+            { id: 'c', text: '新增事项', done: false },
+        ],
+    } } });
+    // The producer can echo its old detail with a completion report or send just the new execution.
+    const { card: completed } = await rpc('patch', { id: panelId, data: { ...panelData, run_id: 'run-3', updated_at: at } });
+    assert.equal(completed.expiresAt, at + day);
+    assert.equal(completed.data.status, 'done');
+    assert.deepEqual(completed.data.record, expanded.data.record);
+    const { card: retimed } = await rpc('patch', { id: panelId, data: { updated_at: at + 1 } });
+    assert.deepEqual(retimed.data, { ...completed.data, updated_at: at + 1 });
+    assert.equal(retimed.expiresAt, at + 1 + day);
+    const { card: stateOnly } = await rpc('patch', { id: panelId, data: { status: 'running', run_id: 'run-4' } });
+    assert.deepEqual(stateOnly.data, { record: expanded.data.record, status: 'running', run_id: 'run-4' });
+    assert.equal(stateOnly.expiresAt, null);
+
     const fresh = list([{ title: '来源中的新待办', done: true }, { title: '来源中的另一项', done: false }]);
     onRead = async () => Buffer.from('来源中的两项');
     onComplete = () => modelText(JSON.stringify({ blocks: fresh }));
     assert.equal((await useTool('vivic_panel_refresh', { id: panelId })).updated, true);
     const replaced = await read(panelId);
     assert.deepEqual(replaced.blocks, fresh);
-    assert.deepEqual(replaced.data, { status: 'done', run_id: 'run-2' });
-    assert.equal(replaced.expiresAt, panel.expiresAt);
+    assert.deepEqual(replaced.data, { ...stateOnly.data, record: { ...panelData.record, displayProps: {
+        ...panelData.record.displayProps, blocks: fresh, items: fresh[0].items.map(({ title: text, done }) => ({ text, done })),
+    } } });
+    assert.equal(replaced.expiresAt, null);
     assert.equal(replaced.readonlyChecklist, true);
     await rpc('delete', { id: panelId });
     await rpc('create', { ...base, ref, blocks: toggled }, paired, 403, undefined, error);
     const { card: restored } = await rpc('create', { kind: 'task', ref, title: '恢复', blocks: fresh });
     assert.deepEqual(restored.blocks, fresh);
     assert.equal(restored.readonlyChecklist, true);
-    await rpc('patch', { id: panelId, refresh: null }, owner);
-    assert.ok(!('readonlyChecklist' in await read(panelId)));
+    const { card: unlocked } = await rpc('patch', { id: panelId, refresh: null }, owner);
+    assert.ok(!('readonlyChecklist' in unlocked));
+    const unlockedDetail = structuredClone(unlocked.data);
+    unlockedDetail.record.displayProps.items[0].done = false;
+    const { card: edited } = await rpc('patch', { id: panelId, data: unlockedDetail });
+    assert.equal(edited.blocks[0].items[0].done, false);
+    assert.ok(edited.blocks[0].items[0].id);
+    assert.equal(edited.blocks[0].items[0].id, edited.data.record.displayProps.items[0].id);
     await rpc('delete', { id: panelId });
     await rpc('delete', { id });
 }
@@ -707,9 +818,11 @@ async function testHourlyWeek() {
         assert.equal(agentId, 'main');
         return Buffer.from('快照 ' + Math.floor(reads++ / 7));
     };
-    onComplete = ({ context }) => {
+    onComplete = ({ messages, agentId, model }) => {
         runs++;
-        const { content } = JSON.parse(context.messages[0].content);
+        assert.equal(agentId, undefined);
+        assert.equal(model, undefined);
+        const { content } = JSON.parse(messages[0].content);
         return modelText(JSON.stringify({ blocks: [{ type: 'text', text: content }] }));
     };
     const before = notices.length;

@@ -69,6 +69,7 @@ export async function createSpace({ stores, onCardChange, panelHost, logger = co
         return screens.get(device.id);
     }
     function changed({ card, removed }) {
+        panels?.cardChanged((card ?? removed).id);
         try { onCardChange?.(card ?? removed); }
         catch (error) { logger.error(error); }
 

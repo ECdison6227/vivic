@@ -241,6 +241,9 @@ describe("CoreCardView panel extensions", () => {
       expect(el.querySelector(".vivic-core-refresh-status")?.textContent).toBe("8:00 检查失败");
       expect(el.querySelector(".vivic-core-refreshed-at")).toBeNull();
     }
+    const denied = await renderCard(makeCard({ refreshStatus: "failed", refreshCheckedAt: eightAm,
+      refreshError: "刷新模型不在网关的模型许可名单内", blocks: [{ type: "text", text: "旧内容" }] }));
+    expect(denied.querySelector(".vivic-core-refresh-status")?.textContent).toBe("8:00 检查失败 · 刷新模型不在网关的模型许可名单内");
   });
 
   it("tolerates unknown block types without crashing the card", async () => {

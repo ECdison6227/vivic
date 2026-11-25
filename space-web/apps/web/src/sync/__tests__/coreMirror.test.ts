@@ -33,6 +33,7 @@ describe("Vivic Core mirror", () => {
         use: "早上看一眼",
       },
       refreshStatus: "failed",
+      refreshError: "刷新模型不在网关的模型许可名单内",
       refreshCheckedAt: refreshedAt + 60_000,
       refreshedAt,
       blocks: [
@@ -60,6 +61,7 @@ describe("Vivic Core mirror", () => {
     expect(record.displayProps.buttons).toHaveLength(2);
     expect(record.displayProps).not.toHaveProperty("refresh");
     expect(record.displayProps.refreshStatus).toBe("failed");
+    expect(record.displayProps.refreshError).toBe(panel.refreshError);
     expect(record.displayProps.refreshCheckedAt).toBe(panel.refreshCheckedAt);
     expect(record.displayProps.readonlyChecklist).toBe(true);
     expect(record.displayProps.blocks[2]).toMatchObject({ id: "meetings" });
