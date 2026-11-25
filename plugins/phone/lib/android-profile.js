@@ -1,16 +1,12 @@
 import { setTimeout as pause } from 'node:timers/promises';
-
-// All commands run against the already verified, dedicated API 35 guest, user 0.
-export const automationLocale = {
-  'appium:language': 'zh', 'appium:locale': 'CN', 'appium:localeScript': 'Hans',
-};
 export const timeZone = 'Asia/Shanghai';
-const unicodeIme = 'io.appium.settings/.UnicodeIME';
+export const hasSimplifiedChineseLocale = config => /\b(?:zh(?:-rCN|-CN|-Hans-CN|_CN)|b\+zh\+(?:Hans\+)?CN)\b/i.test(config);
 const settings = [
   ['global', 'window_animation_scale', '0'],
   ['global', 'transition_animation_scale', '0'],
   ['global', 'animator_duration_scale', '0'],
   ['global', 'auto_time_zone', '0'],
+  ['global', 'heads_up_notifications_enabled', '0'],
   ['global', 'stay_on_while_plugged_in', '15'],
   ['system', 'screen_off_timeout', '2147483647'],
   ['global', 'device_provisioned', '1'],
@@ -38,19 +34,13 @@ export async function prepareGuest(shell) {
   for (const pkg of ['com.google.android.setupwizard', 'com.android.setupwizard']) {
     if (setupPackages.includes('package:' + pkg)) await shell(['am', 'force-stop', '--user', '0', pkg]);
   }
-}
-
-export async function verifyInputAndTime(shell) {
-  if (await shell(['getprop', 'persist.sys.timezone']) !== timeZone) throw Error('虚拟平板尚未切换到北京时间');
-  // Starting UiAutomator2 installs its bundled Settings APK. Enable its real IME without
-  // selecting it permanently: mobile: type temporarily selects it, then restores the user's IME.
-  const defaultIme = () => shell(['settings', '--user', '0', 'get', 'secure', 'default_input_method']);
-  if (await defaultIme() === unicodeIme) await shell(['ime', 'disable', '--user', '0', unicodeIme]);
-  await shell(['ime', 'enable', '--user', '0', unicodeIme]);
-  const enabled = (await shell(['ime', 'list', '--user', '0', '-s'])).split('\n');
-  const keyboard = await defaultIme();
-  if (!enabled.includes(unicodeIme) || keyboard === unicodeIme || !enabled.includes(keyboard))
-    throw Error('虚拟平板输入法未就绪');
+  await shell(['cmd', 'notification', 'set_dnd', 'none']);
+  for (let attempt = 0; await shell(['settings', 'get', 'global', 'zen_mode']) !== '2'; attempt++) {
+    if (attempt === 19) throw Error('勿扰模式未生效');
+    await pause(100);
+  }
+  if (await shell(['getprop', 'persist.sys.timezone']) !== timeZone) throw Error('北京时间未生效');
+  if (!hasSimplifiedChineseLocale(await shell(['am', 'get-config']))) throw Error('简体中文未生效');
 }
 
 const notificationOwners = new Set(['android', 'com.android.settings', 'com.android.systemui',
@@ -84,32 +74,32 @@ export function updateChannels(inventory) {
   return channels;
 }
 
-// Android's per-channel settings persist across reboots. The shell has no public per-channel
-// importance setter on API 35. Open the system-owned channel panel only for an enabled OTA
-// category and click its main switch, never a package-wide or neighbouring preference.
-export async function quietUpdateChannels(shell, webdriver) {
+// API 35 exposes per-channel importance through Settings. Limit initialization to the
+// confirmed system-owned channel panel and its main switch, using native mobile.ui refs.
+export async function quietUpdateChannels(shell, invoke) {
   const inventory = async () => updateChannels(await shell([channelInventory]));
-  const switchBar = "//*[@package='com.android.settings' and (@resource-id='com.android.settings:id/main_switch_bar' or @resource-id='com.android.settings:id/settingslib_main_switch_bar' or @resource-id='com.android.settings:id/switch_bar')]/descendant-or-self::*[@checkable='true' and @checked='true' and @enabled='true']";
   for (const { pkg, id, blocked } of await inventory()) {
     if (blocked) continue;
-    const opened = await shell(['am', 'start', '-W', '--user', '0', '-a', 'android.settings.CHANNEL_NOTIFICATION_SETTINGS',
-      '-p', 'com.android.settings', '--es', 'android.provider.extra.APP_PACKAGE', pkg, '--es', 'android.provider.extra.CHANNEL_ID', id]);
-    if (!/Status: ok\b/.test(opened) || !/Activity: com\.android\.settings\/\S*ChannelNotificationSettingsActivity\b/.test(opened) || /Error:/.test(opened))
+    const opened = await shell(['am','start','-W','--user','0','-a','android.settings.CHANNEL_NOTIFICATION_SETTINGS',
+      '-p','com.android.settings','--es','android.provider.extra.APP_PACKAGE',pkg,'--es','android.provider.extra.CHANNEL_ID',id]);
+    if (!/Status: ok\b/.test(opened) || !/Activity: com\.android\.settings\/\S*ChannelNotificationSettingsActivity\b/.test(opened))
       throw Error('系统更新通知设置未打开');
     try {
-      const elements = await webdriver('/elements', 'POST', { using: 'xpath', value: switchBar });
-      const elementId = elements?.length === 1 && elements[0]['element-6066-11e4-a52e-4f735466cecf'];
-      if (!elementId) throw Error('无法定位系统更新通知开关');
-      await webdriver('/element/' + encodeURIComponent(elementId) + '/click', 'POST', {});
-      // The Settings process and NotificationManager do not commit the change atomically.
-      // Poll the readback, never click a switch a second time on an uncertain outcome.
-      for (let attempt = 0; ; attempt++) {
-        if ((await inventory()).some(ch => ch.pkg === pkg && ch.id === id && ch.blocked)) break;
-        if (attempt === 4) throw Error('系统更新通知未关闭');
+      const snap = await invoke('mobile.ui.observe', {});
+      if (snap?.package !== 'com.android.settings' || !snap.snapshotId || !Array.isArray(snap.nodes))
+        throw Error('系统设置界面已改变');
+      const targets = snap.nodes.filter(n => /^com\.android\.settings:id\/(?:main_switch_bar|settingslib_main_switch_bar|switch_bar)$/.test(n.viewId) &&
+        n.flags?.enabled && n.actions?.includes('activate'));
+      if (targets.length !== 1) continue; // Fixed-importance channels still respect device-wide DND.
+      if (!(await inventory()).some(c => c.pkg === pkg && c.id === id && !c.blocked)) continue;
+      const outcome = await invoke('mobile.ui.act', { snapshotId: snap.snapshotId, action: { type: 'activate', ref: targets[0].ref } });
+      if (!['completed','accepted_but_unverified'].includes(outcome?.code)) throw Error('系统更新通知开关已失效');
+      for (let i = 0; !(await inventory()).some(c => c.pkg === pkg && c.id === id && c.blocked); i++) {
+        if (i === 9) throw Error('系统更新通知开关未生效');
         await pause(150);
       }
     } finally {
-      await shell(['input', 'keyevent', 'KEYCODE_BACK']);
+      await shell(['input','keyevent','KEYCODE_BACK']);
     }
   }
 }

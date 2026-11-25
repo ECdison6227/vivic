@@ -21,7 +21,7 @@ export function sendJson(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-// Both the Gateway computer helper and agent tool loader talk to this single owner.
+// Both the mobile tool hooks and the agent tool loader talk to this single owner.
 // The socket only exists in a user-private directory. No device address is configurable on the wire.
 export async function listen(socketPath, handle) {
   const dir = dirname(socketPath);
@@ -41,7 +41,7 @@ export async function listen(socketPath, handle) {
   const server = createServer(async (req, res) => {
     try {
       requirePhone(req.method === 'POST' && req.url === '/');
-      const body = await readJson(req, 32768);
+      const body = await readJson(req, 4 * 1024 * 1024);
       const check = () => requirePhone(!res.destroyed, '调用已中断');
       const result = await handle(body, check);
       check();
@@ -68,21 +68,13 @@ export function localCall(socketPath, body, signal) {
 }
 
 export function handleLocal(phone, b, check) {
-  const { ctx, taskId, executionId, params, binding } = b;
+  const { ctx, params } = b;
   check();
+  requirePhone(ctx?.sessionKey && ctx.sessionId && ctx.runId, '缺少原对话身份');
   switch (b.method) {
-    case 'task':
-      requirePhone(ctx?.sessionKey && ctx.sessionId, '缺少原对话身份');
-      return phone.taskAction(ctx, params, check);
-    case 'grant': return phone.grantWindow(ctx, taskId);
-    case 'bind': return phone.bindWindow(params.windowRef, ctx?.sessionKey);
-    case 'snapshot':
-      phone.checkBinding(binding);
-      return phone.snapshot(binding.ctx, binding.taskId, executionId, params, check);
-    case 'act':
-      phone.checkBinding(binding);
-      return phone.act(binding.ctx, binding.taskId, executionId, params, check);
-    case 'close': phone.closeExec(executionId); return {};
+    case 'task': return phone.taskAction(ctx, params, check);
+    case 'beforeMobile': return phone.beforeMobile(ctx, params, check);
+    case 'mobileResult': return phone.mobileResult(ctx, b.value, check);
     default: throw new PhoneError('虚拟平板请求无效');
   }
 }

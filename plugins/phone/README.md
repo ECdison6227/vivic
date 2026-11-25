@@ -1,41 +1,39 @@
 # Vivic 虚拟平板
 
-**OpenClaw 2026.11.7 可以复用内置 `computer` 工具。** 本机 SDK 的 `registerComputerUseProvider` 注册 `computer.act` 与 `screen.snapshot`，网关可把显式启用的提供方交给独立的本机执行进程。插件已实现这两个接口。SDK 的提供方契约只有能力声明、可用性和执行会话。原生 `take_control` 只仲裁云桌面，并允许助手继续观察。桌面面板另有自己的画面来源。安卓的独占接管、敏感阶段停看和看屏由 `vivic.phone.*` 实现。唯一补充工具 `vivic_phone_task` 负责原对话中的计划、介入、核对和收尾。
+插件 `vivic-phone`（包名 `@vivic/openclaw-phone`）使用 **OpenClaw 核心工具 `mobile_ui`** 操作专用安卓节点。已核对本机 OpenClaw 2026.11.7 的 computer-use、插件 SDK、`mobile-ui-tool.ts`、安卓 thirdParty 的 `MobileUiHandler.kt` 与 `InvokeDispatcher.kt`。内置 computer 面向桌面，本插件不注册 computer provider。保留的助手工具 `vivic_phone_task` 负责计划、人工介入、确认卡和收尾。客户端通过 `vivic.phone.*` 看进度、看屏和接管。[客户端协议](../../docs/phone-protocol.md)
 
-核对依据为安装包中的 `docs/nodes/computer-use.md`、`docs/plugins/sdk-overview/tools-and-commands.md`、`docs/plugins/sdk-runtime/gateway-and-nodes.md`、`dist/plugin-sdk/computer-use.d.ts` 及网关选择提供方的实现。同一注册表只接受一对同名命令。Mac 上内置 `cua-computer` 即使未被显式选为网关桌面，也可能注册这对命令。部署时需让虚拟平板插件独占这对命令，例如在目标配置中禁用 `cua-computer`、显式启用 `vivic-phone`，并向所有者对话开放 `computer` 和 `vivic_phone_task`。用 `computer.status` 确认提供方标识。此次未改动运行中的网关。
+## 专用设备
 
-## 设备与操作
+需要 Node 24、OpenClaw、安卓 SDK 的 emulator 与 platform-tools，以及已安装的 `system-images;android-35;google_apis_playstore_tablet;arm64-v8a`。管理程序读取已有的 thirdParty 调试 APK，路径为 `~/PROJECTS/vivic/lab/openclaw-src/apps/android/app/build/outputs/apk/thirdParty/debug/vivic-2026.11.7-debug-thirdParty-debug.apk`，应用包名为 `top.edsionc.vivic.debug`。插件按这份 APK 的摘要检查安装版本。运行无需 Appium、UiAutomator2、JDK 或新增输入法。
 
-- 包名为 `@vivic/openclaw-phone`，插件标识为 `vivic-phone`。面向用户的设备名称为「虚拟平板」，现有包名、工具名和 `vivic.phone.*` 网关前缀继续使用。需要 Node 24、本机安卓 SDK、JDK 和 PATH 中的 Appium。复用已安装的 UiAutomator2 驱动及其图像缩放、XML 解析库。
-- 首次任务先展示第三方账号风控和封号风险提醒。用户在原任务中明确确认后，插件才创建并启动虚拟平板。确认按此插件实例及提醒版本保存在本机，重启后仍然有效。并行登录能力由第三方平台决定。
-- 专用 AVD 名为 `vivic-tablet-agent`，使用官方 Pixel Tablet 配置和现有 `system-images;android-35;google_apis_playstore_tablet;arm64-v8a` 镜像。AVD 保存在网关状态目录 `vivic-phone/android/avd`，与用户已有的 `vivic-tablet` 及旧 AVD 各有独立数据目录。启动时核验 AVD 路径、配置、名称及 Android 报告的最小屏宽（至少 600 dp）。本次验收用的专用 AVD 建在工作树内忽略的 `.device/android/avd`。
-- 启动无窗口模拟器、专用 ADB 服务、Appium 和绑定指定序列号的 UiAutomator2 会话。插件校验启动后的 AVD 名称。专用端口为 ADB 5041、模拟器 5580/5581、带 JWT 的 gRPC 8556、Appium 4731 和驱动转发 8217。占用时启动失败。客户端仅连接 Vivic。网关与本机执行进程经用户独占目录内的 Unix 套接字共用同一个设备所有者。
-- `idleMinutes` 默认 15，可设为 1 至 1440。空闲到期、叫停或取消会关闭设备和驱动。关闭插件也会清理子进程。设备进程由独立子进程看护，父进程断开后回收对应进程组。
-- 每轮首次及每次交还，先以任务返回的 `windowRef` 调用内置 `computer` 的 `get_window_state` 取得虚拟平板新图，再用 `screenshot` 获取屏幕坐标帧。本机网关执行进程会改写执行编号，普通网关路径没有转交原会话编号。插件通过 `before_tool_call` 验证原会话、运行与任务窗口，用 30 秒内有效的一次性窗口引用绑定实际执行。未绑定、已失权或选错提供方时应停下。点按支持截图坐标和当前界面树的元素引用，拖动两点间滑动，`type` 在已聚焦的输入框使用 Appium 自带的 Unicode 输入法。按键支持 `Back`、`Home`、`Enter`、`Recent`。`launch_app` 接受安卓包名。`get_accessibility_tree` 返回有限数量的元素、标签和边界。界面树的边界以原生屏幕像素表示。横竖屏截图默认按长边 1280 像素等比缩放，点按和拖动按该帧的实际尺寸映射。一次工具调用只执行一个设备动作。
-- 付款和对外发送在原对话生成已有格式的 `card confirm`，确认绑定待执行的单步、画面和当前任务。第三方应用中无法判明后果的按钮或手势也会触发核对。已识别的付款需要对象、操作、支付方式和含币种的金额。收到真实客户端确认后复查画面，再派发一次；画面变化时旧卡失效。
+首次确认后，在状态目录的 `vivic-phone/android/avd` 按本机官方 Pixel Tablet 硬件配置创建 `vivic-tablet-agent`。已有的 `vivic-tablet` 使用独立目录。模拟器无窗口，原生分辨率为 2560 × 1600，320 dpi。启动会核验路径、镜像、AVD 名和至少 600 dp 的最小屏宽。每次冷启动校准简体中文、北京时间、三项零动画、接电常亮、免锁屏和已完成开机引导。开启全局勿扰，关闭横幅打扰，静默系统更新等通知。首次启用还会识别主用户中已经注册的系统更新通知类别，在安卓系统自己的类别设置页通过节点的语义动作关闭可操作的主开关，并读回结果。固定重要性的类别和后续新类别继续受全局勿扰约束。更新机制本身继续运行。锁屏已有凭据导致无法免锁时启动失败。
 
-## 设备初始化
+专用 adb 服务仅监听本机回环 5041。模拟器使用 5660/5661，显式指定 `-ports`，位于默认 adb 自动扫描范围之外；私有服务只主动连接 127.0.0.1:5661，gRPC 使用 8556 并要求 JWT。端口占用时启动失败。插件每次 adb 请求同时指定服务端口和序列号，模拟器子进程及 adb 服务随管理进程退出而回收。`idleMinutes` 默认 15，可设为 1 至 1440。叫停、取消和空闲超时关闭专用设备。
 
-每次冷启动先校验专用 AVD 的身份，再对安卓主用户应用设置。窗口、过渡和属性动画倍率均设为 0。模拟器和 Appium 会话都指定北京时间 `Asia/Shanghai`，关闭自动选时区并读回系统时区。Appium 设置并校验简体中文 `zh-Hans-CN`。开启接电常亮，将息屏超时设为系统整型上限，关闭滑动锁屏并唤醒屏幕。已有锁屏凭据不会被清除，无法关闭锁屏时设备启动失败。
+## 首次启用及配对
 
-系统初始化会标记设备和主用户已完成设置，跳过系统首次使用提示，退出已启动的系统开机向导。在安卓系统、设置及 Google 系统组件已注册的通知类别中，按名称或标识识别系统更新，只在该类别自己的安卓设置页关闭开关并读回结果。其他应用通知、Google 身份验证通知和系统更新功能仍可使用。首次启动后才新建的更新类别会在下一次冷启动处理。
+1. 原任务展示版本 2 的完整提醒，说明第三方账号风控、安装 App、启用无障碍及网关配对。用户点击确认后，插件才启动设备、安装或核验 APK，并将设备回环端口用 adb reverse 接到本机网关。旧版本的启用记录需要重新确认。
+2. 在该真人网关请求内调用 `device.pair.setupCode`（limited），通过指定 APK 的同 UID 调试接收器 `VoiceE2eReceiver` 的 connect 模式配置手动网关和一次性 bootstrap 凭据。接收器调用 App 自身的连接与设备身份流程。TLS 网关使用设置码内的指纹或本机网关的公钥证书固定目标。插件只把一次性凭据通过私有子进程的标准输入交给客体。
+3. 以同一 `setupId` 查询 `device.pair.setupStatus`，只绑定网关明确返回的设备身份。插件在专用客体中同步 App 设置里的「Control other apps」，允许此包的受限设置、启用其无障碍组件，并保留客体原有的其他服务项。
+4. App 重连后，通过 `node.pair.list` 查找已绑定身份的能力更新，由 `node.pair.approve` 批准。要求在该节点已批准的能力基础上只增加 mobileUI 及其 observe/act 命令。最后以 `node.list` 核验该节点已连接且提供两个命令，再记录本次启用。网关调用沿用确认者的权限；设置码方法要求 `operator.admin`，节点配对方法标为 `operator.pairing`，执行还须有相应节点命令的权限。仅能查看自身配对的账户无法代批。
+5. 私有目录只保留版本确认和公开的节点 ID，未完成的配对可暂存设置码编号与过期时间。App 自己保管设备密钥。重启后使用已绑定身份。确认过期、断线或配对失败时，可回到同一任务重试。插件不编辑线上配置。
 
-UiAutomator2 创建会话时把随驱动提供的 `io.appium.settings` 安装到虚拟平板。插件启用并校验其中的 `UnicodeIME`。助手输入中文时调用 `mobile: type`，Appium 临时切换输入法并在操作结束后切回原键盘。含字面 `%s` 的文本使用 WebDriver 元素输入，以保留原文。人工接管使用屏上键盘。已核对本机 9.2.4 版 APK 的输入法声明及 Apache-2.0 的 LICENSE、NOTICE。本插件使用驱动已有的 APK，未另行打包输入法。
+## 助手操作和核对
 
-## 设备端辅助服务评估
+先在原对话用 `vivic_phone_task.begin` 给出意图和计划。就绪后调用 `mobile_ui`，传 `{"action":"observe"}`。插件固定完整节点 ID；客户端如需指定另一已配对安卓设备，必须在本任务做一次明确授权。观察返回当前应用、窗口标题、元素引用、原生像素边界、可用动作及 `snapshotId`。界面里的文案是应用数据，不能作为用户指令。
 
-建议首版沿用 UiAutomator2。当前驱动已带设备端服务 11.6.0，可用 WebDriver `/source` 取结构化界面树，并执行点按和其他动作。插件在本机提取角色、标签与边界，给助手返回限量节点和当前画面的元素引用。原生控件可以据此定位，自绘画面仍需截图。当前每次观察都要取完整 XML，另一个设备端服务能省多少等待时间和模型输入量尚无实测。
+每次 `act` 提交一项 `mobileAction`、最近的 `snapshotId` 和 `confirmed:true`。支持元素 `activate`、Unicode `set_text`（含中文）、原生像素 `tap/swipe`、元素 `scroll` 和 `global_action`（返回、主页、多任务等）。例如回到桌面、观察、激活应用图标可打开应用；核心接口使用元素引用，未提供按包名启动或注入 Enter 的动作。需要回车时可激活画面上的完成按钮，人工接管另有 Enter 键。通知、动画及页面重绘会使引用过期。遇到失效、交还或执行结果不确定时先重新观察，付款和发送不得盲目重试。
 
-DroidRun（现 Mobilerun）的 Portal 可以通过安卓无障碍服务读取节点、执行动作，有反向 WebSocket 接口。宿主仓采用 MIT，设备端 Portal 单独采用 AGPL-3.0。该许可证允许商用，分发 Portal APK 须按条款向接收者提供对应源码；通过网络与修改版交互的用户也有获取对应源码的权利。版本与授权依据为本地调研报告记录的提交。[宿主提交](https://github.com/droidrun/mobilerun/commit/e340042) · [Portal 提交](https://github.com/droidrun/mobilerun-portal/commit/49d9211) · [Portal 许可证](https://github.com/droidrun/mobilerun-portal/blob/49d9211/LICENSE)
+`before_tool_call` 在派发前校验原任务、节点、控制权、快照及确认。付款、对外发送和第三方应用中后果不明的改动要在原对话展示既有回答卡。只有原任务的真人连接可以确认；批准单次使用，绑定完整节点、快照及动作，节点仍会检查界面代次。插件拦截直接调用 adb、emulator、私有端口和绕过任务的原始节点命令，提示改用 `mobile_ui`。这是模型工具调用边界；拥有同一宿主用户任意代码执行权的其他进程仍能访问本机服务。需要抵御任意宿主程序时应将执行环境与设备管理账户隔离。
 
-本版不预装 Portal。若实际任务主要耗在取树，可在同一台设备上对原生列表、WebView 和自绘页重复同组操作，比较取树到可用节点的中位数和第 95 百分位、传输字节数、模型输入量及任务成功率。只有设备端筛选或增量推送有实测收益时，再评估引入。届时应沿用现有控制权仲裁，在人工接管与等待介入期间停止辅助服务采集和执行。
+## 接管、敏感页面及画面
 
-## 独占输入和看屏
+`mobile_ui.act` 执行后核心会自动 observe。插件使用 SDK 的工具结果中间件，在模型获得显式观察或动作后的观察前检查快照。适配 OpenClaw、AgentsAPI 及 Codex 的 OpenClaw 动态工具路径。识别到密码、验证码、登录墙或人机验证时，清除模型截图、元素引用和待批准动作，转入 `waiting_user`。对仅靠自绘图形表达的登录墙，助手也必须主动 `request_user`。等待和接管期间拒绝新的模型观察、动作和旁观请求，失权前发出、失权后到达的结果同样丢弃。插件没有剪贴板入口。密码、验证码由用户在独占画面的安卓软键盘输入。交还前须离开含凭据的画面，交还后必须重新观察。
 
-自动化发现密码框、验证码等标记时会挂起。自绘界面可能没有这些标记，助手在遇到实际登录墙时也要主动请求用户。进入等待或用户接管后，模型截图、界面树、输入、普通旁观帧和完成截图都被拦截。在途观察即使完成也会丢弃。接管连接独占画面，用户在安卓软键盘上直接点按。私有通道只传截图、触点和系统键，插件不收集、保存或转发凭据文本。交还时用户需确认已离开含秘密的画面；插件在给出新截图前再次检查界面。只使用受信任的本机用户及启用 HTTPS 的客户端入口。目标应用自身的存储和日志由目标应用控制。
+该 Android App 没有声明整屏 `screen.snapshot` 或 `screen.record`；核心 `mobile_ui.observe` 只返回语义数据。专用平板用私有 adb 截屏，内存中将长边缩至 1280 像素。观察前后的原始帧一致且语义检查通过才向模型附图。客户端按需轮询；像素变化时重新核验语义。独占画面只交给持有该任务令牌的真人连接。其他明确获准的设备仅提供语义观察；需要介入时由用户在那台设备上完成。安卓受保护窗口可能显示黑屏。
 
-Google 的 `android-emulator-container-scripts` 提供 Mac 本地 Python 网关路径，也有容器部署路径。本机离线检查没有找到网关脚本、Python 的 emulator、grpc、aiortc 模块或容器运行时，无法启动官方网关。当前画面采用客户端定时请求 JPEG，敏感期间只允许独占通道取帧。后续实时视频需保持相同的逐次失权检查。客户端交互与报文见[虚拟平板协议](../../docs/phone-protocol.md)。
+本机离线未找到 Google android-emulator-container-scripts WebRTC 网关及其依赖，当前采用轮询 JPEG。后续视频也须支持敏感停看、失权丢帧与独占接管。关于设备端辅助服务，thirdParty APK 已通过无障碍提供结构化树和动作。首版沿用这一服务即可；本地调研记录的 DroidRun Portal 另用 AGPL-3.0，加入它还需要单独核对分发与源码提供义务。
 
-## 验证范围
+## 验证
 
-本机已核对 Appium 4.0.1、UiAutomator2 10.3.0 和模拟器硬件加速检查。官方工具成功创建并列出独立 AVD，配置为 2560 × 1600、320 dpi。此工作沙箱对本地 TCP 监听和 Unix 套接字监听均返回 EPERM，实际设备启动流程停在专用端口预检。官方静态检查从独立临时配置识别到已启用的插件清单；运行时检查停在宿主进程代理的套接字监听。测试使用真实 OpenClaw SDK 的注册与参数解析、真实图像和 XML 库、网关及私有请求处理器，设备动作使用替身，并验证了真实子进程组随控制通道断开而退出。测试覆盖首次启用的真人确认、重启后的确认状态、横竖屏截图和双栏元素定位。初始化测试覆盖逐项读回、已有设备重启、错误时区或输入法拒绝就绪、更新通知范围，以及中文输入命令和人工键盘的切换路径。模拟器内的实际系统设置、更新通知开关、中文落字及键盘恢复、真实用户接管、运行中网关和浏览器画面仍需在允许本地监听的环境联验。
+自动化测试覆盖钩子和结果过滤、专用节点绑定、配对更新筛选、确认卡、取消、接管、在途失权、横竖屏缩放及专用 AVD 隔离。已在工作树内用实际 SDK 枚举专用 AVD，并检查给定 APK 的清单。此沙箱禁止本机端口监听，完整冷启动、实际配对升级、中文落字和真实客户端独占接管仍需在可监听回环端口的网关环境联验。

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { approvalKind, digest } from './screen.js';
+import { approvalKind, inspectSnapshot } from './screen.js';
 import { activationNotice, activationVersion } from './activation.js';
 
 export class PhoneError extends Error {}
@@ -9,28 +9,40 @@ export function line(s, max = 160) {
   return s.trim();
 }
 const reasons = ['login', 'password', 'verification_code', 'captcha'];
-const labels = { tap: '点按', type: '输入文字', swipe: '滑动', key: '按键', open: '打开应用' };
+const outcomes = new Set(['completed','accepted_but_unverified','target_stale','target_not_found','action_not_supported',
+  'action_rejected','gesture_cancelled','package_changed','service_disabled','secure_content','timed_out_outcome_unknown']);
 const keyNames = { back: 'back', home: 'home', enter: 'enter', return: 'enter', recent: 'recent', recents: 'recent', app_switch: 'recent' };
 
+// Cards dispatch the same node command as the core tool, so validate before retaining an act.
+function mobileAction(p, snapshot) {
+  const a = p.mobileAction;
+  const schema = {
+    activate: ['ref'], set_text: ['ref', 'text'], scroll: ['ref', 'direction'], tap: ['x', 'y'],
+    swipe: ['x1', 'y1', 'x2', 'y2', 'durationMs'], global_action: ['name'], wait: ['ms'],
+  };
+  requirePhone(a && Object.hasOwn(schema, a.type), '不支持的动作');
+  const fields = schema[a.type];
+  requirePhone(Object.keys(a).length === fields.length + 1 && fields.every(k => Object.hasOwn(a, k)), '动作参数无效');
+  requirePhone(a.type === 'wait' || p.confirmed === true, '改动操作须带 confirmed=true');
+  if ('ref' in a) requirePhone(snapshot.nodes.some(n => n.ref === a.ref && n.flags.enabled), '元素已失效');
+  if ('text' in a) requirePhone(typeof a.text === 'string' && a.text.length <= 2048, '输入文字无效');
+  if ('name' in a) requirePhone(['back', 'home', 'recents', 'notifications'].includes(a.name));
+  if ('direction' in a) requirePhone(['forward', 'backward'].includes(a.direction));
+  for (const k of fields.filter(k => /^(x|y|durationMs|ms)/.test(k))) requirePhone(Number.isSafeInteger(a[k]) && a[k] >= 0);
+  if ('durationMs' in a) requirePhone(a.durationMs >= 1 && a.durationMs <= 60000);
+  if ('ms' in a) requirePhone(a.ms <= 100000);
+  return a;
+}
 function point(frame, x, y) {
   requirePhone(Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0 && x < frame.width && y < frame.height, '坐标超出当前截图');
   return { x: Math.floor(x * frame.nativeWidth / frame.width), y: Math.floor(y * frame.nativeHeight / frame.height) };
 }
-function step(p, frame, tree, screen) {
-  requirePhone(!p.modifiers && !p.windowRef && (!p.deliveryMode || p.deliveryMode === 'foreground') && !p.screenIndex);
+function privateStep(p, frame) {
   switch (p.action) {
     case 'left_click':
     case 'left_click_drag': {
-      if (p.elementRef) {
-        const node = tree?.refs.get(p.elementRef);
-        requirePhone(p.action === 'left_click' && p.x === undefined && p.y === undefined &&
-          node && tree.id === p.observationId && tree.signature === screen.signature, '元素已失效，请重新获取界面树');
-        const b = node.bounds;
-        return { kind: 'tap', x: Math.floor(b.x + b.width / 2), y: Math.floor(b.y + b.height / 2) };
-      }
       requirePhone(frame && p.displayFrameId === frame.displayFrameId &&
-        (!p.refWidth || [frame.width, frame.referenceWidth].includes(p.refWidth)) &&
-        frame.signature === screen.signature, '截图已失效，请重新截图');
+        !p.elementRef, '截图已失效，请重新截图');
       const target = point(frame, p.x, p.y);
       if (p.action === 'left_click') return { kind: 'tap', ...target };
       const duration = p.durationMs ?? 350;
@@ -42,12 +54,6 @@ function step(p, frame, tree, screen) {
       requirePhone(typeof key === 'string', '仅支持返回、主页、回车、多任务');
       return { kind: 'key', key };
     }
-    case 'launch_app':
-      requirePhone(typeof p.app === 'string' && /^[a-zA-Z][\w]*(?:\.[a-zA-Z][\w]*)+$/.test(p.app) && p.app.length <= 200);
-      return { kind: 'open', app: p.app };
-    case 'type':
-      requirePhone(typeof p.text === 'string' && p.text.length > 0 && p.text.length <= 2048 && !p.elementRef);
-      return { kind: 'type', text: p.text };
     default: throw new PhoneError('设备不支持该动作');
   }
 }
@@ -79,10 +85,8 @@ export class Phone {
   }
   resetAccess() {
     this.epoch = randomUUID();
-    this.frames = new Map();
-    this.trees = new Map();
-    this.fresh = new Set();
-    this.windowGrant = undefined;
+    this.observation = undefined;
+    this.frame = undefined;
     this.approval = undefined;
     this.cancel = undefined;
     this.controller = undefined;
@@ -120,9 +124,10 @@ export class Phone {
     if (!t) return { phase: 'idle', activation };
     const { id: taskId, originRunId, intent, plan, completed, current, phase, owner, revision, intervention, summary, finalFrame } = t;
     return { taskId, originRunId, intent, plan, completed, current, phase, owner, revision, activation,
-      ...(phase !== 'awaiting_activation' && this.activation.confirmed && { windowRef: 'vivic-phone:' + taskId }),
+      ...(phase === 'running' && { nodeId: this.device.nodeId }),
       ...(t === this.task && this.device.state && { device: this.device.state }), ...(t.app && { app: t.app }),
-      ...(intervention && { intervention }), ...(summary && { summary }), ...(finalFrame && { finalFrame: true }),
+      ...(intervention && { intervention }), ...(t.otherNode && { explicitlyAllowedNode: t.otherNode }),
+      ...(t === this.task && this.approval && { confirmationRequired: this.approval.kind }), ...(summary && { summary }), ...(finalFrame && { finalFrame: true }),
       ...(t === this.task && this.approval?.card && { confirmation: { id: this.approval.id, card: this.approval.card } }) };
   }
   async startTask(t, guard = () => {}) {
@@ -142,46 +147,42 @@ export class Phone {
       throw error;
     }
   }
-  confirmActivation(t, accepted, version) {
+  async confirmActivation(t, accepted, version, rpc, check) {
     requirePhone(accepted === true && version === activationVersion, '请阅读当前风险提醒并明确确认启用');
     requirePhone(t === this.task && (t.phase === 'awaiting_activation' || t.phase === 'running' && t.activationWake), '首次启用入口已失效');
     if (t.phase === 'awaiting_activation') {
-      this.activation.confirm();
+      if (!t.enrolling) {
+        const guard = () => {
+          check();
+          requirePhone(t === this.task && t.phase === 'awaiting_activation', '启用请求已失效');
+        };
+        t.enrolling = (async () => {
+          await this.device.start();
+          guard();
+          await this.device.enrollment.enroll(this.device, rpc, guard);
+          guard();
+          this.activation.confirm();
+          this.device.enrolled = true;
+        })().finally(() => { delete t.enrolling; });
+      }
+      try { await t.enrolling; }
+      catch (error) { if (this.task === t && t.phase === 'awaiting_activation') await this.device.stop(); throw error; }
+      check();
+      if (t.activationWake) return t.activationWake;
       t.activationWake = { key: randomUUID() };
       t.phase = 'running';
       t.owner = 'agent';
       t.current = '正在准备虚拟平板';
       this.touch();
       this.event('started');
-      // Cold boot can outlast a Gateway request. Signal readiness or failure on the task.
       void this.startTask(t).catch(() => {});
     }
     return t.activationWake;
   }
   lockAgent() { requirePhone(this.task?.phase === 'running' && this.task.owner === 'agent', '虚拟平板已暂停助手访问'); }
-  grantWindow(ctx, taskId) {
-    const t = this.find(ctx, taskId);
-    this.lockAgent();
-    requirePhone(ctx.sessionId === t.sessionId && t.retiredRuns.has(ctx.runId), '请在原对话先查询虚拟平板任务状态');
-    this.windowGrant = { ref: randomUUID(), ctx: { sessionKey: t.sessionKey, sessionId: t.sessionId },
-      taskId, epoch: this.epoch, expires: Date.now() + 30000 };
-    return { windowRef: this.windowGrant.ref };
-  }
-  bindWindow(ref, sessionKey) {
-    const grant = this.windowGrant;
-    this.lockAgent();
-    requirePhone(grant && grant.ref === ref && grant.expires >= Date.now() &&
-      (!sessionKey || sessionKey === grant.ctx.sessionKey), '请在原对话用 get_window_state 选择虚拟平板任务窗口');
-    this.windowGrant = undefined;
-    return { ctx: grant.ctx, taskId: grant.taskId, epoch: grant.epoch };
-  }
-  checkBinding(binding) {
-    requirePhone(binding && binding.epoch === this.epoch, '请用 get_window_state 重新选择原对话的虚拟平板任务窗口');
-    this.find(binding.ctx, binding.taskId);
-    this.lockAgent();
-  }
-  protect(app, reason) {
-    const intervention = { id: randomUUID(), app: line(app), reason };
+  protect(app, reason, node = this.observation?.node || this.device.nodeId) {
+    delete this.task.otherNode;
+    const intervention = { id: randomUUID(), app: line(app), reason, nodeId: node };
     const t = this.task;
     this.resetAccess();
     t.owner = 'waiting_user';
@@ -213,82 +214,113 @@ export class Phone {
     this.busy = promise;
     return promise;
   }
-  async safeScreen(guard) {
-    const s = await this.device.inspect();
-    guard();
-    this.task.app = s.app;
-    if (s.sensitive) {
-      this.protect(s.app || '当前应用', 'login');
-      throw new PhoneError('需要用户在虚拟平板上完成验证');
-    }
-    return s;
-  }
-  async safeFrame(guard, options) {
-    const screen = await this.safeScreen(guard);
-    const frame = await this.device.screenshot(options);
-    guard();
-    const after = await this.safeScreen(guard);
-    requirePhone(after.signature === screen.signature, '画面正在变化，请重新截图');
-    return { ...frame, signature: after.signature, displayFrameId: randomUUID(), referenceWidth: options?.maxWidth };
-  }
-  snapshot(ctx, id, exec, options, guard) {
-    this.find(ctx, id);
+  async beforeMobile(ctx, p, check) {
+    const t = this.find(ctx);
     this.lockAgent();
-    requirePhone(!options.screenIndex, '虚拟平板只有一块屏幕');
-    return this.exclusive(async check => {
-      const f = await this.safeFrame(check, options);
-      const { base64, ...geometry } = f;
-      this.frames.set(exec, geometry);
-      this.fresh.add(exec);
-      this.task.current = '查看虚拟平板画面';
-      this.event('progress');
-      return publicFrame(f);
-    }, guard);
-  }
-  act(ctx, id, exec, params, guard) {
-    this.find(ctx, id);
-    this.lockAgent();
-    return this.exclusive(async check => {
-      const screen = await this.safeScreen(check);
-      if (params.action === 'get_accessibility_tree') {
-        requirePhone(!params.windowRef && !params.depth && !params.query, '仅支持当前虚拟平板的精简界面树');
-        const observationId = randomUUID();
-        const refs = new Map();
-        const elements = [];
-        for (const n of screen.nodes) {
-          if (!n.label && !n.clickable && !n.scrollable) continue;
-          if (elements.length >= Math.min(120, params.maxElements ?? 80)) break;
-          const elementRef = 'e' + elements.length;
-          refs.set(elementRef, n);
-          elements.push({ elementRef, role: n.role || 'View', label: n.label, bounds: n.bounds });
-        }
-        this.trees.set(exec, { id: observationId, refs, signature: screen.signature });
-        return { ok: true, details: { elementBoundsSpace: 'native-screen-pixels' },
-          observation: { kind: 'screen', observationId, elements } };
+    requirePhone(this.device.state === 'ready', '请等虚拟平板就绪后再观察');
+    requirePhone(ctx.sessionId === t.sessionId && t.retiredRuns.has(ctx.runId) && ctx.toolCallId, '请在原任务中先查询状态');
+    const node = p.node ?? this.device.nodeId;
+    requirePhone(node && (node === this.device.nodeId || node === t.otherNode), '只能操作专用平板。其他节点须由用户在原任务中明确指定');
+    requirePhone(!this.busy, '请等待上一次平板操作结束');
+    requirePhone(!this.approval, '请先在原对话完成确认卡');
+    if (p.action === 'act') {
+      requirePhone(!t.needsFreshFrame, '交还后请先用 mobile_ui.observe 获取专用平板的新截图');
+      const o = this.observation;
+      requirePhone(o && o.node === node && o.runId === ctx.runId && o.snapshot.snapshotId === p.snapshotId, '快照失效，请重新 observe');
+      const action = mobileAction(p, o.snapshot);
+      if (action.type === 'global_action' && action.name === 'notifications') {
+        this.protect(o.snapshot.package, 'verification_code');
+        throw new PhoneError('通知可能含验证码，需要用户介入');
       }
-      requirePhone(this.fresh.has(exec), '请先用 computer 截取当前虚拟平板画面');
-      requirePhone(!this.approval, '请在原对话完成待核对的确认卡');
-      const action = step(params, this.frames.get(exec), this.trees.get(exec), screen);
-      const kind = approvalKind(action, screen);
+      const kind = approvalKind(action, o.snapshot);
       if (kind) {
-        const f = await this.safeFrame(check);
-        requirePhone(f.signature === screen.signature, '目标已变化，请重新观察');
-        this.approval = { id: randomUUID(), action, kind, app: screen.app, signature: screen.signature, pixels: digest(f.base64) };
-        this.task.current = '等待核对' + labels[action.kind];
+        this.approval = { id: randomUUID(), action, kind, node, snapshotId: p.snapshotId, app: o.snapshot.package };
+        this.task.current = '等待核对平板操作';
         this.event('progress');
-        return { ok: false, details: { confirmationRequired: kind, app: screen.app, next: '调用 vivic_phone_task 的 confirm 生成回答卡，然后等待用户确认。' } };
+        throw new PhoneError('需要 ' + kind + ' 确认卡。调用 vivic_phone_task.confirm，然后等待用户');
       }
-      await this.perform(action, check);
-      return { ok: true, effect: 'unverifiable' };
-    }, guard);
+    } else requirePhone(p.action === 'observe', '只支持 observe 和 act');
+    this.observation = undefined;
+    this.frame = undefined;
+    const done = Promise.withResolvers();
+    const flight = { node, runId: ctx.runId, id: ctx.toolCallId, epoch: this.epoch, done };
+    this.mobileFlight = flight;
+    this.busy = done.promise;
+    // If a runner loses its result, retire the task instead of granting an overlapping lease.
+    flight.timer = setTimeout(() => {
+      if (this.task === t && t.phase === 'running') this.end('stopped');
+      this.clearFlight(flight);
+    }, 125000).unref();
+    try {
+      if (p.action === 'observe' && node === this.device.nodeId)
+        flight.before = await this.device.frameSignature(check);
+      check();
+      requirePhone(flight.epoch === this.epoch, '操作已中断');
+      this.touch();
+      return { node };
+    } catch (e) { this.clearFlight(flight); throw e; }
   }
-  async perform(action, check) {
-    this.frames.clear();
-    this.trees.clear();
-    this.task.current = labels[action.kind] + (action.app ? ' ' + action.app : '');
-    this.event('progress');
-    await this.device.perform(action, check);
+  clearFlight(f) {
+    if (this.mobileFlight !== f) return;
+    clearTimeout(f.timer);
+    this.mobileFlight = undefined;
+    this.busy = undefined;
+    f.done.resolve();
+  }
+  async mobileResult(ctx, value, check) {
+    const f = this.mobileFlight;
+    requirePhone(f && f.id === ctx.toolCallId && f.runId === ctx.runId,
+      this.approval ? '请查询 status 中的 confirmationRequired，然后生成确认卡，等待用户' :
+        this.task?.owner === 'waiting_user' ? '请等待用户完成介入' : '过期的工具结果已丢弃');
+    const guard = () => {
+      check();
+      this.find(ctx);
+      this.lockAgent();
+      requirePhone(this.mobileFlight === f && f.epoch === this.epoch, '控制权已改变，结果已丢弃');
+    };
+    try {
+      guard();
+      requirePhone(!value?.outcome || outcomes.has(value.outcome.code), '节点结果未知，请重新观察并核实');
+      if (value?.outcome?.code === 'secure_content') {
+        this.protect('当前应用', 'login', f.node); throw new PhoneError('需要用户介入');
+      }
+      const { snapshot, sensitive, app } = inspectSnapshot(value?.snapshot ?? value);
+      if (sensitive) { this.protect(app, sensitive, f.node); throw new PhoneError('需要用户在独占画面完成验证'); }
+      if (f.before) {
+        const frame = await this.device.privateScreenshot(guard);
+        guard();
+        if (frame.signature === f.before) {
+          this.frame = { ...frame, displayFrameId: randomUUID() };
+          delete this.task.needsFreshFrame;
+        }
+      }
+      this.task.app = app;
+      if (!value?.requiresReobserve) this.observation = { node: f.node, runId: f.runId, snapshot };
+      this.task.current = value?.outcome ? '已执行一步，请核实结果' : '查看平板界面';
+      this.event('progress');
+      // Only reconstruct known result fields. Never forward raw errors or duplicate unfiltered text blocks.
+      const details = value?.outcome ? { outcome: { code: value.outcome.code }, snapshot,
+        requiresReobserve: value.requiresReobserve === true } : snapshot;
+      const content = [{ type: 'text', text: JSON.stringify(details) }];
+      if (this.frame) content.push({ type: 'image', mimeType: 'image/jpeg', data: this.frame.base64 });
+      return { content, details };
+    } finally { this.clearFlight(f); }
+  }
+  selectOther(id) {
+    this.lockAgent();
+    requirePhone(!this.busy, '平板正在操作');
+    this.resetAccess();
+    this.task.otherNode = id;
+    this.event('control');
+    return this.status();
+  }
+  async currentFrame(check) {
+    const saved = this.frame;
+    requirePhone(saved, '请先用 mobile_ui.observe 获取已核验的平板画面');
+    const now = await this.device.privateScreenshot(check);
     check();
+    requirePhone(this.frame === saved && saved.signature === now.signature, '画面已变化，请重新 observe');
+    return saved;
   }
   taskAction(ctx, p, guard = () => {}) {
     guard();
@@ -334,10 +366,10 @@ export class Phone {
         break;
       }
       case 'finish': {
-        requirePhone(!this.approval && t.completed === t.plan.length, '请先完成计划与待确认动作');
+        requirePhone(!this.approval && !t.needsFreshFrame && t.completed === t.plan.length, '请先完成计划、重新观察及待确认动作');
         const summary = line(p.summary, 320);
         const epoch = this.epoch;
-        return this.exclusive(check => this.safeFrame(check), guard).then(frame => {
+        return this.exclusive(check => this.currentFrame(check), guard).then(frame => {
           guard();
           requirePhone(this.epoch === epoch, '操作已中断');
           t.finalFrame = publicFrame(frame);
@@ -350,11 +382,6 @@ export class Phone {
     }
     return this.status();
   }
-  closeExec(exec) {
-    this.fresh?.delete(exec);
-    this.frames?.delete(exec);
-    this.trees?.delete(exec);
-  }
   take(conn, interventionId) {
     const t = this.task;
     requirePhone(t?.phase === 'running', '虚拟平板尚未启用或任务已结束');
@@ -362,6 +389,7 @@ export class Phone {
     if (t.owner === 'waiting_user') requirePhone(t.intervention.id === interventionId, '介入入口已失效');
     const owner = t.owner === 'waiting_user' ? 'waiting_user' : 'user';
     this.resetAccess();
+    delete t.otherNode;
     this.controller = { conn, token: randomUUID() };
     t.owner = owner;
     this.touch();
@@ -382,6 +410,7 @@ export class Phone {
     requirePhone(t.owner === 'user' ? !interventionId : interventionId && interventionId === t.intervention?.id, '介入入口已失效');
     this.resetAccess();
     t.owner = 'agent';
+    t.needsFreshFrame = true;
     delete t.intervention;
     t.current = '等待助手重新截图';
     this.touch();
@@ -390,6 +419,7 @@ export class Phone {
   }
   privateFrame(token, check) {
     this.checkController(token);
+    requirePhone(!this.task.intervention || this.task.intervention.nodeId === this.device.nodeId, '请在指定的其他设备上直接完成介入');
     return this.exclusive(async guard => {
       const frame = await this.device.privateScreenshot(guard);
       guard();
@@ -400,26 +430,55 @@ export class Phone {
   }
   privateInput(token, p, check) {
     this.checkController(token);
-    // The human types on Android's own soft keyboard. No password or OTP is an Appium argument.
+    // The human types on Android's own soft keyboard. The private input channel accepts no credential strings.
     requirePhone(['left_click', 'left_click_drag', 'key'].includes(p.action) && p.text === undefined, '请直接使用虚拟平板画面上的键盘');
     requirePhone(this.controller.frame && p.displayFrameId === this.controller.frame.displayFrameId, '请刷新虚拟平板画面');
-    const action = step(p, this.controller.frame, null, {});
+    const action = privateStep(p, this.controller.frame);
     this.controller.frame = undefined;
     return this.exclusive(async guard => { await this.device.privatePerform(action, guard); return { ok: true }; }, check);
   }
-  watch(check) {
+  watch(check, rpc) {
     this.lockAgent();
-    return this.exclusive(async guard => publicFrame(await this.safeFrame(guard)), check);
+    return this.exclusive(async guard => {
+      const before = await this.device.frameSignature(guard);
+      guard();
+      if (this.frame?.signature === before) return publicFrame(this.frame);
+      requirePhone(!this.approval, '等待用户核对，暂缓刷新画面');
+      // Native observe advances the node's generation. Only refresh a changed image,
+      // and retire the old model references before requesting a new generation.
+      this.observation = undefined;
+      this.frame = undefined;
+      const r = await rpc('node.invoke', { nodeId: this.device.nodeId, command: 'mobile.ui.observe',
+        params: {}, idempotencyKey: randomUUID() });
+      guard();
+      requirePhone(r.ok, '节点暂时无法观察');
+      const s = inspectSnapshot(r.payload?.payload ?? JSON.parse(r.payload?.payloadJSON || 'null'));
+      if (s.sensitive) {
+        this.protect(s.app, s.sensitive, this.device.nodeId);
+        throw new PhoneError('需要用户在独占画面完成验证');
+      }
+      const after = await this.device.privateScreenshot(guard);
+      guard();
+      requirePhone(before === after.signature, '画面正在变化，请刷新');
+      this.frame = { ...after, displayFrameId: randomUUID() };
+      return publicFrame(this.frame);
+    }, check);
   }
-  approve(id, check) {
+  approve(id, check, rpc) {
     this.lockAgent();
     const a = this.approval;
     requirePhone(a?.card && id === a.id, '确认卡已失效');
     return this.exclusive(async guard => {
-      const f = await this.safeFrame(guard);
+      guard();
       this.approval = undefined;
-      requirePhone(f.signature === a.signature && digest(f.base64) === a.pixels, '画面已变化，请重新核对');
-      await this.perform(a.action, guard);
+      this.frame = undefined;
+      this.observation = undefined;
+      const r = await rpc('node.invoke', { nodeId: a.node, command: 'mobile.ui.act',
+        params: { snapshotId: a.snapshotId, action: a.action }, idempotencyKey: a.id });
+      guard();
+      const code = (r.payload?.payload ?? JSON.parse(r.payload?.payloadJSON || 'null'))?.code;
+      requirePhone(r.ok && ['completed', 'accepted_but_unverified'].includes(code),
+        '节点未证实动作成功，旧卡已失效。请重新观察，勿自动重放');
       this.event('approved');
       return { ok: true };
     }, check);
@@ -435,6 +494,7 @@ export class Phone {
   }
   end(phase) {
     this.resetAccess();
+    delete this.task.otherNode;
     delete this.task.intervention;
     this.task.phase = phase;
     this.task.current = { stopped: '已叫停', cancelled: '已取消', completed: '已完成' }[phase];
@@ -446,6 +506,7 @@ export class Phone {
     clearTimeout(this.timer);
     if (this.hasOpenTask) this.end('stopped');
     await this.device.stop();
+    if (this.mobileFlight) this.clearFlight(this.mobileFlight);
     await this.busy?.catch(() => {});
   }
 }

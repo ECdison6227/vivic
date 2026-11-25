@@ -1,88 +1,49 @@
-import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 
-// Use the XML and image libraries from the installed UiAutomator2 driver.
-const driver = createRequire(join(process.env.APPIUM_HOME || join(homedir(), '.appium'),
-  'node_modules/appium-uiautomator2-driver/package.json'));
-const authText = /验证码|动态口令|输入.{0,6}密码|人机验证|短信验证|一次性密码|one.time.?((pass)?code|password)|verification.?code|enter.{0,12}password|captcha|two.factor|\botp\b|otp[_-]?(code|input)/i;
-const pay = /支付|付款|购买|下单|订购|转账|确认订单|pay\b|buy\b|purchase|place order|checkout|subscribe/i;
-const send = /发送|发布|提交|分享|发帖|评论|寄出|send\b|submit|publish|post\b|share\b/i;
 export const digest = data => createHash('sha256').update(data).digest('hex');
+const payment = /支付|付款|购买|下单|订购|转账|确认订单|\b(pay|buy|purchase|checkout|subscribe)\b/i;
+const send = /发送|发布|提交|分享|发帖|评论|寄出|\b(send|submit|publish|post|share)\b/i;
 
-export function inspectScreen(xml) {
-  if (typeof xml !== 'string' || xml.length > 8_000_000 || /<!DOCTYPE/i.test(xml)) throw Error('界面树不可用');
-  const { DOMParser } = driver('@xmldom/xmldom');
-  const root = new DOMParser({ onError: () => { throw Error('界面树不可用'); } }).parseFromString(xml, 'application/xml');
-  if (root.documentElement.tagName !== 'hierarchy') throw Error('界面树不可用');
+export function inspectSnapshot(s) {
+  if (!s || typeof s.snapshotId !== 'string' || !s.snapshotId || !Array.isArray(s.nodes) ||
+      typeof s.package !== 'string' || !/^[a-zA-Z][\w.]{0,159}$/.test(s.package) ||
+      s.nodes.length === 0 || s.nodes.length > 2000) throw Error('需要新的语义观察');
+  const labels = [s.windowTitle || ''];
   const nodes = [];
-  let sensitive = false, hasLogin = false, hasAccountField = false;
-  let app = '';
-  for (const el of root.getElementsByTagName('*')) {
-    const get = key => el.getAttribute(key) || '';
-    const pkg = get('package');
-    if (!app && pkg && pkg !== 'com.android.systemui') app = pkg;
-    const label = get('content-desc') || get('text');
-    const id = get('resource-id');
-    const role = get('class').split('.').pop();
-    const description = [get('text'), get('content-desc'), id, get('hint')].join(' ');
-    if (get('password') === 'true' || authText.test(description) ||
-        (role === 'EditText' && /password|密码/i.test(description))) sensitive = true;
-    if (/^(登录|登入|登錄|sign in|log in)$/i.test(label.trim())) hasLogin = true;
-    if (role === 'EditText' && /账号|帐号|邮箱|手机|username|email|phone/i.test(description)) hasAccountField = true;
-    const bounds = /^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$/.exec(get('bounds'));
-    if (!bounds || get('displayed') === 'false') continue;
-    const [x, y, right, bottom] = bounds.slice(1).map(Number);
-    if (right <= x || bottom <= y) continue;
-    nodes.push({ role, label: label.slice(0, 180), id, pkg, clickable: get('clickable') === 'true',
-      focused: get('focused') === 'true', scrollable: get('scrollable') === 'true',
-      bounds: { x, y, width: right - x, height: bottom - y } });
+  for (const n of s.nodes) {
+    if (!n || typeof n.ref !== 'string' || !n.flags || !Array.isArray(n.bounds) || n.bounds.length !== 4 ||
+        !n.bounds.every(Number.isSafeInteger)) throw Error('语义观察格式无效');
+    labels.push([n.text, n.contentDescription, n.viewId].filter(Boolean).join(' '));
+    nodes.push(Object.fromEntries(['ref','parentRef','role','text','contentDescription','viewId','bounds','flags','actions']
+      .filter(k => k in n).map(k => [k, n[k]])));
   }
-  if (!nodes.length) throw Error('界面树不可用');
-  sensitive ||= hasLogin && hasAccountField;
-  return { app, sensitive, nodes: sensitive ? [] : nodes, signature: digest(xml) };
+  const label = labels.join('\n');
+  let sensitive;
+  if (/人机验证|captcha|verify.{0,12}human/i.test(label)) sensitive = 'captcha';
+  else if (/验证码|校验码|动态口令|短信验证|verification.?code|one.time.?code|two.factor|\botp\b|\b(?:your code|security code)\b|(?<!\d)\d{6}(?!\d)/i.test(label)) sensitive = 'verification_code';
+  else if (/\[redacted\]|密码|password|passcode/i.test(label)) sensitive = 'password';
+  else if (/扫码登录|扫码登入|请先登录|登录后继续|sign in to continue|log in to continue/i.test(label) ||
+      /(?:登录|登入|sign.?in|log.?in)/i.test(label) && nodes.some(n => n.flags.editable)) sensitive = 'login';
+  return { sensitive, app: s.package, snapshot: { snapshotId: s.snapshotId, package: s.package, windowTitle: s.windowTitle, nodes } };
 }
 
-export function hit(nodes, x, y) {
-  return nodes.filter(({ bounds: b }) => x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height);
-}
-
-// Unknown/custom controls can commit just as easily as labelled buttons.
-export function approvalKind(action, screen) {
-  if (action.kind === 'open' || (action.kind === 'key' && action.key !== 'enter')) return null;
-  const touched = action.kind === 'tap' || action.kind === 'swipe'
-    ? hit(screen.nodes, action.x, action.y) : screen.nodes.filter(n => n.focused);
-  const label = touched.map(n => n.label + ' ' + n.id).join(' ');
-  if (pay.test(label)) return 'payment';
-  if (send.test(label)) return 'send';
-  if ((action.kind === 'tap' || action.kind === 'key') && (!label.trim() || /确认|确定|继续|confirm|continue|\bok\b/i.test(label))) {
-    const visible = screen.nodes.map(n => n.label).join(' ');
-    if (pay.test(visible)) return 'payment';
-    if (send.test(visible)) return 'send';
-  }
-  // Standard Android list scrolling and editing the native search field have identifiable effects.
-  if (action.kind === 'swipe' && action.x === action.toX) {
-    const end = hit(screen.nodes, action.toX, action.toY);
-    if (touched.some(n => n.scrollable && ['ScrollView', 'ListView', 'RecyclerView'].includes(n.role) && end.includes(n))) return null;
-  }
-  if (['tap', 'type'].includes(action.kind) && !/[\r\n]/.test(action.text || '') &&
-      touched.some(n => n.role === 'EditText' && /:id\/search_src_text$/.test(n.id))) return null;
-  if (['com.android.settings', 'com.google.android.apps.nexuslauncher', 'com.android.launcher3'].includes(screen.app) &&
-      touched.length && touched.every(n => n.pkg === screen.app) && action.kind !== 'key') return null;
-  // Outside known OS navigation, a control (including a gesture or Enter) needs review.
+export function approvalKind(action, s) {
+  if (action.type === 'wait' || action.type === 'scroll' || action.type === 'global_action' && action.name !== 'notifications') return null;
+  const nodes = s.nodes.filter(n => n.ref === action.ref ||
+    action.type === 'tap' && n.bounds[0] <= action.x && action.x < n.bounds[2] && n.bounds[1] <= action.y && action.y < n.bounds[3]);
+  const text = nodes.map(n => [n.text, n.viewId, n.contentDescription].join(' ')).join(' ');
+  if (payment.test(text)) return 'payment';
+  if (send.test(text)) return 'send';
+  if (['com.android.settings', 'com.android.launcher3', 'com.google.android.apps.nexuslauncher'].includes(s.package) && action.type !== 'global_action') return null;
   return 'review';
 }
 
-export async function projectFrame(base64, { maxWidth = 1280, format = 'jpeg', quality = 0.82 } = {}) {
-  const sharp = driver('sharp');
-  const input = Buffer.from(base64, 'base64');
-  const bitmap = sharp(input, { limitInputPixels: 12_000_000 });
-  const native = await bitmap.metadata();
-  const limit = Math.min(1920, Math.max(1, maxWidth));
-  bitmap.resize({ width: limit, height: limit, fit: 'inside', withoutEnlargement: true });
-  const encoded = format === 'png' ? bitmap.png() : bitmap.jpeg({ quality: Math.max(1, Math.min(100, Math.round(quality * 100))) });
-  const { data, info } = await encoded.toBuffer({ resolveWithObject: true });
-  return { format, base64: data.toString('base64'), width: info.width, height: info.height,
-    nativeWidth: native.width, nativeHeight: native.height, capturedAtMs: Date.now() };
+export async function projectFrame(raw) {
+  const { getImageMetadata, resizeToJpeg } = await import('openclaw/plugin-sdk/media-runtime');
+  const native = await getImageMetadata(raw);
+  if (!native?.width || !native.height || native.width * native.height > 12000000) throw Error('画面无效');
+  const jpeg = await resizeToJpeg({ buffer: raw, maxSide: 1280, quality: 82, withoutEnlargement: true });
+  const { width, height } = await getImageMetadata(jpeg);
+  return { format: 'jpeg', base64: jpeg.toString('base64'), width, height, nativeWidth: native.width,
+    nativeHeight: native.height, capturedAtMs: Date.now(), signature: digest(raw) };
 }

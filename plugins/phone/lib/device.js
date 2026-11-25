@@ -1,20 +1,22 @@
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { mkdir, access, readFile, realpath } from 'node:fs/promises';
+import { mkdir, readFile, realpath, copyFile, writeFile } from 'node:fs/promises';
+import { constants, createReadStream } from 'node:fs';
+import { createHash, randomUUID, X509Certificate } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
 import { setTimeout as pause } from 'node:timers/promises';
-import { inspectScreen, projectFrame } from './screen.js';
-import { automationLocale, timeZone, prepareGuest, verifyInputAndTime, quietUpdateChannels } from './android-profile.js';
+import { digest, projectFrame } from './screen.js';
+import { timeZone, hasSimplifiedChineseLocale, prepareGuest, quietUpdateChannels } from './android-profile.js';
 
 const exec = promisify(execFile);
 const name = 'vivic-tablet-agent';
-const serial = 'emulator-5580';
-const image = 'system-images;android-35;google_apis_playstore_tablet;arm64-v8a';
-const origin = 'http://127.0.0.1:4731';
-const elementKey = 'element-6066-11e4-a52e-4f735466cecf';
+const serial = '127.0.0.1:5661';
+export const appPackage = 'top.edsionc.vivic.debug';
+const service = appPackage + '/ai.openclaw.app.accessibility.OpenClawAccessibilityService';
+
 const keys = { back: 4, home: 3, enter: 66, recent: 187 };
 
 async function requireFree(port) {
@@ -25,24 +27,19 @@ async function requireFree(port) {
   });
 }
 
-async function request(path, method, data, signal) {
-  const r = await fetch(origin + path, { method, redirect: 'error', signal,
-    headers: { 'Content-Type': 'application/json' }, body: data === undefined ? undefined : JSON.stringify(data) });
-  const json = await r.json();
-  if (!r.ok || json.value?.error) throw Error('虚拟平板驱动未完成操作');
-  return json.value;
-}
-
 export class AndroidDevice {
-  constructor(directory) {
+  constructor(directory, gatewayPort, tls = false, certPath) {
+    this.gatewayPort = gatewayPort;
+    this.tls = tls;
+    this.certPath = certPath;
+    this.apk = join(homedir(), 'PROJECTS/vivic/lab/openclaw-src/apps/android/app/build/outputs/apk/thirdParty/debug/vivic-2026.11.7-debug-thirdParty-debug.apk');
     const sdk = process.env.ANDROID_HOME || join(homedir(), 'android/sdk');
     const android = join(directory, 'android');
     this.avds = join(android, 'avd');
     this.env = { ...process.env, ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk, ANDROID_USER_HOME: android,
       ANDROID_EMULATOR_HOME: android, ANDROID_AVD_HOME: this.avds, ANDROID_ADB_SERVER_PORT: '5041',
       ANDROID_ADB_SERVER_ADDRESS: '127.0.0.1', ADB_SERVER_SOCKET: 'tcp:127.0.0.1:5041',
-      JAVA_HOME: process.env.JAVA_HOME || join(homedir(), '.local/jdk/jdk-21.0.13.1+2/Contents/Home'),
-      APPIUM_HOME: process.env.APPIUM_HOME || join(homedir(), '.appium') };
+      ADB_LOCAL_TRANSPORT_MAX_PORT: '1', ADB_MDNS_AUTO_CONNECT: '0' };
     this.sdk = sdk;
     this.adb = join(sdk, 'platform-tools/adb');
     this.children = new Set();
@@ -50,31 +47,27 @@ export class AndroidDevice {
 
   get state() {
     if (this.stopping) return 'stopping';
+    if (this.starting) return 'starting';
     if (this.session && !this.life.signal.aborted) return 'ready';
-    return this.starting ? 'starting' : 'off';
+    return 'off';
   }
 
   async provision() {
     const directory = join(this.avds, name + '.avd');
     const config = join(directory, 'config.ini');
     await mkdir(this.avds, { recursive: true, mode: 0o700 });
-    try { await access(config); }
-    catch {
-      const manager = join(this.sdk, 'cmdline-tools/latest/bin/avdmanager');
-      // No --force: an existing or partially provisioned device is never overwritten.
-      await new Promise((resolve, reject) => {
-        const p = spawn(manager, ['create', 'avd', '-n', name, '-k', image, '-d', 'pixel_tablet'],
-          { env: this.env, stdio: ['pipe', 'ignore', 'ignore'], timeout: 30000 });
-        p.stdin.on('error', () => {});
-        p.stdin.end('no\n');
-        p.once('error', reject);
-        p.once('exit', code => code === 0 ? resolve() : reject(Error('专用虚拟平板创建失败')));
-      });
-    }
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const expected = join(await realpath(this.avds), name + '.avd');
+    if (await realpath(directory) !== expected) throw Error('专用虚拟平板路径不匹配');
+    // Published Android SDK Pixel Tablet hardware profile, with no host-specific paths.
+    try { await copyFile(new URL('./pixel-tablet.ini', import.meta.url), config, constants.COPYFILE_EXCL); }
+    catch (e) { if (e.code !== 'EEXIST') throw e; }
+    try { await writeFile(join(this.avds, name + '.ini'), 'avd.ini.encoding=UTF-8\npath=' + expected +
+      '\npath.rel=avd/' + name + '.avd\ntarget=android-35\n', { flag: 'wx', mode: 0o600 }); }
+    catch (e) { if (e.code !== 'EEXIST') throw e; }
     const pointer = await readFile(join(this.avds, name + '.ini'), 'utf8');
     const target = /^path\s*=\s*(.+)$/m.exec(pointer)?.[1].trim();
     const ini = await readFile(config, 'utf8');
-    const expected = join(await realpath(this.avds), name + '.avd');
     if (!target || await realpath(target) !== expected || await realpath(directory) !== expected ||
         !/^hw\.device\.name\s*=\s*pixel_tablet\s*$/m.test(ini) ||
         !/^image\.sysdir\.1\s*=\s*system-images\/android-35\/google_apis_playstore_tablet\/arm64-v8a\/?\s*$/m.test(ini))
@@ -90,7 +83,7 @@ export class AndroidDevice {
     exited.then(() => {
       this.children.delete(child);
       this.life?.abort();
-      // One failed component retires the other two as well.
+      // A failed component retires its sibling.
       for (const other of this.children) if (other.p.connected) other.p.disconnect();
     });
     return p;
@@ -100,10 +93,10 @@ export class AndroidDevice {
     const life = this.life = new AbortController();
     await this.provision();
     // Refuse occupied endpoints instead of attaching to another emulator or server.
-    for (const port of [5041, 5580, 5581, 8556, 4731, 8217]) await requireFree(port);
+    for (const port of [5041, 5660, 5661, 8556]) await requireFree(port);
     life.signal.throwIfAborted();
     const bootSignal = AbortSignal.any([life.signal, AbortSignal.timeout(180000)]);
-    this.child(this.adb, ['-P', '5041', 'nodaemon', 'server']);
+    this.child(this.adb, ['-L', 'tcp:127.0.0.1:5041', 'nodaemon', 'server']);
     const adbRead = async (args, timeout = 4000) => (await exec(this.adb, ['-P', '5041', ...args],
       { env: this.env, timeout, signal: bootSignal, maxBuffer: 1024 * 1024 })).stdout.trim();
     // Wait for the owned daemon without invoking a client that might auto-start another daemon.
@@ -114,11 +107,15 @@ export class AndroidDevice {
       s.once('error', () => resolve(false));
     });
     while (!(await portReady(5041))) await pause(200, undefined, { signal: bootSignal });
-    this.child(join(this.sdk, 'emulator/emulator'), ['-avd', name, '-port', '5580', '-no-window',
-      '-no-audio', '-no-boot-anim', '-no-snapshot', '-timezone', timeZone, '-grpc', '8556', '-grpc-use-jwt']);
+    this.child(join(this.sdk, 'emulator/emulator'), ['-avd', name, '-ports', '5660,5661', '-no-window',
+      '-no-audio', '-no-boot-anim', '-no-snapshot', '-timezone', timeZone, '-change-locale', 'zh-CN', '-grpc', '8556', '-grpc-use-jwt']);
+    // With an explicit port pair outside normal discovery, attach only our own daemon and transport.
+    while (!/^(?:already )?connected to 127\.0\.0\.1:5661$/.test(await adbRead(['connect', serial]).catch(() => '')))
+      await pause(500, undefined, { signal: bootSignal });
     for (;;) {
       bootSignal.throwIfAborted();
-      if (await adbRead(['-s', serial, 'shell', 'getprop', 'sys.boot_completed']).catch(() => '') === '1') break;
+      if (await adbRead(['-s', serial, 'shell', 'getprop', 'sys.boot_completed']).catch(() => '') === '1' &&
+          hasSimplifiedChineseLocale(await adbRead(['-s', serial, 'shell', 'am', 'get-config']).catch(() => ''))) break;
       await pause(500, undefined, { signal: bootSignal });
     }
     if (await adbRead(['-s', serial, 'shell', 'getprop', 'ro.boot.qemu.avd_name']) !== name || !(await portReady(8556)))
@@ -127,32 +124,102 @@ export class AndroidDevice {
     const smallestWidth = /\bsw(\d+)dp\b/.exec(await shell(['am', 'get-config']));
     if (!smallestWidth || Number(smallestWidth[1]) < 600) throw Error('安卓未报告平板尺寸');
     await prepareGuest(shell);
-    this.child('appium', ['server', '--address', '127.0.0.1', '--port', '4731', '--log-level', 'error']);
-    while (!(await request('/status', 'GET', undefined, bootSignal).catch(() => null))?.ready)
-      await pause(250, undefined, { signal: bootSignal });
-    bootSignal.throwIfAborted();
-    await this.startSession(shell, bootSignal);
+    const hash = createHash('sha256');
+    for await (const chunk of createReadStream(this.apk)) hash.update(chunk);
+    const expectedHash = hash.digest('hex');
+    const installedHash = async () => {
+      const packages = await shell(['pm', 'list', 'packages', '--user', '0', appPackage]);
+      if (!packages.split('\n').includes('package:' + appPackage)) return undefined;
+      const path = /^package:(\/data\/app\/[\w/.=+~-]+\/base\.apk)$/m.exec(await shell(['pm', 'path', appPackage]))?.[1];
+      return path && (await shell(['sha256sum', path])).split(/\s/)[0];
+    };
+    if (await installedHash() !== expectedHash) {
+      await exec(this.adb, ['-P', '5041', '-s', serial, 'install', '-r', '-t', this.apk],
+        { env: this.env, timeout: 90000, signal: bootSignal });
+      if (await installedHash() !== expectedHash) throw Error('Vivic APK 校验失败');
+    }
+    await adbRead(['-s', serial, 'reverse', 'tcp:' + this.gatewayPort, 'tcp:' + this.gatewayPort]);
+    if (this.enrolled) {
+      await this.connectApp();
+      // The debug receiver writes this receipt only after its authenticated session connects.
+      const result = 'cache/voice_e2e_result.json';
+      const read = ['run-as ' + appPackage + " sh -c 'if test -f " + result + '; then cat ' + result + "; fi'"];
+      for (let i = 0; ; i++) {
+        const receipt = await shell(read);
+        if (receipt) {
+          const r = JSON.parse(receipt);
+          if (r.mode !== 'connect' || r.connected !== true || r.ok !== true) throw Error('专用节点重连失败');
+          break;
+        }
+        if (i === 65) throw Error('专用节点重连超时');
+        await pause(500, undefined, { signal: bootSignal });
+      }
+    }
+    this.session = true;
   }
 
-  async startSession(shell, bootSignal) {
-    const session = await request('/session', 'POST', { capabilities: { alwaysMatch: {
-      platformName: 'Android', 'appium:automationName': 'UiAutomator2', 'appium:udid': serial,
-      'appium:deviceName': name, 'appium:adbPort': 5041, 'appium:suppressKillServer': true,
-      'appium:systemPort': 8217, 'appium:noReset': true,
-      'appium:autoLaunch': false, 'appium:skipLogcatCapture': true, 'appium:newCommandTimeout': 0,
-      'appium:printPageSourceOnFindFailure': false,
-      ...automationLocale, 'appium:timeZone': timeZone,
-    }, firstMatch: [{}] } }, bootSignal);
-    if (!session?.sessionId) throw Error('虚拟平板会话未启动');
-    await verifyInputAndTime(shell);
-    const webdriver = (path, method, data) => request('/session/' + encodeURIComponent(session.sessionId) + path,
-      method, data, bootSignal);
-    await quietUpdateChannels(shell, webdriver);
-    this.session = session.sessionId;
+  async connectApp(token, fingerprint) {
+    const adb = args => this.privateAdb(['shell', ...args], () => {});
+    if (token && this.tls) {
+      const pin = fingerprint || new X509Certificate(await readFile(this.certPath)).fingerprint256;
+      const hex = pin.replace(/^sha256:/i, '').replaceAll(':', '').toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(hex)) throw Error('网关证书指纹无效');
+      await adb(['am', 'force-stop', '--user', '0', appPackage]);
+      await this.writePreference('gateway.tls.manual|127.0.0.1|' + this.gatewayPort, 'string', hex);
+    }
+    await adb(['run-as', appPackage, 'rm', '-f', 'cache/voice_e2e_result.json']);
+    await adb(['am', 'start', '-W', '-n', appPackage + '/ai.openclaw.app.MainActivity']);
+    // Same-UID, signature-protected connect mode of the supplied debug APK.
+    // The one-time bearer enters the guest on stdin, never a host argv or tool result.
+    const cmd = 'read -r bootstrap; run-as ' + appPackage + ' am broadcast --user 0 -a ' + appPackage +
+      '.RUN_VOICE_E2E -n ' + appPackage + '/ai.openclaw.app.VoiceE2eReceiver --es mode connect ' +
+      '--es host 127.0.0.1 --ei port ' + this.gatewayPort + ' --ez tls ' + this.tls +
+      (token ? ' --es bootstrapToken "$bootstrap"' : '');
+    await new Promise((resolve, reject) => {
+      const child = spawn(this.adb, ['-P', '5041', '-s', serial, 'shell', '-T', cmd],
+        { env: this.env, signal: this.life.signal, timeout: 15000, stdio: ['pipe', 'ignore', 'ignore'] });
+      child.stdin.on('error', () => {});
+      child.stdin.end((token || '') + '\n');
+      child.once('error', reject);
+      child.once('exit', code => code === 0 ? resolve() : reject(Error('节点连接请求失败')));
+    });
+  }
+
+  // Keys and values originate exclusively from the local control switch or authenticated TLS metadata.
+  async writePreference(key, type, value) {
+    if (!(key === 'mobileUi.accessibilityControl.enabled' && type === 'boolean' && value === 'true' ||
+        key === 'gateway.tls.manual|127.0.0.1|' + this.gatewayPort && type === 'string' && /^[0-9a-f]{64}$/.test(value)))
+      throw Error('无效的应用设置');
+    const name = key.replaceAll('.', '[.]');
+    const element = type === 'boolean' ? '<boolean name="' + key + '" value="true" />' : '<string name="' + key + '">' + value + '</string>';
+    const old = type === 'boolean' ? ' value="[^"]*"[[:space:]]*/>' : '>[^<]*</string>';
+    const edit = 'set -e; umask 077; mkdir -p shared_prefs; f=shared_prefs/openclaw.node.xml; ' +
+      'if [ ! -f "$f" ]; then echo "<map></map>" > "$f"; fi; ' +
+      "sed 's@<map[[:space:]]*/>@<map></map>@; s@<" + type + ' name="' + name + '"' + old + '@@; s@</map>@' +
+      element + "</map>@' \"$f\" > \"$f.new\"; grep -Fq '" + element + "' \"$f.new\" && mv \"$f.new\" \"$f\"";
+    const quoted = "'" + edit.replaceAll("'", "'\\''") + "'";
+    await this.privateAdb(['shell', 'run-as ' + appPackage + ' sh -c ' + quoted], () => {});
+  }
+
+  async enableControl() {
+    const shell = async args => (await this.privateAdb(['shell', ...args], () => {})).toString().trim();
+    await shell(['am', 'force-stop', '--user', '0', appPackage]);
+    // Change only the same boolean used by Settings > Control other apps, while the app is stopped.
+    await this.writePreference('mobileUi.accessibilityControl.enabled', 'boolean', 'true');
+    await shell(['cmd', 'appops', 'set', appPackage, 'ACCESS_RESTRICTED_SETTINGS', 'allow']);
+    await shell(['pm', 'enable', '--user', '0', service]);
+    const current = await shell(['settings', '--user', '0', 'get', 'secure', 'enabled_accessibility_services']);
+    const components = current === 'null' || !current ? [] : current.split(':');
+    if (!components.every(s => /^[a-zA-Z0-9_.$/]+$/.test(s))) throw Error('无障碍服务清单格式无效');
+    if (!components.includes(service)) await shell(['settings', '--user', '0', 'put', 'secure',
+      'enabled_accessibility_services', [...components, service].join(':')]);
+    await shell(['settings', '--user', '0', 'put', 'secure', 'accessibility_enabled', '1']);
+    await this.connectApp();
   }
 
   async start() {
     if (this.stopping) await this.stopping;
+    if (this.starting) return this.starting;
     if (this.session && !this.life.signal.aborted) return;
     if (!this.starting) {
       this.starting = (async () => {
@@ -163,6 +230,14 @@ export class AndroidDevice {
       })().finally(() => { this.starting = undefined; });
     }
     await this.starting;
+  }
+
+  async quietUpdates(call, guard) {
+    const shell = async args => (await this.privateAdb(['shell', ...args], guard)).toString().trim();
+    await quietUpdateChannels(shell, async (command, params) => {
+      const response = await call('node.invoke', { nodeId: this.nodeId, command, params, idempotencyKey: randomUUID() });
+      return response.payload ?? JSON.parse(response.payloadJSON || 'null');
+    });
   }
 
   async shutdown() {
@@ -185,20 +260,6 @@ export class AndroidDevice {
     await this.stopping;
   }
 
-  async command(path, method = 'GET', data) {
-    if (!this.session || this.life.signal.aborted) throw Error('虚拟平板会话失效');
-    try {
-      return await request('/session/' + encodeURIComponent(this.session) + path, method, data,
-        AbortSignal.any([this.life.signal, AbortSignal.timeout(15000)]));
-    } catch {
-      // A transport timeout has unknown effects. Retire the driver and guest before handing over.
-      await this.stop();
-      throw Error('虚拟平板操作未完成，设备已停止');
-    }
-  }
-
-  async inspect() { return inspectScreen(await this.command('/source')); }
-  async screenshot(options) { return projectFrame(await this.command('/screenshot'), options); }
   async privateAdb(args, guard) {
     guard();
     try {
@@ -207,12 +268,16 @@ export class AndroidDevice {
       });
       return result.stdout;
     } catch {
-      await this.stop();
-      throw Error('虚拟平板独占操作已中断');
+      this.life?.abort();
+      void this.shutdown();
+      throw Error('虚拟平板设备操作已中断');
     }
   }
   async privateScreenshot(guard) {
     return projectFrame(await this.privateAdb(['exec-out', 'screencap', '-p'], guard));
+  }
+  async frameSignature(guard) {
+    return digest(await this.privateAdb(['exec-out', 'screencap', '-p'], guard));
   }
   async privatePerform(a, guard) {
     let args;
@@ -221,31 +286,5 @@ export class AndroidDevice {
     else if (a.kind === 'key') args = ['keyevent', keys[a.key]];
     else throw Error('独占会话仅接受触控与系统按键');
     await this.privateAdb(['shell', 'input', ...args.map(String)], guard);
-  }
-  async perform(a, guard) {
-    const mobile = (name, args) => this.command('/execute/sync', 'POST', { script: 'mobile: ' + name, args: [args] });
-    guard();
-    switch (a.kind) {
-      case 'tap': return mobile('clickGesture', { x: a.x, y: a.y });
-      case 'open': return mobile('activateApp', { appId: a.app });
-      case 'key': return mobile('pressKey', { keycode: keys[a.key] });
-      case 'type': {
-        const el = await this.command('/element/active');
-        if (!el?.[elementKey]) throw Error('请先点选输入框');
-        guard();
-        // Android's input text command interprets literal "%s" as a space. Preserve it via WebDriver.
-        if (a.text.includes('%s'))
-          return this.command('/element/' + encodeURIComponent(el[elementKey]) + '/value', 'POST', { text: a.text });
-        if (await mobile('type', { text: a.text }) !== true) throw Error('虚拟平板输入法未接收文字');
-        return;
-      }
-      case 'swipe': return this.command('/actions', 'POST', { actions: [
-        { type: 'pointer', id: 'finger', parameters: { pointerType: 'touch' }, actions: [
-          { type: 'pointerMove', duration: 0, x: a.x, y: a.y }, { type: 'pointerDown', button: 0 },
-          { type: 'pointerMove', duration: a.duration, x: a.toX, y: a.toY }, { type: 'pointerUp', button: 0 },
-        ] },
-      ] });
-      default: throw Error('虚拟平板动作无效');
-    }
   }
 }

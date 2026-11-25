@@ -2,9 +2,6 @@
   "id": "vivic-phone",
   "name": "Vivic 虚拟平板",
   "description": "在用户和助手之间交接专用虚拟平板",
-  "categories": [
-    "computer-use"
-  ],
   "activation": {
     "onStartup": true
   },
@@ -14,6 +11,11 @@
     ],
     "tools": [
       "vivic_phone_task"
+    ],
+    "agentToolResultMiddleware": [
+      "openclaw",
+      "codex",
+      "agentsapi"
     ]
   },
   "configSchema": {

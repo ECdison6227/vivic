@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { dispatchGatewayMethod } from 'openclaw/plugin-sdk/gateway-method-runtime';
+import { eligible, validId } from './enrollment.js';
 import { requirePhone } from './control.js';
 import { readJson, safeError, sendJson } from './transport.js';
 
@@ -72,15 +73,24 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     requirePhone(p.taskId === t.id && t === phone.task && t.phase === 'running', '任务入口已失效');
   };
   method('status', (phone, t) => phone.status(t));
-  method('confirmActivation', async (phone, t, p) => {
-    const notice = phone.confirmActivation(t, p.accepted, p.version);
+  method('confirmActivation', async (phone, t, p, c) => {
+    const notice = await phone.confirmActivation(t, p.accepted, p.version, dispatch, c.check);
     await wake(t, notice, '用户已阅读第三方账号风险提醒并启用虚拟平板。请查询原任务 ' + t.id + ' 的状态，设备就绪后获取新截图继续。');
     return phone.status(t);
+  });
+  method('allowNode', async (phone, t, p, c) => {
+    active(phone, t, p);
+    requirePhone(validId(p.nodeId) && p.confirmed === true, '请明确指定配对节点的完整 ID');
+    const r = await dispatch('node.describe', { nodeId: p.nodeId });
+    c.check();
+    active(phone, t, p);
+    requirePhone(r.ok && r.payload?.nodeId === p.nodeId && eligible(r.payload), '指定节点不支持 mobile_ui');
+    return phone.selectOther(p.nodeId);
   });
   method('frame', (phone, t, p, c) => {
     if (t.phase === 'completed' && t.finalFrame) return t.finalFrame;
     active(phone, t, p);
-    return phone.watch(c.check);
+    return phone.watch(c.check, dispatch);
   });
   method('takeover', async (phone, t, p, c) => {
     active(phone, t, p);
@@ -131,7 +141,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
       drop();
       t.resume = { conn: c.conn, id: p.interventionId, intervention, epoch: phone.epoch, key: randomUUID() };
     }
-    await wake(t, t.resume, '用户已交还虚拟平板。请查询虚拟平板任务 ' + t.id + '，用 get_window_state 和原任务的 windowRef 重新获取虚拟平板截图，再继续。');
+    await wake(t, t.resume, '用户已交还虚拟平板。请查询虚拟平板任务 ' + t.id + '，重新调用 mobile_ui.observe 获取平板状态，再继续。');
     return phone.status(t);
   }
   method('release', (phone, t, p, c) => resume(phone, t, p, c, false));
@@ -139,10 +149,10 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
   method('confirm', async (phone, t, p, c) => {
     active(phone, t, p);
     if (!t.approved || t.approved.id !== p.confirmationId || t.approved.epoch !== phone.epoch) {
-      await phone.approve(p.confirmationId, c.check);
+      await phone.approve(p.confirmationId, c.check, dispatch);
       t.approved = { id: p.confirmationId, epoch: phone.epoch, key: randomUUID() };
     }
-    await wake(t, t.approved, '用户已确认，虚拟平板已执行核对的动作。请查询任务 ' + t.id + '，用 get_window_state 和原任务的 windowRef 截图核实结果。');
+    await wake(t, t.approved, '用户已确认，虚拟平板已执行核对的动作。请查询任务 ' + t.id + '，用 mobile_ui.observe 核实结果。');
     return { ok: true };
   });
   async function terminate(phone, t, p, c, cancel) {
