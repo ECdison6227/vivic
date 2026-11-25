@@ -1,8 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { approvalKind, inspectSnapshot } from './screen.js';
+import { approvalKind, inspectSnapshot, transactionEvidence } from './screen.js';
+import { NodePermits } from './node-policy.js';
 import { activationNotice, activationVersion } from './activation.js';
 
 export class PhoneError extends Error {}
+export class ChangedConfirmation extends PhoneError {
+  constructor() { super('页面已变化，旧卡失效，请重新观察并确认'); }
+}
 export function requirePhone(value, message = '参数无效') { if (!value) throw new PhoneError(message); }
 export function line(s, max = 160) {
   requirePhone(typeof s === 'string' && s.trim() && s.length <= max && !/[\x00-\x1f`|]/.test(s));
@@ -65,6 +69,7 @@ export class Phone {
     this.emit = emit;
     this.idleMs = idleMinutes * 60000;
     this.history = new Map();
+    this.permits = new NodePermits();
   }
   get hasOpenTask() {
     return ['running', 'starting', 'awaiting_activation'].includes(this.task?.phase);
@@ -92,6 +97,7 @@ export class Phone {
     this.observation = undefined;
     this.frame = undefined;
     this.approval = undefined;
+    this.confirmReservation = undefined;
     this.cancel = undefined;
     this.controller = undefined;
   }
@@ -102,11 +108,12 @@ export class Phone {
     requirePhone(Array.isArray(p.plan) && p.plan.length >= 1 && p.plan.length <= 24);
     const intent = line(p.intent), plan = p.plan.map(x => line(x));
     this.resetAccess();
+    for (const previous of this.history.values()) delete previous.finalFrame;
     clearTimeout(this.timer);
     const enabled = this.activation.confirmed;
     this.task = { id: randomUUID(), life: new AbortController(), sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId, originRunId: ctx.runId,
       retiredRuns: new Set([ctx.runId]), intent, plan, completed: 0, current: enabled ? '正在准备虚拟平板' : '等待用户确认首次启用',
-      phase: enabled ? 'running' : 'awaiting_activation', owner: enabled ? 'agent' : 'waiting_user', revision: 0 };
+      phase: enabled ? 'starting' : 'awaiting_activation', owner: enabled ? 'agent' : 'waiting_user', revision: 0 };
     this.history.set(this.task.id, this.task);
     if (this.history.size > 16) this.history.delete(this.history.keys().next().value);
     if (enabled) this.touch();
@@ -149,7 +156,7 @@ export class Phone {
     return this.status(t ?? null);
   }
   status(t = this.task) {
-    const status = t?.phase === 'starting' ? 'starting' : this.activation.confirmed ? 'confirmed' : 'required';
+    const status = this.activation.confirmed ? 'confirmed' : t?.phase === 'starting' ? 'starting' : 'required';
     const activation = { status, version: activationVersion, ...(status === 'required' && { notice: activationNotice }) };
     if (!t) return { phase: 'idle', activation };
     const { id: taskId, originRunId, intent, plan, completed, current, phase, owner, revision, intervention, summary, finalFrame } = t;
@@ -165,10 +172,16 @@ export class Phone {
   }
   async startTask(t, guard = () => {}) {
     try {
-      requirePhone(this.activation.confirmed && t === this.task && t.phase === 'running', '请先确认启用虚拟平板');
+      requirePhone(this.activation.confirmed && t === this.task && t.phase === 'starting', '请先确认启用虚拟平板');
+      const current = () => { guard(); t.life.signal.throwIfAborted(); requirePhone(t === this.task && t.phase === 'starting', '任务入口已失效'); };
+      await this.busy?.catch(() => {});
+      current();
       await this.device.start();
-      guard();
-      requirePhone(t === this.task && t.phase === 'running', '任务入口已失效');
+      current();
+      const rpc = (method, params) => this.rpc(method, params, t.life.signal);
+      await this.device.resetDesktop(current, () => this.nodeValue(rpc, this.device.nodeId, 'mobile.ui.observe', {}, current));
+      current();
+      t.phase = 'running';
       this.touch();
       if (t.owner === 'agent') {
         t.current = '虚拟平板已就绪';
@@ -176,13 +189,13 @@ export class Phone {
       }
       return this.status(t);
     } catch (error) {
-      if (t === this.task && t.phase === 'running') this.end('stopped');
+      if (t === this.task && t.phase === 'starting') this.end('stopped');
       throw error;
     }
   }
   acceptActivation(t, accepted, version) {
     requirePhone(accepted === true && version === activationVersion, '请阅读当前风险提醒并明确确认启用');
-    requirePhone(t === this.task && (['awaiting_activation','starting'].includes(t.phase) ||
+    requirePhone(t === this.task && (t.phase === 'awaiting_activation' || t.phase === 'starting' && t.startup ||
       t.phase === 'running' && t.startup), '首次启用入口已失效');
     if (t.phase !== 'awaiting_activation') return false;
     t.phase = 'starting';
@@ -198,7 +211,10 @@ export class Phone {
     guard();
     await this.device.start();
     guard();
-    await this.device.enrollment.enroll(this.device, rpc, guard);
+    await this.device.enrollment.enroll(this.device, (method, params) => method === 'node.invoke' ?
+      this.permits.dispatch(rpc, params, guard) : rpc(method, params), guard);
+    guard();
+    await this.device.resetDesktop(guard, () => this.nodeValue(rpc, this.device.nodeId, 'mobile.ui.observe', {}, guard));
     guard();
     try { this.activation.confirm(); }
     catch { throw new PhoneError('设备已配对，但无法保存本机启用记录，请检查状态目录权限和剩余空间'); }
@@ -251,10 +267,51 @@ export class Phone {
     this.deviceWork = promise;
     return promise;
   }
+  async nodeValue(rpc, nodeId, command, params, guard, timeoutMs = 10000) {
+    const r = await this.permits.dispatch(rpc, { nodeId, command, params, timeoutMs }, guard);
+    guard();
+    requirePhone(r.ok, '节点操作未完成，请刷新');
+    const envelope = r.payload;
+    try { return envelope.payload ?? JSON.parse(envelope.payloadJSON); }
+    catch { throw new PhoneError('节点未返回可核验的结果'); }
+  }
+  async operate(ctx, p, check) {
+    const t = this.task;
+    const epoch = this.epoch;
+    const guard = () => {
+      check();
+      requirePhone(t && t === this.task && t.phase === 'running' && this.epoch === epoch && t.owner === 'agent', '任务或控制权已改变');
+      requirePhone(ctx.senderIsOwner === true || this.isWake(ctx), '唤醒授权已失效');
+    };
+    const identity = { ...ctx, attempt: randomUUID() };
+    const { node } = await this.beforeMobile(identity, p, check);
+    const flight = this.flightFor(identity);
+    const current = () => { guard(); requirePhone(flight && this.mobileFlight === flight && !flight.cancelled, '平板操作已中断'); };
+    const rpc = (method, params) => this.rpc(method, params, t.life.signal);
+    try {
+      current();
+      let outcome;
+      if (p.action === 'act') {
+        outcome = await this.nodeValue(rpc, node, 'mobile.ui.act', { snapshotId: p.snapshotId, action: p.mobileAction }, current,
+          10000 + (p.mobileAction.durationMs ?? p.mobileAction.ms ?? 0));
+        requirePhone(outcomes.has(outcome?.code), '节点结果未知，请重新观察并核实');
+        if (outcome.code === 'secure_content') {
+          this.protect('当前应用', 'login', node);
+          throw new PhoneError('需要用户在独占画面完成验证');
+        }
+      }
+      const snapshot = await this.nodeValue(rpc, node, 'mobile.ui.observe', {}, current);
+      return await this.mobileResult(identity, outcome ? { outcome, snapshot,
+        requiresReobserve: ['target_stale','target_not_found','package_changed'].includes(outcome.code) } : snapshot, current);
+    } finally { if (flight) this.clearFlight(flight); }
+  }
   async beforeMobile(ctx, p, check) {
+    requirePhone(ctx.sessionKey && ctx.sessionId, '缺少原会话身份');
+    requirePhone(typeof ctx.runId === 'string' && typeof ctx.toolCallId === 'string' && ctx.toolCallId.trim(), '缺少运行或工具调用标识');
+    requirePhone(!['gatewayUrl','gatewayToken','gatewayPassword'].some(k => k in p), '只允许本机网关');
     const t = this.find(ctx);
     this.lockAgent();
-    requirePhone(ctx.senderIsOwner === true || this.isWake(ctx), '只允许所有者或本任务已授权的唤醒轮次使用 mobile_ui');
+    requirePhone(ctx.senderIsOwner === true || this.isWake(ctx), '只允许所有者或本任务已授权的唤醒轮次使用 vivic_tablet');
     // A polling client can be refreshing the current frame at every model call.
     // Let that read finish, then recheck the original task and control generation.
     if (this.panelRead) {
@@ -270,9 +327,9 @@ export class Phone {
     const node = p.node ?? this.device.nodeId;
     requirePhone(node && (node === this.device.nodeId || node === t.otherNode), '只能操作专用平板。其他节点须由用户在原任务中明确指定');
     requirePhone(!this.busy, '请等待上一次平板操作结束');
-    requirePhone(!this.approval, '请先在原对话完成确认卡');
+    requirePhone(!this.approval && !this.confirmReservation, '请先在原对话完成确认卡');
     if (p.action === 'act') {
-      requirePhone(!t.needsFreshFrame, '交还后请先用 mobile_ui.observe 获取专用平板的新截图');
+      requirePhone(!t.needsFreshFrame, '交还后请先用 vivic_tablet.observe 获取专用平板的新截图');
       const o = this.observation;
       requirePhone(o && o.node === node && o.runId === ctx.runId && o.snapshot.snapshotId === p.snapshotId, '快照失效，请重新 observe');
       const action = mobileAction(p, o.snapshot);
@@ -282,7 +339,12 @@ export class Phone {
       }
       const kind = approvalKind(action, o.snapshot);
       if (kind) {
-        this.approval = { id: randomUUID(), action, kind, node, snapshotId: p.snapshotId, app: o.snapshot.package };
+        const evidence = transactionEvidence(kind, action, o.snapshot);
+        if (!evidence) {
+          this.protect(o.snapshot.package, 'review', node);
+          throw new PhoneError('页面无法核验该操作，请用户在独占画面自行操作');
+        }
+        this.approval = { id: randomUUID(), action, kind, node, evidence };
         this.task.current = '等待核对平板操作';
         this.event('progress');
         throw new PhoneError('需要 ' + kind + ' 确认卡。调用 vivic_phone_task.confirm，然后等待用户');
@@ -321,18 +383,13 @@ export class Phone {
     if (f && f.sessionKey === ctx.sessionKey && f.sessionId === ctx.sessionId && f.runId === ctx.runId &&
         f.id === ctx.toolCallId && (!ctx.attempt || ctx.attempt === f.attempt)) return f;
   }
-  abandonMobile(ctx) {
-    const f = this.flightFor(ctx);
-    if (f) this.clearFlight(f);
-    return {};
-  }
   endRun(ctx) {
     if (this.isWake(ctx)) {
       this.wake.notice.sent = true; // The host already ran it even if the transport lost its ack.
       this.revokeWake();
     }
     const f = this.mobileFlight;
-    if (f && f.runId === ctx.runId && f.sessionId === ctx.sessionId && f.sessionKey === ctx.sessionKey) this.clearFlight(f);
+    if (f && f.runId === ctx.runId && f.sessionId === ctx.sessionId && f.sessionKey === ctx.sessionKey) f.cancelled = true;
     return {};
   }
   async mobileResult(ctx, value, check) {
@@ -385,7 +442,7 @@ export class Phone {
   }
   async currentFrame(check) {
     const saved = this.frame;
-    requirePhone(saved, '请先用 mobile_ui.observe 获取已核验的平板画面');
+    requirePhone(saved, '请先用 vivic_tablet.observe 获取已核验的平板画面');
     const now = await this.device.privateScreenshot(check);
     check();
     requirePhone(this.frame === saved && saved.signature === now.signature, '画面已变化，请重新 observe');
@@ -432,11 +489,20 @@ export class Phone {
         const a = this.approval;
         requirePhone(a && !a.card && ['payment', 'send', 'review'].includes(p.kind) &&
           (a.kind === 'review' || p.kind === a.kind), '待核对的动作或卡片类别不匹配');
-        const rows = ['应用 | ' + line(a.app || '当前应用'), '对象 | ' + line(p.recipient), '操作 | ' + line(p.description)];
-        if (p.kind === 'payment') rows.push('支付方式 | ' + line(p.method), '合计 | ' + line(p.amount));
-        a.card = ['```card confirm title="确认虚拟平板操作"', ...rows, '```'].join('\n');
-        this.event('confirmation');
-        break;
+        return this.exclusive(async check => {
+          const current = () => {
+            check();
+            requirePhone(this.approval === a && (ctx.senderIsOwner === true || this.isWake(ctx)), '确认卡已失效');
+          };
+          const rpc = (method, params) => this.rpc(method, params, t.life.signal);
+          try { await this.verifyTransaction(a, rpc, current); }
+          catch (error) { if (this.approval === a) this.approval = undefined; throw error; }
+          current();
+          const rows = a.evidence.rows.map(([label, value]) => label + ' | ' + value);
+          a.card = ['```card confirm title="确认虚拟平板操作"', ...rows, '```'].join('\n');
+          this.event('confirmation');
+          return this.status();
+        }, guard);
       }
       case 'finish': {
         requirePhone(!this.approval && !t.needsFreshFrame && t.completed === t.plan.length, '请先完成计划、重新观察及待确认动作');
@@ -506,12 +572,20 @@ export class Phone {
     // The human types on Android's own soft keyboard. The private input channel accepts no credential strings.
     requirePhone(['left_click', 'left_click_drag', 'key'].includes(p.action) && p.text === undefined, '请直接使用虚拟平板画面上的键盘');
     requirePhone(this.controller.frame && p.displayFrameId === this.controller.frame.displayFrameId, '请刷新虚拟平板画面');
+    const expected = this.controller.frame.signature;
     const action = privateStep(p, this.controller.frame);
     this.controller.frame = undefined;
-    return this.exclusive(async guard => { await this.device.privatePerform(action, guard); return { ok: true }; }, check);
+    return this.exclusive(async guard => {
+      const current = await this.device.frameSignature(guard);
+      guard();
+      requirePhone(current === expected, '平板画面已变化，请刷新后再操作');
+      await this.device.privatePerform(action, guard);
+      return { ok: true };
+    }, check);
   }
   watch(check, rpc) {
     this.lockAgent();
+    requirePhone(!this.confirmReservation, '正在核对已确认的操作');
     const read = this.exclusive(async guard => {
       const before = await this.device.frameSignature(guard);
       guard();
@@ -521,11 +595,7 @@ export class Phone {
       // and retire the old model references before requesting a new generation.
       this.observation = undefined;
       this.frame = undefined;
-      const r = await rpc('node.invoke', { nodeId: this.device.nodeId, command: 'mobile.ui.observe', timeoutMs: 4000,
-        params: {}, idempotencyKey: randomUUID() }, { timeoutMs: 5000 });
-      guard();
-      requirePhone(r.ok, '节点暂时无法观察');
-      const s = inspectSnapshot(r.payload?.payload ?? JSON.parse(r.payload?.payloadJSON || 'null'));
+      const s = inspectSnapshot(await this.nodeValue(rpc, this.device.nodeId, 'mobile.ui.observe', {}, guard, 4000));
       if (s.sensitive) {
         this.protect(s.app, s.sensitive, this.device.nodeId);
         throw new PhoneError('需要用户在独占画面完成验证');
@@ -539,6 +609,22 @@ export class Phone {
     this.panelRead = read;
     return read.finally(() => { if (this.panelRead === read) this.panelRead = undefined; });
   }
+  async verifyTransaction(a, rpc, guard) {
+    this.observation = undefined;
+    this.frame = undefined;
+    const fresh = inspectSnapshot(await this.nodeValue(rpc, a.node, 'mobile.ui.observe', {}, guard));
+    if (fresh.sensitive) {
+      this.protect(fresh.app, fresh.sensitive, a.node);
+      throw new PhoneError('需要用户在独占画面完成验证');
+    }
+    const evidence = transactionEvidence(a.kind, a.action, fresh.snapshot);
+    if (!evidence) {
+      this.protect(fresh.app, 'review', a.node);
+      throw new PhoneError('页面无法核验，请用户自行操作');
+    }
+    if (evidence.fingerprint !== a.evidence.fingerprint) throw new ChangedConfirmation();
+    return fresh.snapshot;
+  }
   approve(id, check, rpc) {
     this.lockAgent();
     const a = this.approval;
@@ -548,11 +634,10 @@ export class Phone {
       this.approval = undefined;
       this.frame = undefined;
       this.observation = undefined;
-      const r = await rpc('node.invoke', { nodeId: a.node, command: 'mobile.ui.act',
-        params: { snapshotId: a.snapshotId, action: a.action }, idempotencyKey: a.id });
-      guard();
-      const code = (r.payload?.payload ?? JSON.parse(r.payload?.payloadJSON || 'null'))?.code;
-      requirePhone(r.ok && ['completed', 'accepted_but_unverified'].includes(code),
+      const snapshot = await this.verifyTransaction(a, rpc, guard);
+      const outcome = await this.nodeValue(rpc, a.node, 'mobile.ui.act', {
+        snapshotId: snapshot.snapshotId, action: a.action }, guard);
+      requirePhone(['completed', 'accepted_but_unverified'].includes(outcome?.code),
         '节点未证实动作成功，旧卡已失效。请重新观察，勿自动重放');
       return { ok: true };
     }, check);
@@ -568,7 +653,7 @@ export class Phone {
   }
   end(phase) {
     this.resetAccess();
-    if (this.mobileFlight) this.clearFlight(this.mobileFlight);
+    if (this.mobileFlight) this.mobileFlight.cancelled = true;
     delete this.task.otherNode;
     delete this.task.intervention;
     this.task.phase = phase;

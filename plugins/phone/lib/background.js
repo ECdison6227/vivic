@@ -21,7 +21,7 @@ export function backgroundRpc(port, tls, call = callGatewayFromCli) {
     const opts = { port: String(port), expectUrl: (tls ? 'wss' : 'ws') + '://127.0.0.1:' + port, json: true };
     try {
       const payload = await call(method, opts, params, { scopes, signal, sharedStateMode: 'read-only',
-        progress: false, expectFinal: false });
+        progress: false, expectFinal: false, ...(method === 'node.invoke' && params.timeoutMs && { timeoutMs: params.timeoutMs + 5000 }) });
       return { ok: true, payload };
     } catch (error) {
       signal.throwIfAborted();

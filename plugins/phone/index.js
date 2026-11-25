@@ -7,16 +7,17 @@ import { TabletActivation } from './lib/activation.js';
 import { AndroidDevice } from './lib/device.js';
 import { backgroundRpc } from './lib/background.js';
 import { registerGateway } from './lib/gateway.js';
-import { mobileHooks } from './lib/mobile.js';
+import { beforeTool, tabletTool } from './lib/mobile.js';
+import { tabletNodePolicy } from './lib/node-policy.js';
 import { Enrollment } from './lib/enrollment.js';
 import { handleLocal, listen, localCall } from './lib/transport.js';
 
 const string = { type: 'string', minLength: 1, maxLength: 160 };
 const choice = values => ({ type: 'string', enum: values });
 const description = '管理本对话的专用虚拟平板。先 begin 填 intent 和 plan。若 phase 为 awaiting_activation，请向用户展示 activation.notice，并结束本轮等待用户在任务面板明确确认。' +
-  '直接调用顶层核心工具 mobile_ui，先用 observe 读取原任务节点。若本轮只提供 Code Mode 或目录内嵌入口，请停止平板操作并告知用户。每次 act 只提交一个 mobileAction，带最近的 snapshotId 及 confirmed:true。交还、快照过期后重新 observe。禁止直接运行 adb、emulator 或改用 nodes.invoke。' +
+  '直接调用顶层工具 vivic_tablet，先用 observe 读取原任务节点。每次 act 只提交一个 mobileAction，带最近的 snapshotId 及 confirmed:true。交还、快照过期后重新 observe。禁止直接运行 adb、emulator 或改用 nodes.invoke。' +
   'progress 更新已完成步数和当前动作。到实际登录、密码、验证码或人机验证页面立即 request_user，填写 app 和 reason，然后结束本轮等待用户，勿索取或读取凭据。' +
-  '支付或对外发送前必须核对回答卡。动作被拦截时先 status 查看 confirmationRequired，再调用 confirm，填 kind、对象 recipient、操作和内容 description，付款还要填含币种的 amount 和 method。' +
+  '支付或对外发送前必须核对回答卡。动作被拦截时先 status 查看 confirmationRequired，再调用 confirm，填 kind。卡片内容取自设备。' +
   '确认卡已送达时结束本轮等待用户。若工具返回卡片正文，把它原样单独发在原对话。交还后先截图。finish 前报告全部已完成数，填 summary。';
 const parameters = { type: 'object', additionalProperties: false, required: ['action'], properties: {
   action: choice(['begin', 'status', 'progress', 'request_user', 'confirm', 'finish']),
@@ -35,11 +36,16 @@ export default definePluginEntry({
     const socket = () => join(directory(), 'control.sock');
     const call = (b, signal) => localCall(socket(), b, signal);
     let phone, closeSocket;
-    const mobile = mobileHooks(call);
-    api.on('before_tool_call', mobile.before);
-    api.on('after_tool_call', mobile.after, { matcher: ['mobile_ui'] });
-    api.on('agent_end', mobile.end);
-    api.registerAgentToolResultMiddleware(mobile.result, { matcher: ['mobile_ui'] });
+    api.on('before_tool_call', beforeTool);
+    api.on('agent_end', async (event, ctx) => {
+      const runId = ctx.runId ?? event.runId;
+      if (ctx.sessionKey && ctx.sessionId && runId)
+        await call({ method: 'endRun', ctx: { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId } }, AbortSignal.timeout(1500)).catch(() => {});
+    });
+    const policy = tabletNodePolicy(() => new Enrollment(directory()).record,
+      params => phone ? phone.permits.consume(params) : call({ method: 'consumeNodePermit', params }, AbortSignal.timeout(1500)));
+    for (const command of policy.commands) api.registerNodeInvokePolicy({ commands: [command], handle: policy.handle });
+    api.registerTool(ctx => tabletTool(ctx, call), { name: 'vivic_tablet' });
     const gateway = registerGateway(api, () => phone);
     api.on('session_end', event => {
       const t = phone?.task;
@@ -64,8 +70,10 @@ export default definePluginEntry({
           gateway.progress(service, event);
           ctx.gatewayEvents?.emit('progress', event, { scope: 'operator.write' });
         }, activation, api.pluginConfig?.idleMinutes);
+        device.admitDelivery = request => service.permits.consume(request, true);
+        service.rpc = backgroundRpc(device.gatewayPort, device.tls);
         closeSocket = await listen(socket(), (b, guard) => handleLocal(service, b, guard));
-        gateway.start(ctx.scheduler, backgroundRpc(device.gatewayPort, device.tls));
+        gateway.start(ctx.scheduler, service.rpc);
         phone = service;
       },
       async stop() {

@@ -71,7 +71,8 @@ test('使用实际 shell 校验 App 自有偏好修改，保留其他条目和 T
   const d = new AndroidDevice(dir, 18789), key = 'mobileUi.accessibilityControl.enabled';
   const file = join(dir, 'shared_prefs/openclaw.node.xml');
   await mkdir(join(dir, 'shared_prefs'));
-  await writeFile(file, '<map>\n<string name="other">saved</string>\n<boolean name="' + key + '" value="false" />\n</map>');
+  const pin = '<string name="gateway.tls.manual|127.0.0.1|18789">' + 'ab'.repeat(32) + '</string>';
+  await writeFile(file, '<map>\n' + pin + '\n<string name="other">saved</string>\n<boolean name="' + key + '" value="false" />\n</map>');
   d.privateAdb = async ([shell, cmd]) => {
     assert.equal(shell, 'shell');
     const prefix = 'run-as top.edsionc.vivic.debug ';
@@ -80,11 +81,21 @@ test('使用实际 shell 校验 App 自有偏好修改，保留其他条目和 T
   };
   for (let i = 0; i < 2; i++) {
     await d.writePreference(key, 'boolean', 'true');
-    await d.writePreference('gateway.tls.manual|127.0.0.1|18789', 'string', 'ab'.repeat(32));
+    await d.writePreference('node.displayName', 'string', 'vivic-tablet-agent');
   }
   const xml = await readFile(file, 'utf8');
-  for (const name of [key, 'gateway.tls.manual|127.0.0.1|18789', 'other']) assert.equal(xml.split('name="' + name + '"').length, 2);
+  for (const name of [key, 'node.displayName', 'gateway.tls.manual|127.0.0.1|18789', 'other']) assert.equal(xml.split('name="' + name + '"').length, 2);
+  assert.ok(xml.includes('>vivic-tablet-agent<') && xml.includes(pin));
   assert.ok(xml.includes('value="true"') && xml.includes('>saved<') && xml.includes('>' + 'ab'.repeat(32) + '<'));
+});
+
+test('ADB 核验桌面后，节点仍看见其他应用时不能宣告设备就绪', async () => {
+  const d = new AndroidDevice(import.meta.dirname, 18789);
+  d.privateAdb = async args => Buffer.from(args.at(-1) === 'activities'
+    ? 'topResumedActivity=ActivityRecord{abc u0 com.android.launcher3/.Launcher}'
+    : args.at(-1) === 'recents' ? 'ACTIVITY MANAGER RECENT TASKS' : '');
+  await assert.rejects(d.resetDesktop(() => {}, async () => ({ package: 'example.private' })), /专用节点/);
+  await d.resetDesktop(() => {}, async () => ({ package: 'com.android.launcher3' }));
 });
 
 test('仅通过已确认的系统类别设置页关闭更新提醒，读取结果后不重复点击', async () => {

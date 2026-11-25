@@ -2,6 +2,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as pause } from 'node:timers/promises';
+import { tabletCommands } from './node-policy.js';
 import { PhoneError } from './control.js';
 
 const mobile = ['mobile.ui.observe', 'mobile.ui.act'];
@@ -44,7 +45,7 @@ export class Enrollment {
         if (!setup.setupId || !(setup.expiresAtMs > Date.now()) || ticket.url !== url ||
             typeof ticket.bootstrapToken !== 'string' || !/^[\w.-]+$/.test(ticket.bootstrapToken)) throw new PhoneError('网关返回的设置码无效');
         this.save({ setupId: setup.setupId, expiresAtMs: setup.expiresAtMs });
-        await device.connectApp(ticket.bootstrapToken, ticket.tlsFingerprint);
+        await device.connectApp(ticket.bootstrapToken);
       }
       while (!this.record.nodeId) {
         const { completion } = await call('device.pair.setupStatus', { setupId: this.record.setupId });
@@ -63,6 +64,8 @@ export class Enrollment {
       const pairing = await call('node.pair.list', {});
       const pending = pairing.pending?.find(n => n.nodeId === id);
       const baseline = pairing.paired?.find(n => n.nodeId === id);
+      if ([...(baseline?.commands ?? []), ...(pending?.commands ?? [])].some(c => !tabletCommands.includes(c)))
+        throw new PhoneError('配对请求包含首次启用以外的能力');
       if (pending) {
         if (!baseline || !pending.requestId || !mobile.every(c => pending.commands?.includes(c)) ||
             !pending.commands.every(c => mobile.includes(c) || baseline.commands?.includes(c)) ||

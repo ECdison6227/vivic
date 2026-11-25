@@ -10,12 +10,8 @@
       "authenticated-request"
     ],
     "tools": [
-      "vivic_phone_task"
-    ],
-    "agentToolResultMiddleware": [
-      "openclaw",
-      "codex",
-      "agentsapi"
+      "vivic_phone_task",
+      "vivic_tablet"
     ]
   },
   "configSchema": {

@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { dispatchGatewayMethod } from 'openclaw/plugin-sdk/gateway-method-runtime';
 import { eligible, validId } from './enrollment.js';
 import { scheduleAccepted } from './background.js';
-import { PhoneError, requirePhone } from './control.js';
+import { ChangedConfirmation, PhoneError, requirePhone } from './control.js';
 import { readJson, safeError, sendJson } from './transport.js';
 
-const resumeInstruction = '请直接调用顶层 mobile_ui 观察新画面后继续执行。若本轮没有该顶层工具，请停止平板操作并告知用户。';
+const resumeInstruction = '请直接调用顶层工具 vivic_tablet，用 observe 观察新画面后继续执行。';
 
 export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod) {
   let lease, scheduler, serviceRpc;
@@ -219,15 +219,18 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
       requirePhone(phone.approval?.card && phone.approval.id === p.confirmationId, '确认卡已失效');
       requirePhone(!phone.busy && scheduler && serviceRpc, '虚拟平板忙，请稍后确认');
       receipt = t.approved = { id: p.confirmationId, epoch: phone.epoch, key: randomUUID(), status: 'pending' };
+      phone.confirmReservation = receipt;
       t.current = '正在执行已确认的操作';
       phone.event('progress');
     }
     const current = () => phone.task === t && t.phase === 'running' && t.approved === receipt && phone.epoch === receipt.epoch;
-    const failed = () => {
+    const failed = error => {
       if (!current() || receipt.status !== 'pending') return;
       phone.approval = undefined;
+      if (phone.confirmReservation === receipt) phone.confirmReservation = undefined;
       receipt.status = 'failed';
-      t.current = '节点未证实操作成功，旧卡已失效，请重新观察，勿自动重放';
+      receipt.failureReason = error instanceof ChangedConfirmation ? error.message : '节点未证实操作成功，旧卡已失效，请重新观察，勿自动重放';
+      t.current = receipt.failureReason;
       phone.event('confirmation_failed');
     };
     receipt.pendingWork = scheduleAccepted(scheduler, t.life.signal, c.auth, serviceRpc, false, async (rpc, check, _signal, retain) => {
@@ -238,9 +241,10 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
           await phone.approve(receipt.id, guard, rpc);
           receipt.status = 'approved';
           phone.event('approved');
-        } catch { guard(); failed(); }
+        } catch (error) { guard(); failed(error); }
+        finally { if (phone.confirmReservation === receipt) phone.confirmReservation = undefined; }
       }
-      const message = receipt.status === 'approved' ? '用户确认的动作已派发，请重新观察核实。' : '节点未证实操作成功，请重新观察，勿自动重放。';
+      const message = receipt.status === 'approved' ? '用户确认的动作已派发，请重新观察核实。' : receipt.failureReason;
       await notify(phone, t, receipt, message + ' 任务 ' + t.id, rpc, guard, retain);
     }).catch(failed).finally(() => { delete receipt.pendingWork; });
     return { ok: receipt.status !== 'failed', status: receipt.status };

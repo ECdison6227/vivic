@@ -9,7 +9,7 @@ import { Phone, PhoneError } from '../lib/control.js';
 import { Enrollment } from '../lib/enrollment.js';
 import { projectFrame } from '../lib/screen.js';
 import { handleLocal } from '../lib/transport.js';
-import { mobileHooks } from '../lib/mobile.js';
+import { beforeTool, tabletTool } from '../lib/mobile.js';
 import '../../voice/scripts/local-sdk.mjs';
 
 const { registerGateway } = await import('../lib/gateway.js');
@@ -21,10 +21,10 @@ const snapshot = (text = '设置', app = 'com.android.settings', snapshotId = ra
   package: app, windowTitle: app, snapshotId, nodes: [{ ref: 'n1', text, role: 'Button', bounds: [0,0,100,100],
     flags: { enabled: true, clickable: true }, actions: ['click'] }],
 });
-function fixture(t, activation = { confirmed: true }) {
+async function fixture(t, activation = { confirmed: true }) {
   const events = [], log = [];
   const device = { nodeId: dedicated, state: 'ready', starts: 0, stops: 0, captures: 0,
-    signature: 'initial', async start() { this.starts++; }, async stop() { this.stops++; },
+    signature: 'initial', async resetDesktop(guard) { guard(); }, async start() { this.starts++; }, async stop() { this.stops++; },
     async frameSignature(check) { check(); this.captures++; return this.signature; },
     async privateScreenshot(check) { check(); this.captures++; return { width: 1280, height: 800,
       nativeWidth: 2560, nativeHeight: 1600, base64: 'frame-data', signature: this.signature, format: 'jpeg' }; },
@@ -32,18 +32,26 @@ function fixture(t, activation = { confirmed: true }) {
   };
   const phone = new Phone(device, e => events.push(e), activation);
   t.after(() => phone.close());
-  const { taskId } = phone.begin(ctx, { intent: '查看设置', plan: ['打开设置', '核实结果'] });
+  const { taskId } = await phone.taskAction(ctx, { action: 'begin', intent: '查看设置', plan: ['打开设置', '核实结果'] });
   const task = p => phone.taskAction(ctx, { taskId, ...p });
-  const call = b => handleLocal(phone, b, () => {});
-  const hooks = mobileHooks(call), { before: pre, result: post } = hooks;
-  const before = (params, toolCallId = 'call', identity = ctx) => pre({ toolName: 'mobile_ui', params, toolCallId }, identity);
-  const result = async (details, toolCallId = 'call', raw = 'raw', identity = ctx) =>
-    (await post({ toolName: 'mobile_ui', toolCallId, result: { details, content: [{ type: 'text', text: raw }] } }, identity)).result;
+  let deviceSnapshot;
+  phone.rpc = async () => ({ ok: true, payload: { payload: deviceSnapshot } });
+  const before = async (params, toolCallId = 'call', identity = ctx) => {
+    try { return { params: await phone.beforeMobile({ ...identity, toolCallId }, params, () => {}) }; }
+    catch (error) { return { block: true, blockReason: error.message }; }
+  };
+  const result = async (details, toolCallId = 'call', _raw, identity = ctx) => {
+    deviceSnapshot = details?.snapshot ?? details;
+    try { return await phone.mobileResult({ ...identity, toolCallId }, details, () => {}); }
+    catch (error) { return { content: [{ type: 'text', text: error.message }], details: { status: 'blocked' } }; }
+  };
+  const operate = (params = { action: 'observe' }, identity = ctx, check = () => {}) =>
+    handleLocal(phone, { method: 'tablet', ctx: { ...identity, toolCallId: randomUUID() }, params }, check);
   const observe = async (s = snapshot(), node) => {
     assert.equal((await before({ action: 'observe', node })).params.node, node || dedicated);
     return result(s);
   };
-  return { phone, device, events, log, taskId, task, before, result, observe, hooks };
+  return { phone, device, events, log, taskId, task, before, result, observe, operate };
 }
 function gatewayFixture(f, handler) {
   const methods = {}, calls = [], pushes = [], backgroundCalls = [], service = new AbortController(), authority = new AbortController(), clientLife = new AbortController();
@@ -97,7 +105,7 @@ function gatewayFixture(f, handler) {
 }
 
 test('真实网关处理器独占输入、显式恢复与叫停只作用于原对话的运行', async t => {
-  const f = fixture(t), g = gatewayFixture(f);
+  const f = await fixture(t), g = gatewayFixture(f);
   const waiting = f.task({ action: 'request_user', reason: 'password', app: '示例应用' });
   const interventionId = waiting.intervention.id;
   assert.match((await g.rpc('takeover', { interventionId }, { ...g.client, internal: { ...g.client.internal, syntheticClient: true } })).error, /已认证/);
@@ -120,7 +128,7 @@ test('真实网关处理器独占输入、显式恢复与叫停只作用于原�
   assert.doesNotMatch(JSON.stringify(g.calls), /private-string/);
 });
 test('网关取消后无法再接管、完成、看屏；连接撤权使私有输入立即失效', async t => {
-  const f = fixture(t), g = gatewayFixture(f);
+  const f = await fixture(t), g = gatewayFixture(f);
   const first = await g.rpc('takeover');
   g.clientLife.abort();
   assert.ok((await g.privateRequest(first.token, { action: 'frame' })).error);
@@ -134,7 +142,7 @@ test('网关取消后无法再接管、完成、看屏；连接撤权使私有�
 });
 
 test('交还和叫停立即回执，网关通知延迟及客户端断开不阻塞它们', { timeout: 3000 }, async t => {
-  const f = fixture(t), sent = Promise.withResolvers(), aborted = Promise.withResolvers();
+  const f = await fixture(t), sent = Promise.withResolvers(), aborted = Promise.withResolvers();
   const g = gatewayFixture(f, (method) => method === 'chat.send' ? sent.promise : aborted.promise);
   const { token } = await g.rpc('takeover');
   assert.equal((await g.rpc('release', { safeToResume: true })).owner, 'agent');
@@ -173,8 +181,8 @@ test('父进程控制通道断开时清理真实子进程组', async t => {
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
 });
 
-test('核心 mobile_ui 在原任务固定完整节点 ID，拒绝模糊节点、跨会话及外部网关', async t => {
-  const f = fixture(t);
+test('操作工具在原任务固定完整节点 ID，拒绝模糊节点、跨会话及外部网关', async t => {
+  const f = await fixture(t);
   for (const p of [{ node: 'tablet' }, { node: other }, { gatewayUrl: 'ws://elsewhere' }, { gatewayToken: 'x' }])
     assert.equal((await f.before({ action: 'observe', ...p })).block, true);
   assert.equal((await f.before({ action: 'observe' }, 'call', { ...ctx, sessionId: 'other' })).block, true);
@@ -194,7 +202,7 @@ test('核心 mobile_ui 在原任务固定完整节点 ID，拒绝模糊节点、
 });
 
 test('只有真人显式指定其他节点才能访问，其他节点的观察不会混入专用平板截图', async t => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const g = gatewayFixture(f, async () => ({ ok: true, payload: { nodeId: other, platform: 'android', connected: true,
     caps: ['mobileUI'], commands: ['mobile.ui.observe','mobile.ui.act'] } }));
   assert.ok((await g.rpc('allowNode', { nodeId: other, confirmed: false })).error);
@@ -210,7 +218,7 @@ test('只有真人显式指定其他节点才能访问，其他节点的观察�
 });
 
 test('接管丢弃在途观察，等待介入时所有模型及旁观通道停看，交还必须重新 observe', { timeout: 3000 }, async t => {
-  const f = fixture(t), g = gatewayFixture(f);
+  const f = await fixture(t), g = gatewayFixture(f);
   const s = snapshot();
   await f.observe(s);
   await f.before({ action: 'observe' });
@@ -232,7 +240,7 @@ test('接管丢弃在途观察，等待介入时所有模型及旁观通道停�
 
 test('观察和 act 自动返回的新快照均在进入模型前检查，敏感快照、原始文本及图片全部丢弃', async t => {
   for (const afterAction of [false,true]) {
-    const f = fixture(t), g = gatewayFixture(f);
+    const f = await fixture(t), g = gatewayFixture(f);
     await g.rpc('status', { subscribe: true });
     const s = snapshot();
     if (afterAction) {
@@ -247,15 +255,25 @@ test('观察和 act 自动返回的新快照均在进入模型前检查，敏感
   }
 });
 
+function transaction(kind) {
+  const s = snapshot(kind === 'payment' ? '付款' : '发送', 'example.app');
+  const labels = kind === 'payment' ? ['收款方：示例商户', '实付金额：100 元', '支付方式：余额'] : ['收件人：张三', '正文：设备上的正文'];
+  for (const text of labels) s.nodes.push({ ...s.nodes[0], ref: 'n' + (s.nodes.length + 1), text });
+  return s;
+}
 test('原对话回答卡绑定付款和发送的一步、节点及快照，过期、错卡、重放均不执行', async t => {
   for (const [label, kind, code] of [['支付 10 元','payment','completed'], ['发送','send','target_stale']]) {
-    const f = fixture(t), s = snapshot(label, 'example.app');
-    const g = gatewayFixture(f, async method => ({ ok: true, payload: method === 'node.invoke' ? { payload: { code } } : {} }));
+    const f = await fixture(t), s = transaction(kind);
+    const fresh = { ...s, snapshotId: randomUUID() };
+    const g = gatewayFixture(f, async (method, p) => ({ ok: true, payload: method === 'node.invoke' ?
+      { payload: p.command === 'mobile.ui.observe' ? fresh : { code } } : {} }));
     await f.observe(s);
     const action = { type: 'activate', ref: 'n1' };
     assert.match((await f.before({ action: 'act', snapshotId: s.snapshotId, mobileAction: action, confirmed: true })).blockReason, /确认卡/);
-    const card = f.task({ action: 'confirm', kind, recipient: '示例对象', description: label, amount: '10 元', method: '余额' }).confirmation;
+    const card = (await f.task({ action: 'confirm', kind, recipient: '示例对象', description: label, amount: '10 元', method: '余额' })).confirmation;
     assert.match(card.card, /^\x60{3}card confirm/);
+    assert.match(card.card, kind === 'payment' ? /100 元/ : /设备上的正文/);
+    assert.doesNotMatch(card.card, /10 元|示例对象/);
     assert.ok((await g.rpc('confirm', { confirmationId: 'wrong' })).error);
     assert.equal(g.calls.length, 0);
     const r = await g.rpc('confirm', { confirmationId: card.id });
@@ -264,17 +282,19 @@ test('原对话回答卡绑定付款和发送的一步、节点及快照，过�
     await f.phone.task.approved.pendingWork;
     assert.equal(f.phone.status().confirmationOutcome.status, code === 'completed' ? 'approved' : 'failed');
     await g.rpc('confirm', { confirmationId: card.id });
-    assert.deepEqual(g.calls.filter(c => c.method === 'node.invoke').map(c => c.params), [
-      { nodeId: dedicated, command: 'mobile.ui.act', params: { snapshotId: s.snapshotId, action }, idempotencyKey: card.id }]);
+    const invokes = g.calls.filter(c => c.method === 'node.invoke').map(c => c.params);
+    assert.deepEqual(invokes.map(i => i.command), ['mobile.ui.observe', 'mobile.ui.act']);
+    assert.deepEqual(invokes[1].params, { snapshotId: fresh.snapshotId, action });
+    assert.notEqual(invokes[1].idempotencyKey, card.id);
     assert.equal(f.phone.observation, undefined);
   }
 });
 
 test('回答卡已受理但尚未派发时接管，后台丢弃旧动作', async t => {
-  const f = fixture(t), g = gatewayFixture(f), s = snapshot('发送', 'example.app');
+  const f = await fixture(t), g = gatewayFixture(f), s = transaction('send');
   await f.observe(s);
   await f.before({ action: 'act', snapshotId: s.snapshotId, mobileAction: { type: 'activate', ref: 'n1' }, confirmed: true });
-  const { confirmation } = f.task({ action: 'confirm', kind: 'send', recipient: '示例对象', description: '发送问候' });
+  const { confirmation } = await f.task({ action: 'confirm', kind: 'send', recipient: '示例对象', description: '发送问候' });
   assert.equal((await g.rpc('confirm', { confirmationId: confirmation.id })).status, 'pending');
   assert.equal((await g.rpc('takeover')).owner, 'user');
   await f.phone.task.approved.pendingWork;
@@ -282,7 +302,7 @@ test('回答卡已受理但尚未派发时接管，后台丢弃旧动作', async
 });
 
 test('拦截 exec 工具中的 adb、emulator、交互命令和原始节点调用，普通命令可用', async () => {
-  const pre = mobileHooks(() => { throw Error('unexpected'); }).before;
+  const pre = beforeTool;
   for (const [toolName, params] of [['exec',{ command: '/sdk/platform-tools/adb devices' }],
     ['exec',{command: 'env', env: { ADB_SERVER_SOCKET: 'tcp:localhost:5041' }}],
     ['exec',{command: 'sh -c "emulator -list-avds"'}], ['process',{ data:'adb shell' }],
@@ -292,7 +312,7 @@ test('拦截 exec 工具中的 adb、emulator、交互命令和原始节点调�
 });
 
 test('正常画面按像素读回，变化后拒绝旧帧；完成摘要和最后截图仅推送给原任务', async t => {
-  const f = fixture(t), g = gatewayFixture(f);
+  const f = await fixture(t), g = gatewayFixture(f);
   await g.rpc('status', { subscribe: true });
   await f.observe();
   assert.equal((await g.rpc('frame')).base64, 'frame-data');
@@ -308,7 +328,7 @@ test('正常画面按像素读回，变化后拒绝旧帧；完成摘要和最�
 test('首次确认立即返回，冷启动及配对跨请求与连接断开继续，发一次 ready 并唤醒原会话', { timeout: 3000 }, async t => {
   const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const f = fixture(t, new TabletActivation(dir)), g = gatewayFixture(f);
+  const f = await fixture(t, new TabletActivation(dir)), g = gatewayFixture(f);
   const params = { accepted: true, version: activationVersion };
   const boot = Promise.withResolvers(), enroll = Promise.withResolvers(), pairing = Promise.withResolvers();
   f.device.start = async () => { f.device.starts++; await boot.promise; };
@@ -346,7 +366,7 @@ test('首次确认立即返回，冷启动及配对跨请求与连接断开继�
 test('启动失败后事件、状态及原对话均可见原因；同一任务可重试，旧确认不持久化', async t => {
   const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const f = fixture(t, new TabletActivation(dir)), g = gatewayFixture(f);
+  const f = await fixture(t, new TabletActivation(dir)), g = gatewayFixture(f);
   await g.rpc('status', { subscribe: true });
   f.device.start = async () => { throw new PhoneError('专用设备端口 5041 已被占用'); };
   const params = { accepted: true, version: activationVersion };
@@ -367,7 +387,7 @@ test('启动失败后事件、状态及原对话均可见原因；同一任务�
 });
 
 test('后台唤醒只批准本任务签发的运行，写权限轮次可查任务并 observe/act', async t => {
-  const f = fixture(t, { confirmed: false, confirm() { this.confirmed = true; } });
+  const f = await fixture(t, { confirmed: false, confirm() { this.confirmed = true; } });
   f.device.enrollment = { async enroll() {} };
   const ack = Promise.withResolvers(), sent = Promise.withResolvers();
   const g = gatewayFixture(f, async (method, p) => {
@@ -398,17 +418,17 @@ test('后台唤醒只批准本任务签发的运行，写权限轮次可查任�
   ack.resolve({ ok: true, payload: { runId: otherRun } });
   await f.phone.task.startup.work;
   assert.equal((await direct({ action: 'observe' }, { ...wake, runId: otherRun })).block, true);
-  await f.hooks.end({ runId: wake.runId }, wake);
+  f.phone.endRun(wake);
   assert.equal((await direct({ action: 'observe' })).block, true);
 });
 
-test('缺失身份、目录内嵌调用及被拒的预检不占用平板', async t => {
-  const f = fixture(t);
+test('缺失身份及被拒的预检不占用平板', async t => {
+  const f = await fixture(t);
   for (const [id, callId, reason] of [
     [{ ...ctx, sessionId: undefined }, 'c', /会话身份/],
     [{ ...ctx, runId: undefined }, 'c', /运行或工具调用/],
-    [ctx, '', /运行或工具调用/], [ctx, 'tool_call:parent:mobile_ui:1', /直接调用/],
-    [{ ...ctx, requester: {} }, 'c', /所有者/],
+    [ctx, '', /运行或工具调用/],
+    [{ ...ctx, senderIsOwner: false }, 'c', /所有者/],
   ]) {
     assert.match((await f.before({ action: 'observe' }, callId, id)).blockReason, reason);
     assert.equal(f.phone.busy, undefined);
@@ -418,34 +438,13 @@ test('缺失身份、目录内嵌调用及被拒的预检不占用平板', async
   assert.equal(f.phone.busy, undefined);
 });
 
-test('内嵌或冲突的宿主标识无法借用在途的顶层调用，结果和清理回调均与设备隔离', async t => {
-  const f = fixture(t);
-  const direct = 'direct-call', nested = 'tool_call:direct:mobile_ui:1';
-  await f.before({ action: 'observe' }, direct);
-  for (const [eventId, contextId] of [[nested, direct], [direct, nested], [undefined, nested], [direct, 'another-call']]) {
-    const event = { toolName: 'mobile_ui', toolCallId: eventId, params: { action: 'observe', toolCallId: direct } };
-    const host = { ...ctx, toolCallId: contextId };
-    assert.equal((await f.hooks.before(event, host)).block, true);
-    let rawReads = 0;
-    const output = await f.hooks.result({ ...event, get result() { rawReads++; return { details: snapshot('秘密') }; } }, host);
-    assert.equal(rawReads, 0);
-    assert.equal(output.result.details.status, 'blocked');
-    await f.hooks.after({ ...event, error: '测试失败' }, host);
-    assert.ok(f.phone.busy);
-  }
-  const result = await f.result(snapshot('验证码'), direct, 'private-tablet-fixture');
-  assert.equal(f.phone.status().owner, 'waiting_user');
-  assert.doesNotMatch(JSON.stringify(result), /验证码|private-tablet-fixture|frame-data/);
-  assert.equal(f.phone.busy, undefined);
-});
-
 test('确认者撤权后唤醒轮次失效，在途结果隐藏，下一步不会沿用旧占用', async t => {
   for (const revokeDuringPreflight of [true, false]) {
-    const f = fixture(t), g = gatewayFixture(f);
+    const f = await fixture(t), g = gatewayFixture(f);
     await g.rpc('takeover');
     await g.rpc('release', { safeToResume: true });
     await f.phone.task.resume.work;
-    const wake = { ...ctx, runId: f.phone.task.resume.key, requester: { senderIsOwner: false } };
+    const wake = { ...ctx, runId: f.phone.task.resume.key, senderIsOwner: false, requester: { senderIsOwner: false } };
     if (revokeDuringPreflight) f.device.frameSignature = async () => { g.authority.abort(); return 'initial'; };
     const response = await f.before({ action: 'observe' }, 'in-flight', wake);
     if (revokeDuringPreflight) assert.equal(response.block, true);
@@ -463,7 +462,7 @@ test('确认者撤权后唤醒轮次失效，在途结果隐藏，下一步不�
 test('启动、配对或 quietUpdates 失败不占用平板，同一任务重试后可观察', async t => {
   const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const f = fixture(t, new TabletActivation(dir));
+  const f = await fixture(t, new TabletActivation(dir));
   const node = { nodeId: dedicated, connected: true, platform: 'android', caps: ['mobileUI'],
     commands: ['mobile.ui.act', 'mobile.ui.observe'] };
   let fail;
@@ -488,7 +487,7 @@ test('启动、配对或 quietUpdates 失败不占用平板，同一任务重试
 });
 
 test('面板正在刷新时，助手等待该帧收尾再观察；刷新失败同样释放独占', async t => {
-  const f = fixture(t), started = Promise.withResolvers(), frame = Promise.withResolvers();
+  const f = await fixture(t), started = Promise.withResolvers(), frame = Promise.withResolvers();
   const g = gatewayFixture(f, async () => { started.resolve(); return frame.promise; });
   const read = g.rpc('frame');
   await started.promise;
@@ -500,61 +499,32 @@ test('面板正在刷新时，助手等待该帧收尾再观察；刷新失败�
   assert.equal(f.phone.busy, undefined);
 });
 
-test('宿主抛错、取消或结束轮次而没有结果中间件时释放占用，迟到回调不影响新调用', async t => {
-  const f = fixture(t), c = new AbortController();
-  const after = (toolCallId, id = ctx) => f.hooks.after({ toolName: 'mobile_ui', toolCallId, error: '执行失败' }, id);
-  await f.before({ action: 'observe' }, 'first');
-  await after('first', { ...ctx, sessionId: 'other' });
-  await after('unrelated');
-  assert.ok(f.phone.busy);
-  await after('first');
-  assert.equal(f.phone.busy, undefined);
-  await f.before({ action: 'observe' }, 'second', { ...ctx, abortSignal: c.signal });
-  const done = f.phone.busy;
-  c.abort();
-  await done;
-  assert.equal(f.phone.busy, undefined);
-  await f.before({ action: 'observe' }, 'third');
-  await after('first');
-  await f.result(snapshot('过期内容'), 'second');
-  assert.ok(f.phone.busy);
-  await f.hooks.end({ runId: ctx.runId }, { ...ctx, sessionKey: 'agent:other:main' });
-  assert.ok(f.phone.busy);
-  await f.hooks.end({ runId: ctx.runId }, ctx);
-  assert.equal(f.phone.busy, undefined);
-  await f.observe();
-});
-
-test('结果传输或截图失败时隐藏内容并释放占用；回执丢失也能回收预检', async t => {
-  const f = fixture(t);
-  for (const method of ['beforeMobile', 'mobileResult']) {
-    const hooks = mobileHooks(async b => {
-      if (method === 'mobileResult' && b.method === method) throw new PhoneError('传输失败');
-      const v = await handleLocal(f.phone, b, () => {});
-      if (b.method === method) throw new PhoneError('回执丢失');
-      return v;
-    });
-    const e = { toolName: 'mobile_ui', toolCallId: randomUUID(), params: { action: 'observe' } };
-    const res = await hooks.before(e, ctx);
-    if (method === 'beforeMobile') assert.equal(res.block, true);
-    else {
-      assert.ok(f.phone.busy);
-      const output = await hooks.result({ ...e, result: { details: snapshot('敏感内容') } }, ctx);
-      assert.doesNotMatch(JSON.stringify(output), /敏感内容/);
-    }
+test('网关失败、取消、结束轮次和迟到结果均不能泄露内容或遗留占用', async t => {
+  const f = await fixture(t);
+  const controller = new AbortController();
+  for (const reason of ['gateway', 'end', 'abort']) {
+    const entered = Promise.withResolvers(), reply = Promise.withResolvers();
+    f.phone.rpc = async () => { entered.resolve(); return reply.promise; };
+    const op = f.operate(undefined, ctx, () => controller.signal.throwIfAborted());
+    await entered.promise;
+    f.phone.endRun({ ...ctx, sessionId: 'other' });
+    assert.ok(f.phone.busy);
+    if (reason === 'end') f.phone.endRun(ctx);
+    if (reason === 'abort') controller.abort();
+    if (reason === 'gateway') reply.reject(new PhoneError('节点未响应'));
+    else reply.resolve({ ok: true, payload: { payload: snapshot('OTP 4321') } });
+    await assert.rejects(op, error => !/4321|frame-data/.test(error.message));
     assert.equal(f.phone.busy, undefined);
   }
-  await f.before({ action: 'observe' });
-  f.device.privateScreenshot = async () => { throw new PhoneError('设备截图中断'); };
-  assert.equal((await f.result(snapshot())).details.status, 'blocked');
-  assert.equal(f.phone.busy, undefined);
-  await assert.rejects(f.phone.exclusive(async () => { throw new PhoneError('独占步骤失败'); }), /独占步骤失败/);
+  f.phone.rpc = async () => ({ ok: true, payload: { payload: snapshot() } });
+  f.device.privateScreenshot = async () => { throw new PhoneError('截图中断'); };
+  await assert.rejects(f.operate(), /截图中断/);
   assert.equal(f.phone.busy, undefined);
 });
 
 test('就绪通知未送达时保留面板结果，重试复用同一唤醒标识且不重启设备', async t => {
   const activation = { confirmed: false, confirm() { this.confirmed = true; } };
-  const f = fixture(t, activation);
+  const f = await fixture(t, activation);
   let online = false;
   const g = gatewayFixture(f, async () => ({ ok: online }));
   await g.rpc('status', { subscribe: true });
@@ -577,7 +547,7 @@ test('就绪通知未送达时保留面板结果，重试复用同一唤醒标�
 test('后台授权被撤销或服务停止时收回正在启动的设备，不向已失权的会话发送通知', async t => {
   for (const source of ['authority', 'service']) {
     const activation = { confirmed: false, confirm() { assert.fail('unexpected activation'); } };
-    const f = fixture(t, activation), g = gatewayFixture(f);
+    const f = await fixture(t, activation), g = gatewayFixture(f);
     const boot = Promise.withResolvers(), entered = Promise.withResolvers();
     f.device.start = async () => { entered.resolve(); await boot.promise; };
     await g.rpc('confirmActivation', { accepted: true, version: activationVersion });
@@ -591,25 +561,26 @@ test('后台授权被撤销或服务停止时收回正在启动的设备，不�
   }
 });
 
-test('插件声明三种模型运行时的结果过滤器并注册内置工具的前置钩子', async () => {
+test('插件注册顶层工具、网关节点策略和防绕行钩子', async () => {
   const entry = (await import('../index.js')).default;
-  const methods = [], hooks = [];
-  let middleware;
-  entry.register({ registerTool() {}, on(n) { hooks.push(n); }, registerGatewayMethod(n) { methods.push(n); },
-    registerAgentToolResultMiddleware(_f, o) { middleware = o; }, registerHttpRoute() {}, registerService() {} });
+  const methods = [], hooks = [], commands = [];
+  const tools = [];
+  entry.register({ registerTool(_f, options) { tools.push(options.name); }, registerNodeInvokePolicy(policy) { commands.push(...policy.commands); }, on(n) { hooks.push(n); }, registerGatewayMethod(n) { methods.push(n); },
+    registerHttpRoute() {}, registerService() {} });
   assert.ok(methods.includes('vivic.phone.confirmActivation'));
   assert.ok(methods.includes('vivic.phone.allowNode'));
+  assert.ok(commands.includes('mobile.ui.act') && commands.includes('mobile.ui.observe'));
   assert.ok(hooks.includes('before_tool_call'));
-  assert.ok(hooks.includes('after_tool_call'));
+  assert.ok(tools.includes('vivic_tablet'));
   assert.ok(hooks.includes('agent_end'));
-  assert.deepEqual(middleware.matcher, ['mobile_ui']);
+
   const image = await projectFrame(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAIAAABRUclSAAAADElEQVR4nGNgoA8AAABoAAGwgnEqAAAAAElFTkSuQmCC','base64'));
   assert.deepEqual([image.width,image.height,image.format],[4,8,'jpeg']);
 });
 
 test('客户端画面变化后经过独立语义核验，验证码页面及失权后的在途刷新均停看', async t => {
   for (const takeover of [false, true]) {
-    const f = fixture(t), dispatched = Promise.withResolvers(), reply = Promise.withResolvers();
+    const f = await fixture(t), dispatched = Promise.withResolvers(), reply = Promise.withResolvers();
     const g = gatewayFixture(f, async (name, p) => {
       assert.equal(name, 'node.invoke');
       assert.equal(p.nodeId, dedicated);
@@ -634,7 +605,7 @@ test('客户端画面变化后经过独立语义核验，验证码页面及失�
 test('首启期间叫停后迟到的配对结果不能持久启用或唤醒助手', async t => {
   const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const f = fixture(t, new TabletActivation(dir)), g = gatewayFixture(f);
+  const f = await fixture(t, new TabletActivation(dir)), g = gatewayFixture(f);
   const started = Promise.withResolvers(), finish = Promise.withResolvers();
   f.device.enrollment = { async enroll() { started.resolve(); await finish.promise; } };
   const request = g.rpc('confirmActivation', { accepted: true, version: activationVersion });
@@ -648,7 +619,7 @@ test('首启期间叫停后迟到的配对结果不能持久启用或唤醒助�
 });
 
 test('交还后只有捕获稳定新截图才能继续，语义结果和旁观帧不能代替', async t => {
-  const f = fixture(t), g = gatewayFixture(f);
+  const f = await fixture(t), g = gatewayFixture(f);
   await g.rpc('takeover');
   await g.rpc('release', { safeToResume: true });
   const s = snapshot();
@@ -664,7 +635,7 @@ test('交还后只有捕获稳定新截图才能继续，语义结果和旁观�
 });
 
 test('空闲到期时停止设备并使旧任务入口失效', async t => {
-  const f = fixture(t);
+  const f = await fixture(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   f.phone.touch();
   t.mock.timers.tick(15 * 60000);
@@ -689,4 +660,120 @@ test('真实平板横竖位图都按长边缩放到 1280，返回原生像素尺
     const f = await projectFrame(png);
     assert.deepEqual([f.width,f.height,f.nativeWidth,f.nativeHeight], [width/2,height/2,width,height]);
   }
+});
+
+test('顶层操作工具内部派发、过滤并释放，独占和核心工具均无法看到 PIN', async t => {
+  const f = await fixture(t), calls = [];
+  let current = snapshot();
+  f.phone.rpc = async (method, request) => {
+    calls.push(request);
+    assert.equal(method, 'node.invoke');
+    assert.equal(request.nodeId, dedicated);
+    return { ok: true, payload: { payload: request.command === 'mobile.ui.observe' ? current : { code: 'completed' } } };
+  };
+  const tool = tabletTool(ctx, b => handleLocal(f.phone, b, () => {}));
+  assert.equal((await tool.execute('observe', { action: 'observe' })).content[1].type, 'image');
+  const snapshotId = current.snapshotId;
+  current = snapshot('Your PIN is 1234');
+  await assert.rejects(tool.execute('act', { action: 'act', snapshotId, confirmed: true,
+    mobileAction: { type: 'activate', ref: 'n1' } }), /独占/);
+  assert.deepEqual(calls.map(p => p.command), ['mobile.ui.observe', 'mobile.ui.act', 'mobile.ui.observe']);
+  assert.deepEqual(calls[1].params, { snapshotId, action: { type: 'activate', ref: 'n1' } });
+  assert.doesNotMatch(JSON.stringify([f.phone.status(), f.events]), /1234|frame-data/);
+  await assert.rejects(tool.execute('paused', { action: 'observe' }), /暂停/);
+  assert.equal(f.phone.frame, undefined);
+  assert.equal(f.phone.busy, undefined);
+  assert.equal(calls.length, 3);
+});
+
+test('刷新面板遇到普通 PIN、动态码、无输入框登录页或空白语义树都只允许独占查看', async t => {
+  for (const text of ['Your PIN is 1234', '动态码为 43210', 'OTP: 12345678', 'Login', '']) {
+    const f = await fixture(t);
+    const s = snapshot(text);
+    if (!text) s.nodes = [];
+    const g = gatewayFixture(f, async () => ({ ok: true, payload: { payload: s } }));
+    const publicResult = await g.rpc('frame');
+    assert.ok(publicResult.error);
+    assert.equal(f.phone.task.owner, 'waiting_user');
+    assert.doesNotMatch(JSON.stringify([publicResult, f.events]), /1234|43210|frame-data/);
+    const viewer = await g.rpc('takeover', { interventionId: f.phone.task.intervention.id });
+    assert.equal((await g.privateRequest(viewer.token, { action: 'frame' })).base64, 'frame-data');
+  }
+});
+
+test('不完整的安卓树和只有工具栏可读的自绘页面都不能作为安全截图', async t => {
+  for (const kind of ['web_view', 'node', 'truncated', 'no_root']) {
+    const f = await fixture(t), page = snapshot('返回');
+    if (kind === 'truncated') page.nodes = Array(400).fill(page.nodes[0]);
+    else if (kind === 'no_root') { page.package = null; page.nodes = []; }
+    else page.nodes.push({ ...page.nodes[0], role: kind, ref: 'content', text: null, bounds: [0, 90, 1600, 1000] });
+    f.phone.rpc = async () => ({ ok: true, payload: { payload: page } });
+    await assert.rejects(f.operate(), /独占/);
+    assert.equal(f.phone.status().owner, 'waiting_user');
+    assert.equal(f.phone.frame, undefined);
+  }
+});
+
+test('金额、对象、正文或按钮在提示或派发前变化均作废旧卡，缺少可核验字段交给用户', async t => {
+  for (const [kind, change, prior] of [['payment', '实付金额：101 元', false], ['send', '收件人：李四', false],
+    ['send', '正文：不同正文', true], ['send', '发布', false], ['send', '', false]]) {
+    const f = await fixture(t);
+    const original = transaction(kind);
+    const fresh = structuredClone(original);
+    fresh.snapshotId = randomUUID();
+    const index = change.startsWith('实付') || change.startsWith('正文') ? 2 : change === '发布' ? 0 : 1;
+    fresh.nodes[index].text = change;
+    await f.observe(original);
+    const request = { action: 'act', confirmed: true, snapshotId: original.snapshotId, mobileAction: { type: 'activate', ref: 'n1' } };
+    assert.match((await f.before(request)).blockReason, /确认卡/);
+    if (prior) f.phone.rpc = async () => ({ ok: true, payload: { payload: fresh } });
+    const makeCard = () => f.task({ action: 'confirm', kind, description: '模型提供的描述' });
+    if (prior) {
+      await assert.rejects(makeCard(), /失效/);
+    } else {
+      const card = (await makeCard()).confirmation;
+      const g = gatewayFixture(f, async () => ({ ok: true, payload: { payload: fresh } }));
+      assert.equal((await g.rpc('confirm', { confirmationId: card.id })).status, 'pending');
+      assert.ok((await g.rpc('frame')).error);
+      await f.phone.task.approved.pendingWork;
+      assert.deepEqual(g.calls.filter(c => c.method === 'node.invoke').map(c => c.params.command), ['mobile.ui.observe']);
+      assert.equal(f.phone.approval, undefined);
+      if (!change) assert.equal(f.phone.task.intervention.reason, 'review');
+      else assert.match(g.calls.find(c => c.method === 'chat.send').params.message, /旧卡失效.*重新观察并确认/);
+      assert.equal(f.phone.confirmReservation, undefined);
+    }
+  }
+});
+
+test('独占画面显示弹窗后，旧帧上的点击、拖动和按键均不派发', async t => {
+  const f = await fixture(t), g = gatewayFixture(f);
+  const { token } = await g.rpc('takeover');
+  for (const action of ['left_click','left_click_drag','key']) {
+    const frame = await g.privateRequest(token, { action: 'frame' });
+    f.device.signature += '-changed';
+    const r = await g.privateRequest(token, { action, displayFrameId: frame.displayFrameId, x: 1, y: 2, fromX: 0, fromY: 0, keys: 'Enter' });
+    assert.match(r.error, /刷新/);
+  }
+  assert.deepEqual(f.log, []);
+});
+
+test('新任务在桌面清理核验完成前无法观察、取帧或接管，清理失败保持停止', async t => {
+  const f = await fixture(t);
+  await f.observe();
+  f.phone.end('completed');
+  const next = { ...ctx, sessionId: 'another-session', sessionKey: 'agent:main:shared', runId: randomUUID() };
+  const entered = Promise.withResolvers(), ready = Promise.withResolvers();
+  f.device.resetDesktop = async guard => { guard(); entered.resolve(); await ready.promise; guard(); };
+  const task = f.phone.taskAction(next, { action: 'begin', intent: '新任务', plan: ['观察'] });
+  await entered.promise;
+  const g = gatewayFixture(f), t2 = f.phone.task;
+  assert.equal(t2.phase, 'starting');
+  assert.throws(() => f.phone.watch(() => {}, () => assert.fail()), /暂停/);
+  assert.throws(() => f.phone.take('viewer'), /尚未启用/);
+  await assert.rejects(f.operate({ action: 'observe' }, next), /启动/);
+  assert.ok((await g.rpc('frame')).error);
+  assert.equal(f.phone.frame, undefined);
+  ready.reject(new PhoneError('清理失败'));
+  await assert.rejects(task, /清理失败/);
+  assert.equal(t2.phase, 'stopped');
 });

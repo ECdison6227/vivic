@@ -17,7 +17,7 @@ export async function readJson(stream, limit = 16384) {
 }
 export const safeError = error => {
   if (error instanceof PhoneError) return error.message;
-  console.warn('[vivic-phone] 内部错误：' + (error?.message ?? error));
+  console.warn('[vivic-phone] 平板请求未完成');
   return '虚拟平板暂不可用';
 };
 export function sendJson(res, status, data) {
@@ -25,7 +25,7 @@ export function sendJson(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-// Both the mobile tool hooks and the agent tool loader talk to this single owner.
+// Tool factories and gateway policy loaders share one task and permit ledger.
 // The socket only exists in a user-private directory. No device address is configurable on the wire.
 export async function listen(socketPath, handle) {
   const dir = dirname(socketPath);
@@ -76,12 +76,11 @@ export function localCall(socketPath, body, signal) {
 export function handleLocal(phone, b, check) {
   const { ctx, params } = b;
   check();
+  if (b.method === 'consumeNodePermit') return phone.permits.consume(params);
   requirePhone(ctx?.sessionKey && ctx.sessionId && ctx.runId, '缺少原对话身份');
   switch (b.method) {
     case 'task': return phone.taskAction(ctx, params, check);
-    case 'beforeMobile': return phone.beforeMobile(ctx, params, check);
-    case 'mobileResult': return phone.mobileResult(ctx, b.value, check);
-    case 'abandonMobile': return phone.abandonMobile(ctx);
+    case 'tablet': return phone.operate(ctx, params, check);
     case 'endRun': return phone.endRun(ctx);
     default: throw new PhoneError('虚拟平板请求无效');
   }

@@ -3,12 +3,15 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { mkdir, readFile, realpath, copyFile, writeFile } from 'node:fs/promises';
 import { constants, createReadStream } from 'node:fs';
-import { createHash, randomUUID, X509Certificate } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
 import { setTimeout as pause } from 'node:timers/promises';
 import { PhoneError } from './control.js';
+import { isHome, resetDesktop } from './desktop.js';
+import { startNodeLink } from './node-link.js';
+import { tabletName } from './node-policy.js';
 import { digest, projectFrame } from './screen.js';
 import { timeZone, hasSimplifiedChineseLocale, prepareGuest, quietUpdateChannels } from './android-profile.js';
 
@@ -159,7 +162,11 @@ export class AndroidDevice {
       if (await installedHash() !== expectedHash) throw new PhoneError('Vivic APK 校验失败');
     }
     this.bootStage = '建立专用节点与网关的连接';
-    await adbRead(['-s', serial, 'reverse', 'tcp:' + this.gatewayPort, 'tcp:' + this.gatewayPort]);
+    await shell(['am', 'force-stop', '--user', '0', appPackage]);
+    await this.writePreference('node.displayName', 'string', tabletName);
+    this.link = await startNodeLink(this, request => this.admitDelivery(request));
+    bootSignal.throwIfAborted();
+    await adbRead(['-s', serial, 'reverse', 'tcp:' + this.gatewayPort, 'tcp:' + this.link.port]);
     if (this.enrolled) {
       await this.connectApp();
       // The debug receiver writes this receipt only after its authenticated session connects.
@@ -179,22 +186,15 @@ export class AndroidDevice {
     this.session = true;
   }
 
-  async connectApp(token, fingerprint) {
+  async connectApp(token) {
     const adb = args => this.privateAdb(['shell', ...args], () => {});
-    if (token && this.tls) {
-      const pin = fingerprint || new X509Certificate(await readFile(this.certPath)).fingerprint256;
-      const hex = pin.replace(/^sha256:/i, '').replaceAll(':', '').toLowerCase();
-      if (!/^[0-9a-f]{64}$/.test(hex)) throw new PhoneError('网关证书指纹无效');
-      await adb(['am', 'force-stop', '--user', '0', appPackage]);
-      await this.writePreference('gateway.tls.manual|127.0.0.1|' + this.gatewayPort, 'string', hex);
-    }
     await adb(['run-as', appPackage, 'rm', '-f', 'cache/voice_e2e_result.json']);
     await adb(['am', 'start', '-W', '-n', appPackage + '/ai.openclaw.app.MainActivity']);
     // Same-UID, signature-protected connect mode of the supplied debug APK.
     // The one-time bearer enters the guest on stdin, never a host argv or tool result.
     const cmd = 'read -r bootstrap; run-as ' + appPackage + ' am broadcast --user 0 -a ' + appPackage +
       '.RUN_VOICE_E2E -n ' + appPackage + '/ai.openclaw.app.VoiceE2eReceiver --es mode connect ' +
-      '--es host 127.0.0.1 --ei port ' + this.gatewayPort + ' --ez tls ' + this.tls +
+      '--es host 127.0.0.1 --ei port ' + this.gatewayPort + ' --ez tls false' +
       (token ? ' --es bootstrapToken "$bootstrap"' : '');
     await new Promise((resolve, reject) => {
       const child = spawn(this.adb, ['-P', '5041', '-s', serial, 'shell', '-T', cmd],
@@ -206,10 +206,10 @@ export class AndroidDevice {
     });
   }
 
-  // Keys and values originate exclusively from the local control switch or authenticated TLS metadata.
+  // Only write the two known settings while the Android app is stopped.
   async writePreference(key, type, value) {
-    if (!(key === 'mobileUi.accessibilityControl.enabled' && type === 'boolean' && value === 'true' ||
-        key === 'gateway.tls.manual|127.0.0.1|' + this.gatewayPort && type === 'string' && /^[0-9a-f]{64}$/.test(value)))
+    if (!(key === 'node.displayName' && type === 'string' && value === tabletName ||
+        key === 'mobileUi.accessibilityControl.enabled' && type === 'boolean' && value === 'true'))
       throw new PhoneError('无效的应用设置');
     const name = key.replaceAll('.', '[.]');
     const element = type === 'boolean' ? '<boolean name="' + key + '" value="true" />' : '<string name="' + key + '">' + value + '</string>';
@@ -265,13 +265,15 @@ export class AndroidDevice {
   async quietUpdates(call, guard) {
     const shell = async args => (await this.privateAdb(['shell', ...args], guard)).toString().trim();
     await quietUpdateChannels(shell, async (command, params) => {
-      const response = await call('node.invoke', { nodeId: this.nodeId, command, params, idempotencyKey: randomUUID() });
+      const response = await call('node.invoke', { nodeId: this.nodeId, command, params });
       return response.payload ?? JSON.parse(response.payloadJSON || 'null');
     });
   }
 
   async shutdown() {
     this.life?.abort();
+    this.link?.close();
+    this.link = undefined;
     this.session = undefined;
     const children = [...this.children];
     for (const { p } of children) if (p.connected) p.disconnect();
@@ -303,6 +305,12 @@ export class AndroidDevice {
       void this.shutdown();
       throw reason;
     }
+  }
+  async resetDesktop(guard, observe) {
+    await resetDesktop(async args => (await this.privateAdb(['shell', ...args], guard)).toString(), guard);
+    const snapshot = await observe();
+    guard();
+    if (!isHome(snapshot?.package)) throw new PhoneError('专用节点未观察到已清理的桌面');
   }
   async privateScreenshot(guard) {
     return projectFrame(await this.privateAdb(['exec-out', 'screencap', '-p'], guard));
