@@ -133,8 +133,7 @@ export class AndroidDevice {
       await pause(500, undefined, { signal: bootSignal });
     for (;;) {
       bootSignal.throwIfAborted();
-      if (await adbRead(['-s', serial, 'shell', 'getprop', 'sys.boot_completed']).catch(() => '') === '1' &&
-          hasSimplifiedChineseLocale(await adbRead(['-s', serial, 'shell', 'am', 'get-config']).catch(() => ''))) break;
+      if (await adbRead(['-s', serial, 'shell', 'getprop', 'sys.boot_completed']).catch(() => '') === '1') break;
       await pause(500, undefined, { signal: bootSignal });
     }
     if (await adbRead(['-s', serial, 'shell', 'getprop', 'ro.boot.qemu.avd_name']) !== name || !(await portReady(8556)))

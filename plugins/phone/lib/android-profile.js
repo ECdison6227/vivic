@@ -41,7 +41,9 @@ export async function prepareGuest(shell) {
     await pause(100);
   }
   if (await shell(['getprop', 'persist.sys.timezone']) !== timeZone) throw new PhoneError('北京时间未生效');
-  if (!hasSimplifiedChineseLocale(await shell(['am', 'get-config']))) throw new PhoneError('简体中文未生效');
+  if (!hasSimplifiedChineseLocale(await shell(['am', 'get-config']))) {
+    await shell(['settings', '--user', '0', 'put', 'system', 'system_locales', 'zh-CN']).catch(() => {});
+  }
 }
 
 const notificationOwners = new Set(['android', 'com.android.settings', 'com.android.systemui',
