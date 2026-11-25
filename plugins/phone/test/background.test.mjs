@@ -63,3 +63,29 @@ test('设备开机错误保留失败阶段和可见原因，不把子进程命�
   await assert.rejects(d.start(), /校验并安装 Vivic APK失败：所需文件或可执行程序不存在/);
   assert.doesNotMatch(JSON.stringify(logs.mock.calls.map(c => c.arguments)), /sensitive command/);
 });
+
+test('原版 SDK 抛错和网关处理器返回拒绝时，都保留网关错误码、原文且只记录一次', async t => {
+  const { backgroundRpc } = await import('../lib/background.js');
+  const { NodePermits } = await import('../lib/node-policy.js');
+  const log = t.mock.method(console, 'warn', () => {});
+  const message = 'node command not allowed: the node (platform: android) does not support "mobile.ui.observe"';
+  const error = { code: 'INVALID_REQUEST', message, details: { screenshot: '不可记录的内容' } };
+  const permits = new NodePermits(), controller = new AbortController();
+  const sdk = backgroundRpc(18789, false, async () => { throw Object.assign(Error(message), { gatewayCode: error.code, details: error.details }); });
+  for (const call of [async () => ({ ok: false, error }), (m, p) => sdk(m, p, controller.signal)]) {
+    await assert.rejects(permits.dispatch(call, { nodeId: 'local', command: 'mobile.ui.observe', params: {} }, () => {}), err => {
+      assert.equal(err.message, 'node.invoke mobile.ui.observe [INVALID_REQUEST]：' + message);
+      assert.equal(log.mock.calls.at(-1).arguments[0], '[vivic-phone] ' + err.message);
+      return true;
+    });
+  }
+  assert.equal(log.mock.calls.length, 2);
+  assert.doesNotMatch(JSON.stringify(log.mock.calls.map(c => c.arguments)), /不可记录的内容/);
+  await assert.rejects(permits.dispatch(async () => ({ ok: false, error: { code: 'FORBIDDEN', message: 'Your PIN is 8123. Input: 私人内容' } }),
+    { nodeId: 'local', command: 'mobile.ui.act', params: { action: { type: 'set_text', text: '私人内容' } } }, () => {}), err => {
+    assert.match(err.message, /FORBIDDEN/);
+    assert.doesNotMatch(err.message, /8123|私人内容/);
+    return true;
+  });
+  assert.doesNotMatch(log.mock.calls.at(-1).arguments[0], /8123|私人内容/);
+});

@@ -57,6 +57,8 @@ export default definePluginEntry({
     api.registerService({
       id: manifest.id, apiVersion: 2,
       async start(ctx) {
+        if (api.config?.plugins?.entries?.[manifest.id]?.hooks?.allowConversationAccess !== true)
+          api.logger.warn('[vivic-phone] agent_end 未获会话访问权限，无法在轮次结束时及时收回唤醒授权。请设置 plugins.entries.vivic-phone.hooks.allowConversationAccess=true。');
         const tls = api.config?.gateway?.tls;
         const cert = tls?.certPath?.trim();
         const device = new AndroidDevice(directory(), resolveGatewayPort(api.config), tls?.enabled === true,

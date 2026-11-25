@@ -17,13 +17,15 @@ const entry = (await import('../index.js')).default;
 const ctx = { sessionKey: 'agent:main:main', sessionId: randomUUID(), runId: randomUUID(),
   senderIsOwner: true, requester: { senderIsOwner: true } };
 const dedicated = 'a'.repeat(64), other = 'b'.repeat(64);
+const readyNode = { nodeId: dedicated, connected: true, paired: true, approvalState: 'approved', platform: 'android',
+  caps: ['mobileUI'], commands: ['mobile.ui.observe', 'mobile.ui.act'] };
 const snapshot = (text = '设置', app = 'com.android.settings', snapshotId = randomUUID()) => ({
   package: app, windowTitle: app, snapshotId, nodes: [{ ref: 'n1', text, role: 'Button', bounds: [0,0,100,100],
     flags: { enabled: true, clickable: true }, actions: ['click'] }],
 });
 async function fixture(t, activation = { confirmed: true }) {
   const events = [], log = [];
-  const device = { nodeId: dedicated, state: 'ready', starts: 0, stops: 0, captures: 0,
+  const device = { nodeId: dedicated, life: new AbortController(), state: 'ready', starts: 0, stops: 0, captures: 0,
     signature: 'initial', async resetDesktop(guard) { guard(); }, async start() { this.starts++; }, async stop() { this.stops++; },
     async frameSignature(check) { check(); this.captures++; return this.signature; },
     async privateScreenshot(check) { check(); this.captures++; return { width: 1280, height: 800,
@@ -32,10 +34,10 @@ async function fixture(t, activation = { confirmed: true }) {
   };
   const phone = new Phone(device, e => events.push(e), activation);
   t.after(() => phone.close());
+  let deviceSnapshot;
+  phone.rpc = async method => ({ ok: true, payload: method === 'node.list' ? { nodes: [readyNode] } : { payload: deviceSnapshot } });
   const { taskId } = await phone.taskAction(ctx, { action: 'begin', intent: '查看设置', plan: ['打开设置', '核实结果'] });
   const task = p => phone.taskAction(ctx, { taskId, ...p });
-  let deviceSnapshot;
-  phone.rpc = async () => ({ ok: true, payload: { payload: deviceSnapshot } });
   const before = async (params, toolCallId = 'call', identity = ctx) => {
     try { return { params: await phone.beforeMobile({ ...identity, toolCallId }, params, () => {}) }; }
     catch (error) { return { block: true, blockReason: error.message }; }
@@ -463,8 +465,7 @@ test('启动、配对或 quietUpdates 失败不占用平板，同一任务重试
   const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const f = await fixture(t, new TabletActivation(dir));
-  const node = { nodeId: dedicated, connected: true, platform: 'android', caps: ['mobileUI'],
-    commands: ['mobile.ui.act', 'mobile.ui.observe'] };
+  const node = readyNode;
   let fail;
   const stage = name => { assert.equal(f.phone.busy, undefined); if (fail === name) throw new PhoneError(name); };
   f.device.start = async () => stage('启动');
@@ -776,4 +777,63 @@ test('新任务在桌面清理核验完成前无法观察、取帧或接管，�
   ready.reject(new PhoneError('清理失败'));
   await assert.rejects(task, /清理失败/);
   assert.equal(t2.phase, 'stopped');
+});
+
+test('已启用平板重连，等待能力宣告期间不清屏、不观察，不重放动作', async t => {
+  const f = await fixture(t);
+  f.phone.end('completed');
+  f.phone.idleMs = 50;
+  const events = [], entered = Promise.withResolvers(), owner = { ...ctx, runId: randomUUID() };
+  let lists = 0;
+  f.phone.rpc = async (method, params) => {
+    events.push(method);
+    if (method === 'node.list') {
+      entered.resolve();
+      const node = ++lists === 1 ? { ...readyNode, caps: [], commands: [] } : readyNode;
+      return { ok: true, payload: { nodes: [node] } };
+    }
+    assert.equal(params.nodeId, dedicated);
+    assert.equal(params.command, 'mobile.ui.observe');
+    return { ok: true, payload: { payload: snapshot() } };
+  };
+  f.device.resetDesktop = async (guard, observe) => { guard(); events.push('清理桌面'); await observe(); };
+  const begin = f.phone.taskAction(owner, { action: 'begin', intent: '冷启动', plan: ['观察'] });
+  await entered.promise;
+  assert.equal(f.phone.status().phase, 'starting');
+  assert.throws(() => f.phone.take('early'), /尚未启用/);
+  assert.deepEqual(events, ['node.list']);
+  assert.equal((await begin).phase, 'running');
+  assert.deepEqual(events, ['node.list', 'node.list', '清理桌面', 'node.invoke']);
+  assert.equal(f.device.stops, 0);
+});
+
+test('服务启动时仅在缺少会话读取授权时提示 agent_end 的确切配置项', async () => {
+  for (const value of [true, false, undefined]) {
+    const warnings = [];
+    let service;
+    entry.register({ config: { plugins: { entries: { 'vivic-phone': { hooks: { allowConversationAccess: value } } } } },
+      logger: { warn: m => warnings.push(m) }, runtime: { state: { resolveStateDir() { throw Error('已检查启动提示'); } } },
+      registerService(s) { service = s; }, registerTool() {}, registerNodeInvokePolicy() {}, on() {}, registerGatewayMethod() {}, registerHttpRoute() {} });
+    await assert.rejects(service.start({}), /已检查启动提示/);
+    if (value === true) assert.deepEqual(warnings, []);
+    else assert.match(warnings.join(' '), /\[vivic-phone\].*agent_end.*plugins\.entries\.vivic-phone\.hooks\.allowConversationAccess=true/);
+  }
+});
+
+test('面板与已受理确认的原对话均可见 node.invoke 的网关错误', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const f = await fixture(t);
+  const rejected = { ok: false, error: { code: 'UNAVAILABLE', message: 'node connection changed before dispatch' } };
+  const reason = /node\.invoke mobile\.ui\.observe \[UNAVAILABLE\]：node connection changed before dispatch/;
+  const g = gatewayFixture(f, async (method, _params) => method === 'node.invoke' ? rejected : { ok: true, payload: {} });
+  assert.match((await g.rpc('frame')).error, reason);
+  const s = transaction('send');
+  await f.observe(s);
+  await f.before({ action: 'act', confirmed: true, snapshotId: s.snapshotId, mobileAction: { type: 'activate', ref: 'n1' } });
+  const card = (await f.task({ action: 'confirm', kind: 'send' })).confirmation;
+  await g.rpc('confirm', { confirmationId: card.id });
+  await f.phone.task.approved.pendingWork;
+  assert.match(f.phone.status().current, reason);
+  assert.match(g.calls.find(c => c.method === 'chat.send').params.message, reason);
+  assert.equal(f.phone.status().confirmationOutcome.status, 'failed');
 });

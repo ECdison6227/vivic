@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { nodeInvokeError } from './errors.js';
 import { isDeepStrictEqual } from 'node:util';
 
 // Public commands of the supplied thirdParty Android InvokeDispatcher (including gated commands).
@@ -20,8 +21,15 @@ export class NodePermits {
     guard();
     const key = randomUUID();
     this.#pending.set(key, { nodeId: p.nodeId, command: p.command, params: structuredClone(p.params), guard });
-    try { return await rpc('node.invoke', { ...p, idempotencyKey: key }); }
-    finally { this.#pending.delete(key); }
+    const request = { ...p, idempotencyKey: key };
+    try {
+      const response = await rpc('node.invoke', request);
+      if (response?.ok === false) throw response.error;
+      return response;
+    } catch (error) {
+      guard();
+      throw await nodeInvokeError(request, error);
+    } finally { this.#pending.delete(key); }
   }
   consume({ nodeId, command, params, idempotencyKey }, delivery = false) {
     const grant = this.#pending.get(idempotencyKey);

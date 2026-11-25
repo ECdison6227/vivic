@@ -3,7 +3,9 @@ import { approvalKind, inspectSnapshot, transactionEvidence } from './screen.js'
 import { NodePermits } from './node-policy.js';
 import { activationNotice, activationVersion } from './activation.js';
 
-export class PhoneError extends Error {}
+import { PhoneError } from './errors.js';
+import { waitForMobileCommands } from './enrollment.js';
+export { PhoneError };
 export class ChangedConfirmation extends PhoneError {
   constructor() { super('页面已变化，旧卡失效，请重新观察并确认'); }
 }
@@ -81,7 +83,7 @@ export class Phone {
     clearTimeout(this.timer);
     if (this.closed) return;
     this.timer = setTimeout(() => {
-      if (this.busy || this.device.state === 'starting') return this.touch();
+      if (this.busy || this.task?.phase === 'starting' || this.device.state === 'starting') return this.touch();
       if (this.task?.phase === 'running') this.end('stopped');
       else void this.device.stop();
     }, this.idleMs).unref();
@@ -178,7 +180,9 @@ export class Phone {
       current();
       await this.device.start();
       current();
-      const rpc = (method, params) => this.rpc(method, params, t.life.signal);
+      const rpc = (method, params, signal = t.life.signal) => this.rpc(method, params, signal);
+      await waitForMobileCommands(this.device, rpc, current, { signal: t.life.signal });
+      current();
       await this.device.resetDesktop(current, () => this.nodeValue(rpc, this.device.nodeId, 'mobile.ui.observe', {}, current));
       current();
       t.phase = 'running';
@@ -189,7 +193,10 @@ export class Phone {
       }
       return this.status(t);
     } catch (error) {
-      if (t === this.task && t.phase === 'starting') this.end('stopped');
+      if (t === this.task && t.phase === 'starting') {
+        if (error instanceof PhoneError) t.failureReason = error.message;
+        this.end('stopped');
+      }
       throw error;
     }
   }
@@ -211,8 +218,8 @@ export class Phone {
     guard();
     await this.device.start();
     guard();
-    await this.device.enrollment.enroll(this.device, (method, params) => method === 'node.invoke' ?
-      this.permits.dispatch(rpc, params, guard) : rpc(method, params), guard);
+    await this.device.enrollment.enroll(this.device, (method, params, signal) => method === 'node.invoke' ?
+      this.permits.dispatch(rpc, params, guard) : rpc(method, params, signal), guard, t.life.signal);
     guard();
     await this.device.resetDesktop(guard, () => this.nodeValue(rpc, this.device.nodeId, 'mobile.ui.observe', {}, guard));
     guard();
@@ -270,7 +277,6 @@ export class Phone {
   async nodeValue(rpc, nodeId, command, params, guard, timeoutMs = 10000) {
     const r = await this.permits.dispatch(rpc, { nodeId, command, params, timeoutMs }, guard);
     guard();
-    requirePhone(r.ok, '节点操作未完成，请刷新');
     const envelope = r.payload;
     try { return envelope.payload ?? JSON.parse(envelope.payloadJSON); }
     catch { throw new PhoneError('节点未返回可核验的结果'); }

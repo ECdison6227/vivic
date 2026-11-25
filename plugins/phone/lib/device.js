@@ -162,27 +162,16 @@ export class AndroidDevice {
       if (await installedHash() !== expectedHash) throw new PhoneError('Vivic APK 校验失败');
     }
     this.bootStage = '建立专用节点与网关的连接';
-    await shell(['am', 'force-stop', '--user', '0', appPackage]);
-    await this.writePreference('node.displayName', 'string', tabletName);
+    if (!this.enrolled) {
+      // The name is needed before binding. Force-stopping a paired app during
+      // reconnect also interrupts the accessibility service that is coming up.
+      await shell(['am', 'force-stop', '--user', '0', appPackage]);
+      await this.writePreference('node.displayName', 'string', tabletName);
+    }
     this.link = await startNodeLink(this, request => this.admitDelivery(request));
     bootSignal.throwIfAborted();
     await adbRead(['-s', serial, 'reverse', 'tcp:' + this.gatewayPort, 'tcp:' + this.link.port]);
-    if (this.enrolled) {
-      await this.connectApp();
-      // The debug receiver writes this receipt only after its authenticated session connects.
-      const result = 'cache/voice_e2e_result.json';
-      const read = ['run-as ' + appPackage + " sh -c 'if test -f " + result + '; then cat ' + result + "; fi'"];
-      for (let i = 0; ; i++) {
-        const receipt = await shell(read);
-        if (receipt) {
-          const r = JSON.parse(receipt);
-          if (r.mode !== 'connect' || r.connected !== true || r.ok !== true) throw new PhoneError('专用节点重连失败');
-          break;
-        }
-        if (i === 65) throw new PhoneError('专用节点重连超时');
-        await pause(500, undefined, { signal: bootSignal });
-      }
-    }
+    if (this.enrolled) await this.connectApp();
     this.session = true;
   }
 
@@ -220,6 +209,18 @@ export class AndroidDevice {
       element + "</map>@' \"$f\" > \"$f.new\"; grep -Fq '" + element + "' \"$f.new\" && mv \"$f.new\" \"$f\"";
     const quoted = "'" + edit.replaceAll("'", "'\\''") + "'";
     await this.privateAdb(['shell', 'run-as ' + appPackage + ' sh -c ' + quoted], () => {});
+  }
+
+  async accessibilityStatus(guard) {
+    const setting = async key => (await this.privateAdb(['shell', 'settings', '--user', '0', 'get', 'secure', key], guard)).toString().trim();
+    if (await setting('accessibility_enabled') !== '1') return '安卓系统无障碍未开启';
+    if (!(await setting('enabled_accessibility_services')).split(':').includes(service)) return 'Vivic 无障碍服务未启用';
+    // Read one boolean on the guest. Other preferences may contain pairing credentials.
+    const testPref = 'run-as ' + appPackage + ' grep -Fq \'<boolean name="mobileUi.accessibilityControl.enabled" value="true"\' shared_prefs/openclaw.node.xml';
+    const enabled = (await this.privateAdb(['shell', testPref + '; echo $?'], guard)).toString().trim();
+    if (enabled === '1') return 'Vivic 应用内的 Control other apps 未开启';
+    if (enabled !== '0') return '系统无障碍已开启，无法读取应用内的 Control other apps 开关';
+    return '系统无障碍和应用控制开关均已开启';
   }
 
   async enableControl() {

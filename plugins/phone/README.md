@@ -2,6 +2,16 @@
 
 插件 `vivic-phone`（包名 `@vivic/openclaw-phone`）注册顶层操作工具 **`vivic_tablet`**。它通过原版网关向已配对的安卓 App 派发 `mobile.ui.observe` 和 `mobile.ui.act`。内置 computer 面向桌面。任务工具 `vivic_phone_task` 负责计划、人工介入、确认卡和收尾。客户端使用 `vivic.phone.*` 查看进度和接管。[客户端协议](../../docs/phone-protocol.md)
 
+## 安装
+
+在插件目录运行 `openclaw plugins install .`。在目标网关配置中合并以下设置，保留该插件已有配置。
+
+```json
+{"plugins":{"entries":{"vivic-phone":{"hooks":{"allowConversationAccess":true}}}}}
+```
+
+`plugins.entries.vivic-phone.hooks.allowConversationAccess=true` 允许原版宿主注册 `agent_end`。插件使用会话和运行标识在轮次结束时收回唤醒授权及取消在途操作。缺少这项授权时，服务启动日志会给出配置路径。
+
 ## 专用设备
 
 需要 Node 24、OpenClaw、安卓 SDK 的 emulator 与 platform-tools，以及已安装的 `system-images;android-35;google_apis_playstore_tablet;arm64-v8a`。管理程序读取已有的 thirdParty 调试 APK，路径为 `~/PROJECTS/vivic/lab/openclaw-src/apps/android/app/build/outputs/apk/thirdParty/debug/vivic-2026.11.7-debug-thirdParty-debug.apk`，应用包名为 `top.edsionc.vivic.debug`。插件按这份 APK 的摘要检查安装版本。运行无需 Appium、UiAutomator2、JDK 或新增输入法。
@@ -16,7 +26,8 @@
 2. 插件保留确认者对原会话和工具的授权，在服务调度器中通过本机 SDK 网关客户端调用 `device.pair.setupCode`（limited）。指定 APK 的同 UID 调试接收器 `VoiceE2eReceiver` 使用 connect 模式配置手动网关和一次性 bootstrap 凭据，并调用 App 自身的连接与设备身份流程。安卓 App 保留原来的手动回环地址，专用 adb 通道接入本机插件。插件转发原始认证握手；网关开启 TLS 时，上游使用配置的公钥证书校验链并固定证书指纹。插件只把一次性凭据通过私有子进程的标准输入交给客体。
 3. 以同一 `setupId` 查询 `device.pair.setupStatus`，只绑定网关明确返回的设备身份。插件在专用客体中同步 App 设置里的「Control other apps」，允许此包的受限设置、启用其无障碍组件，并保留客体原有的其他服务项。
 4. App 重连后，通过 `node.pair.list` 查找已绑定身份的能力更新，由 `node.pair.approve` 批准。要求在该节点已批准的能力基础上只增加 mobileUI 及其 observe/act 命令。最后以 `node.list` 核验该节点已连接且提供两个命令，完成系统通知设置后才保存启用记录。确认入口要求 `operator.admin` 和原会话写权限。后台使用当前网关配置及本机已有身份，按方法申请管理、配对、读或写权限。任务叫停、确认者被撤权或服务停止会中断启动。
-5. 成功后发布 `ready` 并唤醒原对话先观察再继续。失败时发布 `startup_failed`，面板可直接显示 `failureReason`，原对话也会收到原因并提示用户。用户可在同一任务再次确认启用。若原对话通知本身未送达，面板可通过 `notification_failed` 和状态获知。私有目录保存版本确认和公开节点 ID，未完成的配对可暂存设置码编号与过期时间。App 自己保管设备密钥。
+5. 首次配对及以后每次启动任务，都按专用节点的完整 ID 轮询 `node.list`。节点已批准、在线，并且当前连接同时宣告 `mobileUI`、`mobile.ui.observe` 和 `mobile.ui.act` 后，才开始桌面核验和观察。命令等待默认每秒一次，最多 90 秒。插件记录等待状态的变化，超时会报告批准状态、连接状态或缺少的命令，以及客体无障碍开关的检查结果。普通重连只申请读取节点目录的权限。
+6. 成功后发布 `ready` 并唤醒原对话先观察再继续。失败时发布 `startup_failed`，面板可直接显示 `failureReason`，原对话也会收到原因并提示用户。用户可在同一任务再次确认启用。若原对话通知本身未送达，面板可通过 `notification_failed` 和状态获知。私有目录保存版本确认和公开节点 ID，未完成的配对可暂存设置码编号与过期时间。App 自己保管设备密钥。
 
 已排查插件内的 HTTP 和 HTTPS 客户端。工具与本机 Unix 套接字间的 HTTP 请求共用专用 `http.Agent`，可适配网关对全局 `http.request` 的代理改写。后台 RPC 通过 OpenClaw 的 WebSocket 客户端连接本网关的回环端口，遵循网关的 TLS 和回环代理策略。adb 使用子进程，端口探测使用 TCP，gRPC 监听由模拟器提供。镜像和 APK 均从本机读取。
 
@@ -32,6 +43,8 @@
 | `registry-lYllqfFW.mjs:1888`、`extensions/linux-node/index.js:417`、`node-invoke-request-DwLtMARG.mjs:3` | 每个命令只有一个策略所有者，相机和定位已有所有者。最终交付给设备的请求保留幂等键。插件使用 SDK 的 WebSocket 服务，在设备收到请求前再核验一次。 |
 
 插件为自己的节点 RPC 生成一次性随机许可，绑定节点、命令、完整参数和仍然有效的授权。原始网关请求没有许可时会被拒绝。即使某条命令已有其他插件的策略，专用平板的最终连接也只向安卓交付已通过本网关许可的两种移动命令。宿主的操作者接入策略只接收账号和角色，见 `operator-access-policy-DMC07wm1.mjs:111`。其他节点继续遵守其原有网关策略。设置码配对期间使用预置的专用节点名，完成后使用持久化的完整节点 ID。
+
+网关拒绝 `node.invoke` 时，工具错误及 `[vivic-phone]` 日志会显示命令、网关错误码和原始说明。诊断会遮盖凭据、验证码和输入文本，不记录调用参数、截图或界面树。
 
 每个新任务（包括同一会话再次开始）都会先返回桌面、结束前台第三方应用并清理最近任务。插件核验前台是桌面、最近任务为空，并通过专用节点再次观察到桌面包名，才发布 `ready`，此前不能看屏、接管或操作。此步骤保留已安装应用和账号登录状态。
 
@@ -53,4 +66,4 @@
 
 ## 验证
 
-此前实机已验证专用 AVD 启动、安装 App、启用无障碍和配对。新版离线测试使用已安装的原版 Code Mode、节点协议帧和模拟设备响应。部署联验应记录本轮顶层 `vivic_tablet`、节点请求经过专用连接后的首次安全观察，以及实际桌面和最近任务清理结果。
+实机已验证专用 AVD 启动、安装 App、启用无障碍和配对。会话 `phone-e2e-8` 验证了原版 Code Mode 顶层可见 `vivic_tablet`，也发现节点连接早于移动命令宣告。本次离线测试覆盖这段等待、超时诊断和首次观察顺序。新版冷启动后的桌面核验与首次安全观察仍待实机联验。

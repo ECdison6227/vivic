@@ -124,3 +124,22 @@ test('仅通过已确认的系统类别设置页关闭更新提醒，读取结�
   await quietUpdateChannels(shell, invoke);
   assert.equal(blocked, true);
 });
+
+test('就绪超时诊断分别读取系统无障碍、已启用组件和应用控制开关', async () => {
+  const d = new AndroidDevice(import.meta.dirname, 18789);
+  for (const [system, services, app, expected] of [
+    ['0', '', '', /系统无障碍未开启/],
+    ['1', 'other/package', '', /服务未启用/],
+    ['1', 'top.edsionc.vivic.debug/ai.openclaw.app.accessibility.OpenClawAccessibilityService', '1', /Control other apps 未开启/],
+    ['1', 'top.edsionc.vivic.debug/ai.openclaw.app.accessibility.OpenClawAccessibilityService', '0', /均已开启/],
+  ]) {
+    d.privateAdb = async (args, guard) => {
+      guard();
+      if (args.at(-1) === 'accessibility_enabled') return Buffer.from(system);
+      if (args.at(-1) === 'enabled_accessibility_services') return Buffer.from(services);
+      assert.match(args.at(-1), /grep -Fq .*mobileUi\.accessibilityControl\.enabled/);
+      return Buffer.from(app);
+    };
+    assert.match(await d.accessibilityStatus(() => {}), expected);
+  }
+});

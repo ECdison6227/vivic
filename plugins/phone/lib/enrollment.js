@@ -3,12 +3,82 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as pause } from 'node:timers/promises';
 import { tabletCommands } from './node-policy.js';
-import { PhoneError } from './control.js';
+import { PhoneError } from './errors.js';
 
 const mobile = ['mobile.ui.observe', 'mobile.ui.act'];
 export const validId = id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
 export const eligible = n => validId(n?.nodeId) && n.connected === true && /^android/i.test(n.platform) &&
   n.caps?.includes('mobileUI') && mobile.every(c => n.commands?.includes(c));
+
+function missingCapability(node) {
+  if (!node) return '网关目录未见绑定节点，尚未连接或未批准';
+  if (node.approvalState === 'pending-reapproval') return '节点能力更新尚未批准';
+  if (node.approvalState !== 'approved' || node.paired === false) return '节点尚未批准';
+  if (!node.connected) return '节点已批准，目前未连接';
+  if (!/^android/i.test(node.platform)) return '绑定节点未宣告安卓平台';
+  const missing = mobile.filter(command => !node.commands?.includes(command));
+  if (!node.caps?.includes('mobileUI')) missing.unshift('mobileUI');
+  if (missing.length) return '已连接，网关命令清单尚未宣告 ' + missing.join('、');
+}
+
+// The live catalog projects the commands this connection can invoke. An Android
+// connect receipt or commands saved for an offline pairing cannot establish readiness.
+export async function waitForMobileCommands(device, rpc, check, {
+  signal = device.life.signal, reconcile, timeoutMs = 90000, intervalMs = 1000,
+} = {}) {
+  const lifetime = AbortSignal.any([signal, device.life.signal]);
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const poll = AbortSignal.any([lifetime, timeout]);
+  const lookup = async (method, params) => {
+    check(); poll.throwIfAborted();
+    const r = await rpc(method, params, poll);
+    check(); poll.throwIfAborted();
+    if (!r.ok) throw new PhoneError('无法读取 ' + method, { cause: r.error });
+    return r.payload;
+  };
+  const id = device.nodeId;
+  if (!validId(id)) throw new PhoneError('缺少专用节点的完整配对 ID');
+  let reason = '尚未取得网关命令清单', previous, lastLog = 0;
+  const start = Date.now();
+  try {
+    for (;;) {
+      try {
+        reason = await reconcile?.(lookup);
+        if (!reason) {
+          const list = await lookup('node.list', {});
+          reason = missingCapability(list.nodes?.find(n => n.nodeId === id));
+        }
+        if (!reason) {
+          console.info('[vivic-phone] 专用节点 ' + id + ' 已批准并宣告 mobile.ui.observe/act，等待 ' + (Date.now() - start) + ' ms');
+          return;
+        }
+      } catch (error) {
+        check(); poll.throwIfAborted();
+        const cause = error?.cause ?? error;
+        if (!cause.retryable && !['timeout', 'closed'].includes(cause.kind) &&
+            (cause.gatewayCode ?? cause.code) !== 'UNAVAILABLE') throw error;
+        reason = '网关暂时无法提供节点清单';
+      }
+      if (reason !== previous || Date.now() - lastLog >= 15000) {
+        console.info('[vivic-phone] 等待专用节点 ' + id + '：' + reason);
+        previous = reason;
+        lastLog = Date.now();
+      }
+      await pause(intervalMs, undefined, { signal: poll });
+    }
+  } catch (error) {
+    check(); lifetime.throwIfAborted();
+    if (!timeout.aborted) throw error;
+    let accessibility;
+    try { accessibility = await device.accessibilityStatus(check); }
+    catch { accessibility = '无法读取安卓无障碍开关'; }
+    check(); signal.throwIfAborted();
+    const message = '等待专用节点移动命令超时（' + timeoutMs / 1000 + ' 秒）：' +
+      (reason ?? previous ?? '尚未取得网关命令清单') + '；' + accessibility;
+    console.warn('[vivic-phone] ' + message);
+    throw new PhoneError(message);
+  }
+}
 
 export class Enrollment {
   constructor(directory) {
@@ -23,17 +93,18 @@ export class Enrollment {
     renameSync(tmp, this.file);
     this.record = record;
   }
-  async enroll(device, rpc, check) {
-    const signal = AbortSignal.any([device.life.signal, AbortSignal.timeout(100000)]);
+  async bindIdentity(device, rpc, check, taskSignal) {
+    const timeout = AbortSignal.timeout(100000);
+    const signal = AbortSignal.any([taskSignal, device.life.signal, timeout]);
     const call = async (method, params) => {
       check(); signal.throwIfAborted();
-      const r = await rpc(method, params);
+      const r = await rpc(method, params, signal);
       if (!r.ok) throw new PhoneError('网关未完成 ' + method + '，请使用有配对权限的原用户连接重试');
       check(); signal.throwIfAborted();
       return r.payload;
     };
     const wait = () => pause(500, undefined, { signal });
-    if (!this.record.nodeId) {
+    try {
       const url = (device.tls ? 'wss' : 'ws') + '://127.0.0.1:' + device.gatewayPort;
       if (this.record.setupId) {
         const r = await call('device.pair.setupStatus', { setupId: this.record.setupId });
@@ -55,32 +126,48 @@ export class Enrollment {
         if (Date.now() >= this.record.expiresAtMs) throw new PhoneError('设置码已过期，请重试启用');
         await wait();
       }
+    } catch (error) {
+      check(); taskSignal.throwIfAborted(); device.life.signal.throwIfAborted();
+      if (!timeout.aborted) throw error;
+      const message = '等待专用节点配对超时：网关尚未返回已批准的设备身份';
+      console.warn('[vivic-phone] ' + message);
+      throw new PhoneError(message);
     }
+  }
+  async enroll(device, rpc, check, taskSignal = device.life.signal) {
+    if (!this.record.nodeId) await this.bindIdentity(device, rpc, check, taskSignal);
     const id = this.record.nodeId;
-    check(); signal.throwIfAborted();
+    check(); taskSignal.throwIfAborted(); device.life.signal.throwIfAborted();
     device.nodeId = id;
     await device.enableControl();
-    for (;;) {
-      const pairing = await call('node.pair.list', {});
+    const reconcile = async lookup => {
+      const pairing = await lookup('node.pair.list', {});
       const pending = pairing.pending?.find(n => n.nodeId === id);
       const baseline = pairing.paired?.find(n => n.nodeId === id);
       if ([...(baseline?.commands ?? []), ...(pending?.commands ?? [])].some(c => !tabletCommands.includes(c)))
         throw new PhoneError('配对请求包含首次启用以外的能力');
+      // A setup receipt can precede the node-role approval record. No approval
+      // is allowed until its existing capability and permission baseline is visible.
+      if (!baseline) return '节点尚未批准';
       if (pending) {
-        if (!baseline || !pending.requestId || !mobile.every(c => pending.commands?.includes(c)) ||
-            !pending.commands.every(c => mobile.includes(c) || baseline.commands?.includes(c)) ||
+        if (!pending.requestId ||
+            !pending.commands?.every(c => mobile.includes(c) || baseline.commands?.includes(c)) ||
             !pending.caps?.every(c => c === 'mobileUI' || baseline.caps?.includes(c)) ||
             Object.entries(pending.permissions || {}).some(([key, value]) => value && !baseline.permissions?.[key]))
           throw new PhoneError('配对请求包含首次启用以外的能力');
-        await call('node.pair.approve', { requestId: pending.requestId });
-      } else if (mobile.every(c => baseline?.commands?.includes(c))) {
-        const list = await call('node.list', {});
-        if (list.nodes?.some(n => n.nodeId === id && eligible(n))) {
-          await device.quietUpdates(call, check);
-          return;
-        }
+        if (!mobile.every(c => pending.commands.includes(c))) return '待批准节点尚未宣告完整的 mobile.ui.observe/act';
+        await lookup('node.pair.approve', { requestId: pending.requestId });
+        return '等待节点能力更新批准生效';
       }
-      await wait();
-    }
+      const missing = mobile.filter(c => !baseline.commands?.includes(c));
+      if (missing.length) return '已批准清单仍缺少 ' + missing.join('、');
+    };
+    await waitForMobileCommands(device, rpc, check, { signal: taskSignal, reconcile });
+    check(); taskSignal.throwIfAborted();
+    await device.quietUpdates(async (method, params) => {
+      const r = await rpc(method, params, taskSignal);
+      check();
+      return r.payload;
+    }, check);
   }
 }

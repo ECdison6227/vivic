@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { dispatchGatewayMethod } from 'openclaw/plugin-sdk/gateway-method-runtime';
+import { NodeInvokeError } from './errors.js';
 import { eligible, validId } from './enrollment.js';
 import { scheduleAccepted } from './background.js';
 import { ChangedConfirmation, PhoneError, requirePhone } from './control.js';
@@ -229,7 +230,8 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
       phone.approval = undefined;
       if (phone.confirmReservation === receipt) phone.confirmReservation = undefined;
       receipt.status = 'failed';
-      receipt.failureReason = error instanceof ChangedConfirmation ? error.message : '节点未证实操作成功，旧卡已失效，请重新观察，勿自动重放';
+      receipt.failureReason = error instanceof ChangedConfirmation ? error.message :
+        (error instanceof NodeInvokeError ? error.message + '。' : '') + '节点未证实操作成功，旧卡已失效，请重新观察，勿自动重放';
       t.current = receipt.failureReason;
       phone.event('confirmation_failed');
     };
