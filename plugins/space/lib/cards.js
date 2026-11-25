@@ -351,8 +351,14 @@ export async function openCards(store, publish, now, panelHost, logger = console
             if (todo) {
                 const { record } = data;
                 const { items } = input;
-                if (fromMarkdown) identifyMarkdownTodos(items, record.displayProps.items);
-                else if (!items.length && record.displayProps.items.length)
+                if (fromMarkdown) {
+                    // Parsed sources only replace items. Equal rows keep their stored IDs, even for duplicate text.
+                    const previous = record.displayProps.items;
+                    if (items.length === previous.length &&
+                        items.every((item, index) => item.text === previous[index].text && item.done === previous[index].done))
+                        return null;
+                    identifyMarkdownTodos(items, previous);
+                } else if (!items.length && record.displayProps.items.length)
                     throw new SpaceError(400, '刷新返回空待办，已保留原清单');
                 if (input.blocks !== undefined && !Array.isArray(input.blocks))
                     throw new SpaceError(400, '待办刷新中的 blocks 需要数组');

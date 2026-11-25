@@ -43,22 +43,6 @@ const markdownTasks = ['# 交接', '- [ ] 交合同', '  附 [清单](https://ex
     '     * [ ] 归档', '', '  保留签名原件', '- [x] 跟进', '', '~~~md', '- [x] 示例', '~~~'].join('\n');
 const swappedTasks = markdownTasks.replace('[ ] 交合同', '[x] 交合同').replace('[X] 发回执', '[ ] 发回执');
 const fencedExample = '~~~md\n- [x] 示例\n~~~';
-// Metadata from the OpenClaw Markdown SDK. The plugin peer is optional in this isolated gateway test.
-const markdownFixture = { markdownToIRWithMeta(source, options) {
-    assert.deepEqual(options, { enableTaskLists: true });
-    if (source === '# 交接') return { ir: { text: '交接', blocks: [{ kind: 'heading', sourceStartLine: 0, sourceEndLine: 1 }] } };
-    if (source === '-') return { ir: { text: '•', listItems: [{ markerOnly: true, sourceStartLine: 0 }] } };
-    if (source !== markdownTasks && source !== swappedTasks) return { ir: { text: source } };
-    const text = '交接\n\n• [ ] 交合同\n附 清单\n\n  1. [X] 发回执\n    • [ ] 归档\n保留签名原件\n\n• [x] 跟进\n\n- [x] 示例\n';
-    return { ir: { text: source === swappedTasks ? text.replace('[ ] 交合同', '[x] 交合同').replace('[X] 发回执', '[ ] 发回执') : text,
-        listItems: [[4, 6, 67, 7, 39], [3, 6, 52, 5, 25], [1, 7, 7, 2, 6], [7, 9, 86, 2, 56]]
-            .map(([sourceStartLine, sourceEndLine, start, sourceIndent, marker]) =>
-                ({ sourceStartLine, sourceEndLine, sourceContent: { start }, sourceIndent, taskMarker: { start: marker } })) } };
-} };
-const markdown = await import('openclaw/plugin-sdk/text-chunking').catch(error => {
-    if (error.code === 'ERR_MODULE_NOT_FOUND' && error.message.includes("Cannot find package 'openclaw'")) return markdownFixture;
-    throw error;
-});
 const pluginApi = {
     registerService(value) { service = value; },
     registerHttpRoute(value) { assert.equal(route, undefined); route = value; },
@@ -80,7 +64,7 @@ const pluginApi = {
     },
 };
 const getSpace = registerSpaceGateway(pluginApi, clock, api => {
-    const host = createRefreshHost(api, () => agentScope, () => markdown);
+    const host = createRefreshHost(api, () => agentScope);
     return { ...host, readSource: (...args) => (onRead ?? host.readSource)(...args) };
 }, async () => ({ resolveMainSessionKeyFromConfig: () => mainSessionKey }));
 registerSpaceTools(pluginApi, getSpace);
@@ -978,8 +962,8 @@ async function testMarkdownRefresh() {
     let source = markdownTasks.replaceAll('\n', '\r\n'), calls = 0;
     onRead = () => Buffer.from(source);
     onComplete = () => { calls++; throw new Error('Markdown 任务清单不需要模型'); };
-    // Even a previous successful hash with swapped checkmarks must be corrected at the next scheduled check.
-    stores.cards.register(card.id, { ...stored(), refreshHash: createHash('sha256').update(source).digest('hex') });
+    // The old Markdown parser could have certified incorrect content for these same bytes.
+    stores.cards.register(card.id, { ...stored(), refreshHash: 'markdown:' + createHash('sha256').update(source).digest('hex') });
     await stop();
     await start();
     at += day;
@@ -997,7 +981,7 @@ async function testMarkdownRefresh() {
     source = swappedTasks;
     assert.equal((await check()).updated, true);
     assert.deepEqual(items(), expected.map((item, i) => i < 2 ? { ...item, done: !item.done } : item));
-    for (const empty of ['# 交接', '-', ' \r\n\t', '']) {
+    for (const empty of ['# 交接', '-']) {
         source = empty;
         assert.equal((await check()).updated, true);
         assert.deepEqual(items(), []);
@@ -1005,6 +989,45 @@ async function testMarkdownRefresh() {
         source = markdownTasks;
         assert.equal((await check()).updated, true);
     }
+    for (const unusable of ['', ' \r\n\t', '\uFEFF', '<!--只有内部说明-->', '<html>登录页面</html>',
+        '- [ ] 公开<!--内部说明\n  - [x] 内部任务\n  --> 尾注']) {
+        source = unusable;
+        const before = stored();
+        assert.equal((await check()).refreshStatus, 'failed');
+        assert.deepEqual(items(), before.data.record.displayProps.items);
+        assert.equal(stored().refreshHash, before.refreshHash);
+        assert.equal(stored().refreshedAt, before.refreshedAt);
+    }
+
+    source = ['\uFEFF- [ ] 首项<!--内部备注-->继续', '  - [x] **子<!--内部加粗-->项**',
+        '    续行[文<!--内部链接-->档](https://example.org/doc)', '', '<!--', '- [x] 内部任务', '-->', '',
+        '<section>', '- [x] 内部 HTML', '</section>', '', '~~~md', '- [x] 代码示例', '~~~', '',
+        '> - [X] 后续', '- 普通条目', '- [ ] 前<!--内部跨行', '  注释-->后',
+        '- [x] 输入 `<!--注释示例-->`'].join('\r\n');
+    assert.equal((await check()).refreshStatus, 'ok');
+    assert.deepEqual(items().map(({ text, done }) => [text, done]), [
+        ['首项继续', false], ['**子项**\n续行[文档](https://example.org/doc)', true], ['后续', true],
+        ['前后', false], ['输入 `<!--注释示例-->`', true],
+    ]);
+    const publicCard = (await rpc('list')).cards.find(row => row.id === card.id);
+    assert.doesNotMatch(JSON.stringify(publicCard), /内部|代码示例|普通条目|\uFEFF/);
+
+    source = '- [ ] 同名\n- [ ] 同名\n- [x] 同名';
+    assert.equal((await check()).updated, true);
+    const duplicates = stored();
+    assert.equal(new Set(items().map(item => item.id)).size, 3);
+    const notifications = notices.length;
+    for (const suffix of ['', '\n<!--仅改了注释-->']) {
+        source += suffix;
+        at += 1_000;
+        assert.equal((await check()).updated, false);
+        assert.deepEqual(items(), duplicates.data.record.displayProps.items);
+        assert.equal(stored().version, duplicates.version);
+        assert.equal(stored().refreshedAt, duplicates.refreshedAt);
+        assert.equal(stored().refreshCheckedAt, at);
+    }
+    assert.equal(notices.length, notifications);
+    assert.notEqual(stored().refreshHash, duplicates.refreshHash);
     assert.equal(calls, 0);
     source = fencedExample;
     const original = stored();
@@ -1013,6 +1036,68 @@ async function testMarkdownRefresh() {
     assert.equal(calls, 1);
     assert.equal(stored().refreshHash, original.refreshHash);
     assert.deepEqual(stored().data, original.data);
+    source = '请根据公开说明整理。<!--内部：不要公开-->\n\n<!--\n- [x] 内部待办\n-->';
+    let modelSource;
+    onComplete = ({ messages }) => {
+        modelSource = JSON.parse(messages[0].content).content;
+        return modelText(JSON.stringify({ items: [{ id: 'public', text: '公开事项', done: false }] }));
+    };
+    assert.equal((await check()).refreshStatus, 'ok');
+    assert.equal(modelSource, '请根据公开说明整理。');
+    await rpc('delete', { id: card.id });
+}
+
+async function testWebChecklistReads() {
+    const ref = 'https://example.org/tasks.md';
+    const data = { record: { displayProps: { items: [] } } };
+    const { card } = await rpc('create', { kind: 'pinned', type: 'TodoCard', title: '网页待办', data,
+        refresh: { ...refresh, rhythm: 'none', source: { type: 'url', ref } } }, owner);
+    const stored = () => stores.cards.entries().find(row => row.key === card.id).value;
+    const check = () => useTool('vivic_panel_refresh', { id: card.id });
+    let respond = () => new Response('- [x] 已签收'), released = 0, bodyReads = 0, modelCalls = 0;
+    const host = createRefreshHost(pluginApi, () => agentScope, () => ({
+        async fetchWithSsrFGuard({ url, init, signal }) {
+            assert.equal(url, ref);
+            assert.equal(init.method, 'GET');
+            assert.ok(signal instanceof AbortSignal);
+            return { response: respond(), release() { released++; } };
+        },
+        async readResponseWithLimit(response, limit) {
+            assert.equal(limit, 256 * 1024);
+            bodyReads++;
+            return Buffer.from(await response.arrayBuffer());
+        },
+    }));
+    onRead = host.readSource;
+    onComplete = () => { modelCalls++; throw new Error('无有效来源时不应调用模型'); };
+    assert.equal((await check()).refreshStatus, 'ok');
+    const before = stored();
+    assert.equal(before.data.record.displayProps.items[0].text, '已签收');
+    const checkFailure = async () => {
+        const result = await check();
+        assert.equal(result.refreshStatus, 'failed');
+        assert.equal(result.updated, false);
+        for (const key of ['data', 'blocks', 'title', 'refreshHash', 'refreshedAt'])
+            assert.deepEqual(stored()[key], before[key], key);
+    };
+    for (const status of [201, 204, 206, 304, 500]) {
+        respond = () => new Response([204, 304].includes(status) ? null : '- [x] 不得写入', { status });
+        await checkFailure();
+    }
+    assert.equal(bodyReads, 1);
+    for (const body of [null, ' \t\r\n', '\uFEFF', new ReadableStream({ start(controller) { controller.error(new Error('读取中断')); } })]) {
+        respond = () => new Response(body);
+        await checkFailure();
+    }
+    assert.equal(released, 10);
+    respond = () => { throw new Error('来源无法连接'); };
+    await checkFailure();
+    assert.equal(released, 10);
+    respond = () => new Response('# 网页待办');
+    assert.equal((await check()).refreshStatus, 'ok');
+    assert.deepEqual(stored().data.record.displayProps.items, []);
+    assert.notEqual(stored().refreshHash, before.refreshHash);
+    assert.equal(modelCalls, 0);
     await rpc('delete', { id: card.id });
 }
 
@@ -1530,6 +1615,7 @@ try {
     await testEditableChecklistIds();
     await testChecklistWrites();
     await testMarkdownRefresh();
+    await testWebChecklistReads();
     await testHourlyWeek();
     await testInvalidStoredCards();
     assert.deepEqual(history, []);

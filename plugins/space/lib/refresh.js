@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { parts } from './blocks.js';
+import { parseTodoSource } from './todo-markdown.js';
 import { MissingSourceAgentError, SpaceError } from './errors.js';
 
 const minute = 60_000;
@@ -71,9 +72,11 @@ export function createPanelRefresh(cards, host, now) {
             signal.throwIfAborted();
             const todo = card.type === 'TodoCard';
             const text = source.toString('utf8');
-            const items = todo ? await host.markdownTasks(text, card.refreshHash?.startsWith('markdown:')) : undefined;
-            // A model-generated card can have the same source bytes and different checkboxes.
-            const digest = (items === undefined ? '' : 'markdown:') + createHash('sha256').update(source).digest('hex');
+            if (!text.trim()) throw new SpaceError(400, '来源正文为空');
+            const { items, content: modelSource } = todo ? parseTodoSource(text, card.refreshHash?.startsWith('markdown:')) : { content: text };
+            // Recheck results from before GFM extraction or HTML removal, even for identical source bytes.
+            const format = items !== undefined ? 'markdown:gfm:' : modelSource !== text ? 'prose:gfm:' : '';
+            const digest = format + createHash('sha256').update(source).digest('hex');
             if (manual || digest !== card.refreshHash) {
                 const assertCurrent = () => {
                     signal.throwIfAborted();
@@ -81,7 +84,7 @@ export function createPanelRefresh(cards, host, now) {
                 };
                 assertCurrent();
                 const input = items === undefined
-                    ? JSON.parse(await host.renderPanel({ agentId, title: card.title, use: card.refresh.use, content: text, todo, signal, assertCurrent }))
+                    ? JSON.parse(await host.renderPanel({ agentId, title: card.title, use: card.refresh.use, content: modelSource, todo, signal, assertCurrent }))
                     : { items };
                 assertCurrent();
                 content = cards.prepareRefresh(card, input, items !== undefined);
