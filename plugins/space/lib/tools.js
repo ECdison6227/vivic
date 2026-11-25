@@ -1,23 +1,21 @@
-import { isRefreshSession } from './refresh.js';
-
 const string = description => ({ type: 'string', description });
 const nullableString = description => ({ anyOf: [{ type: 'string' }, { type: 'null' }], description });
 const choice = (values, description) => ({ type: 'string', enum: values, description });
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
-const blocks = {
+export const cardBlockSchema = {
     type: 'array', minItems: 1, maxItems: 6,
     description: '内容组件。倒计时写目标日期，剩余天数由显示端现算。日期填写 YYYY-MM-DD 或 YYYY-MM-DD HH:mm。',
     items: {
         type: 'object', required: ['type'], additionalProperties: false,
         properties: {
             type: choice(['text', 'sentence', 'stats', 'countdown', 'progress', 'stages', 'list', 'table', 'links', 'mindmap'], '组件类型'),
-            id: string('list 块的稳定编号，在同一卡片内唯一。刷新时沿用原块和勾选项编号。'),
+            id: string('list 块的稳定编号，在同一卡片内唯一。'),
             title: string('可选的组件标题'), text: string('text 的正文'), ordered: { type: 'boolean' },
             runs: { type: 'array', minItems: 1, items: object({ text: string('片段文字'), secondary: { type: 'boolean', description: '次要文字淡显' } }, ['text']) },
             aside: string('sentence 底部的小字备注'), empty: string('list 没有条目时显示的文字，此时 items 传 []'),
             items: {
                 type: 'array', items: { type: 'object', additionalProperties: true },
-                description: 'stats 用 label/value，可加 suffix（如「当前」）。countdown 用 label/date，progress 用 label/value（0～100），stages 用 label/state（done/current/todo/blocked）。list 用 title，勾选项用稳定的 id 和布尔值 done，可加 value（右侧状态或数值）、lines（灰色副行文字数组）、day（YYYY-MM-DD）、url（点击打开）。links 用 title/url。',
+                description: 'stats 用 label/value，可加 suffix（如「当前」）。countdown 用 label/date，progress 用 label/value（0～100），stages 用 label/state（done/current/todo/blocked）。list 用 title 和可选的布尔值 done，普通 TodoCard 的勾选项与详情共用同一 id，可加 value（右侧状态或数值）、lines（灰色副行文字数组）、day（YYYY-MM-DD）、url（点击打开）。links 用 title/url。',
             },
             columns: { type: 'array', items: { type: 'string' } },
             rows: { type: 'array', items: { anyOf: [
@@ -39,10 +37,10 @@ export function registerSpaceTools(api, getSpace) {
             },
         };
     }
-    const card = context => tool('vivic_card', '大屏卡片', '新建、更新或软删除 Vivic 卡片。建首页面板前，先从对话确认 subject（看什么、读哪份数据）、use（怎么用）、rhythm（多久更新），缺哪项就先问，不要猜。确认后先单独回复「在建」，再用 kind=pinned、title 和 blocks 创建；工具成功后另发回执，说明已上首页和何时、怎样更新。更新、关闭需 id，关闭用 delete。改完面板所读的数据后，用 vivic_panel_refresh 立即刷新。',
+    const card = context => tool('vivic_card', '大屏卡片', '新建、更新或软删除 Vivic 卡片。建首页面板前，先从对话确认 subject（看什么、读哪份数据）、use（怎么用）、rhythm（多久更新），缺哪项就先问，不要猜。确认后先单独回复「在建」，再用 kind=pinned、title 和 blocks 创建；工具成功后另发回执，说明已上首页和何时、怎样更新。更新、关闭需 id，关闭用 delete。设了 refresh 的面板正文只读，清单由来源决定。改完面板所读的数据后，用 vivic_panel_refresh 立即刷新。',
         object({
             action: choice(['create', 'update', 'delete'], '操作'), id: string('要更新或删除的卡片 id'),
-            kind: choice(['reply', 'task', 'pinned', 'doc'], '新建卡片的种类，默认 reply'), title: string('卡片标题'), blocks,
+            kind: choice(['reply', 'task', 'pinned', 'doc'], '新建卡片的种类，默认 reply'), title: string('卡片标题'), blocks: cardBlockSchema,
             pinned: { type: 'boolean', description: '钉在大屏上' }, saved: { type: 'boolean', description: '保留此卡片' },
             sources: { type: 'array', description: '标题旁的数据来源', items: object({ brand: string('来源品牌'), label: string('显示名称') }, ['brand']) },
             buttons: { type: 'array', maxItems: 2, items: { anyOf: [
@@ -69,12 +67,6 @@ export function registerSpaceTools(api, getSpace) {
     api.registerTool(card, { name: 'vivic_card' });
     api.registerTool(tool('vivic_panel_refresh', '立即刷新面板', '改完待办等来源数据后，立即检查指定面板的数据源。内容未变会跳过助手更新。',
         object({ id: string('要刷新的固定卡片 id') }, ['id']), (service, { id }) => service.refreshPanel(id)));
-    // toolsAlsoAllow grants access to our tool; the host hook limits this worker to it.
-    api.on('before_tool_call', (event, context) => {
-        if (isRefreshSession(context.sessionKey) && event.toolName !== 'vivic_card')
-            return { block: true, blockReason: '面板刷新只允许使用 vivic_card' };
-    });
-
     const pair = tool('vivic_space_pair', '批准大屏配对', '用大屏上正在显示的配对码批准这块屏。需要通过邀请链接配对时，可签发一次性邀请。',
         object({
             action: choice(['approve', 'invite'], '默认 approve，传入 code 即可批准。invite 用于签发邀请'),

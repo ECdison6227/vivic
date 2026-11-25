@@ -1,13 +1,8 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { parts } from './blocks.js';
-import { ChecklistMatchError, SpaceError } from './errors.js';
+import { SpaceError } from './errors.js';
 
 const minute = 60_000;
-const sessionPrefix = 'subagent:vivic-panel-';
-export function isRefreshSession(key) {
-    return typeof key === 'string' && /(?:^|:)subagent:vivic-panel-/.test(key);
-}
-
 function dailySlot(p, scheduledMinute) {
     const localDate = Date.UTC(p.y, p.mo - 1, p.d);
     return localDate - (p.h * 60 + p.mi < scheduledMinute ? 86_400_000 : 0);
@@ -50,45 +45,36 @@ export function panelReceipt(card) {
 }
 
 export function createPanelRefresh(cards, host, now) {
-    const active = new Map(), sessions = new Map();
+    const active = new Map();
     const lifetime = new AbortController();
     const current = () => lifetime.signal.throwIfAborted();
 
     async function update(id) {
         current();
         const card = cards.panel(id);
-        let hash = card.refreshHash, staged, status = 'ok', sessionKey, session, refreshError;
+        let hash = card.refreshHash, content, status = 'ok';
         try {
             const agentId = card.refreshAgentId ?? await host.defaultAgentId();
             const source = await host.readSource(card.refresh.source, agentId, lifetime.signal);
             current();
             const digest = createHash('sha256').update(source).digest('hex');
             if (digest !== hash) {
-                sessionKey = `agent:${agentId}:${sessionPrefix}${randomUUID()}`;
-                session = { card, content: source.toString('utf8') };
-                sessions.set(sessionKey, session);
-                const message = JSON.stringify({ id, title: card.title, blocks: card.blocks, type: card.type, data: card.data,
-                    use: card.refresh.use, content: session.content });
-                await host.runAgent({ sessionKey, message, signal: lifetime.signal, assertCurrent() {
+                const assertCurrent = () => {
                     current();
                     if (cards.panel(id) !== card) throw new SpaceError(409, '面板已被改动');
-                } });
-                if (session.failure) throw session.failure;
-                if (!session.staged) throw new Error('助手没有更新指定的面板');
-                staged = session.staged;
+                };
+                const response = await host.renderPanel({ agentId, title: card.title, use: card.refresh.use,
+                    content: source.toString('utf8'), signal: lifetime.signal, assertCurrent });
+                assertCurrent();
+                content = cards.prepareRefresh(card, JSON.parse(response));
                 hash = digest;
             }
         } catch (error) {
-            if (session?.failure) {
-                status = 'failed';
-                refreshError = session.failure.message;
-            } else status = failureStatus(error);
-        } finally {
-            if (sessionKey) sessions.delete(sessionKey);
+            status = failureStatus(error);
         }
-        const { refreshedAt, refreshCheckedAt } = await cards.finishRefresh(card, staged, status, hash, current, refreshError);
+        const { refreshedAt, refreshCheckedAt } = await cards.finishRefresh(card, content, status, hash, current);
         return { id, refreshStatus: status, refreshCheckedAt, ...(refreshedAt !== undefined && { refreshedAt }),
-            ...(refreshError && { refreshError }), updated: Boolean(staged) };
+            updated: Boolean(content) };
     }
 
     function refresh(id, manual = false) {
@@ -111,24 +97,6 @@ export function createPanelRefresh(cards, host, now) {
         async tick() {
             const at = now();
             await Promise.all(cards.panels().filter(card => !active.has(card.id) && due(card, at)).map(card => refresh(card.id)));
-        },
-        stage(sessionKey, input) {
-            current();
-            const session = sessions.get(sessionKey);
-            if (!session || input.action !== 'update' || input.id !== session.card.id)
-                throw new SpaceError(403, '刷新助手只能更新本次指定的面板');
-            const allowed = ['action', 'id', 'expectedVersion', 'title', 'blocks'];
-            if (Object.keys(input).some(key => !allowed.includes(key)) || input.blocks === undefined)
-                throw new SpaceError(400, '刷新必须提交完整的新 blocks，只可同时更新 title');
-            if (input.expectedVersion !== undefined && input.expectedVersion !== session.card.version)
-                throw new SpaceError(409, '面板版本不符');
-            if (session.failure) throw session.failure;
-            try { session.staged = cards.prepareRefresh(session.card, input, session.content); }
-            catch (error) {
-                if (error instanceof ChecklistMatchError) session.failure = error;
-                throw error;
-            }
-            return { id: input.id };
         },
         stop() { lifetime.abort(); },
     };

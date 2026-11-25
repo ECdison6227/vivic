@@ -45,7 +45,7 @@
 .vivic-core-list-empty { margin: 0; padding: 4px 0; }
 .vivic-core-check { display: grid; place-items: center; width: 16px; height: 16px; margin-top: 2px; border-radius: 5px; font-size: 10px; font-weight: 700;
   border: 1.5px solid color-mix(in srgb, var(--tone, currentColor) 45%, transparent); color: var(--tone, currentColor); }
-button.vivic-core-check { padding: 0; background: transparent; cursor: pointer; }
+[data-readonly-checklist] .vivic-core-list li { cursor: default; }
 .vivic-core-list[data-ordered] .vivic-core-check { border: 0; opacity: .5; }
 .vivic-core-list:not([data-ordered]) li[data-done] .vivic-core-check { border-color: currentColor; background: currentColor; color: var(--vh-solid, #fff); }
 .vivic-core-list li[data-done] .vivic-core-list-body > span:first-child { text-decoration: line-through; opacity: .5; }

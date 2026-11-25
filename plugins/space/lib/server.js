@@ -5,7 +5,7 @@ import { SpaceError } from './errors.js';
 import { openCards, outward } from './cards.js';
 import { openPairing } from './pairing.js';
 import { eventStream } from './streams.js';
-import { createPanelRefresh, isRefreshSession, panelReceipt } from './refresh.js';
+import { createPanelRefresh, panelReceipt } from './refresh.js';
 
 const health = { ok: true, app: 'vivicloud', version: '0.1.0' };
 function json(res, value, status = 200) {
@@ -238,7 +238,6 @@ export async function createSpace({ stores, onCardChange, panelHost, logger = co
         refreshPanel(id) { running(); return panels.refreshNow(id); },
         async editCard(input, context = {}) {
             running();
-            if (isRefreshSession(context.sessionKey)) return panels.stage(context.sessionKey, input);
             const card = await cards.write(input.action, { ...input, kind: input.kind ?? 'reply' }, {
                 agentId: context.agentId,
                 assertCurrent() {

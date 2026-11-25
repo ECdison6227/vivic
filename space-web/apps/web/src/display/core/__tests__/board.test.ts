@@ -22,9 +22,11 @@ describe("Display card projection", () => {
     expect(visibleCards(rows, NOW - 1).some(card => card.id === "task:old")).toBe(true);
   });
 
-  it("keeps task results and foreign rich records read-only while panels and native checklists can be changed", () => {
+  it("keeps task results and foreign rich records read-only and marks source-backed panels read-only even before the first refresh", () => {
     expect(toDisplayCard(raw("task:run"))?.readonlyChecklist).toBe(true);
     expect(toDisplayCard(raw("scene", { type: "WeeklyScheduleCard", data: { record: {} } }))?.readonlyChecklist).toBe(true);
+    expect(toDisplayCard(raw("panel:manual", { readonlyChecklist: true }))?.readonlyChecklist).toBe(true);
+    expect(toDisplayCard(raw("panel:daily", { refresh: { rhythm: "daily" } }))?.readonlyChecklist).toBe(true);
     expect(toDisplayCard(raw("panel:plan"))?.readonlyChecklist).toBeFalsy();
     expect(toDisplayCard(raw("todo", { type: "TodoCard", data: { record: {} } }))?.readonlyChecklist).toBeFalsy();
   });

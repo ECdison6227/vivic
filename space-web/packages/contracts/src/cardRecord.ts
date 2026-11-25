@@ -38,7 +38,12 @@ export const PanelRefreshSchema = z.strictObject({
   timezone: nonEmpty.refine(isValidTimeZone, "需要有效的时区"),
   source: z.discriminatedUnion("type", [
     z.strictObject({ type: z.literal("memory_file"), ref: z.string().refine(isSafeMemoryRef, "文件路径必须在助手工作区的 memory/ 下") }),
-    z.strictObject({ type: z.literal("url"), ref: HttpUrlSchema }),
+    z.strictObject({ type: z.literal("url"), ref: HttpUrlSchema.refine(value => {
+      try {
+        const { username, password } = new URL(value);
+        return !username && !password;
+      } catch { return false; }
+    }, "来源网址不能内嵌用户名或密码") }),
   ]),
   use: nonEmpty,
 });
@@ -71,7 +76,7 @@ export const CoreCardSchema = z.strictObject({
     refreshStatus: RefreshStatusSchema.optional(),
     refreshedAt: RefreshedAtSchema.optional(),
     refreshCheckedAt: RefreshedAtSchema.optional(),
-    refreshError: z.string().max(160).optional(),
+    readonlyChecklist: z.boolean().optional(),
   }),
   sourceData: z.looseObject({ coreId: z.string().min(1).max(128) }),
 });

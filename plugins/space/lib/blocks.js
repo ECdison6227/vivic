@@ -1,7 +1,7 @@
-// Card components and checklist identity follow vivic-core/panels.js and cards.js.
+// Card components follow vivic-core/panels.js.
 import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
-import { ChecklistMatchError, SpaceError } from './errors.js';
+import { SpaceError } from './errors.js';
 
 const TONES = ['neutral', 'accent', 'green', 'orange', 'red', 'blue'];
 class PanelError extends SpaceError {
@@ -144,7 +144,12 @@ function refreshOf(value) {
     catch { throw new PanelError('refresh.timezone 需要有效的时区'); }
     const { type, ref } = obj(source, 'refresh.source');
     if (type !== 'memory_file' && type !== 'url') throw new PanelError('refresh.source.type 需要 memory_file 或 url');
-    return { rhythm, at, timezone, source: { type, ref: type === 'memory_file' ? memoryFileRef(ref) : urlOf(ref) }, use: literal(use, '面板用途') };
+    const sourceRef = type === 'memory_file' ? memoryFileRef(ref) : urlOf(ref);
+    if (type === 'url') {
+        const url = new URL(sourceRef);
+        if (url.username || url.password) throw new PanelError('来源网址不能内嵌用户名或密码');
+    }
+    return { rhythm, at, timezone, source: { type, ref: sourceRef }, use: literal(use, '面板用途') };
 }
 export function panelFields(input, previousRefresh, isOwner) {
     const fields = {};
@@ -225,16 +230,16 @@ function block(raw, i, zone) {
         case 'list': {
             const ids = new Set();
             if (b.id !== undefined && (typeof b.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(b.id)))
-                throw new ChecklistMatchError('清单块 id 需要 1～64 个字母、数字、下划线或短横线');
+                throw new PanelError('清单块 id 需要 1～64 个字母、数字、下划线或短横线');
             return { type: 'list', id: b.id, title, empty: str(b.empty, 80, '空清单说明', false), ordered: b.ordered === true || undefined, items: items(12, true).map((x) => {
                     if (x.id !== undefined && (typeof x.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(x.id)))
-                        throw new ChecklistMatchError('清单项 id 需要 1～64 个字母、数字、下划线或短横线');
+                        throw new PanelError('清单项 id 需要 1～64 个字母、数字、下划线或短横线');
                     if (x.id !== undefined) {
                         if (ids.has(x.id))
-                            throw new ChecklistMatchError('同一清单内的条目 id 不能重复');
+                            throw new PanelError('同一清单内的条目 id 不能重复');
                         ids.add(x.id);
                     }
-                    return { id: x.id, title: str(x.title, 40, '条目'), note: str(x.note, 80, '说明', false), tag: str(x.tag, 8, '标签', false), tone: tone(x.tone), date: when(x.date, where, false, zone), done: typeof x.done === 'boolean' ? x.done : undefined,
+                    return { id: x.id, title: str(x.title, 40, '条目'), note: str(x.note, 80, '说明', false), tag: str(x.tag, 8, '标签', false), tone: tone(x.tone), date: when(x.date, where, false, zone), done: x.done === undefined ? undefined : boolean(x.done, '清单项 done'),
                         value: str(x.value, 80, '右侧文字', false),
                         lines: x.lines === undefined ? undefined : list(x.lines, Infinity, '副行', true).map(line => literal(line, '副行文字')),
                         day: x.day === undefined ? undefined : calendarDay(x.day), url: x.url === undefined ? undefined : urlOf(x.url) };
@@ -280,38 +285,8 @@ function validateBlocks(raw, zone) {
     } })() : raw;
     const blocks = list(value, 6, '面板组件').map((value, index) => block(value, index, zone));
     const ids = blocks.flatMap(b => b.type === 'list' && b.id ? [b.id] : []);
-    if (new Set(ids).size !== ids.length) throw new ChecklistMatchError('清单块 id 重复');
+    if (new Set(ids).size !== ids.length) throw new PanelError('清单块 id 重复');
     return blocks;
-}
-export function checklistKey(block, index) {
-    return block.id ? 'id:' + block.id : 'slot:' + index + ':' + (block.title ?? '');
-}
-
-function identifyChecklistItems(block, previous) {
-    const items = block.items;
-    if (!items.some(item => typeof item.done === 'boolean')) return block;
-    const old = previous?.items ?? [];
-    const used = new Set(items.map(item => item.id));
-    const sameDetails = (left, right) => left.title === right.title &&
-        left.note === right.note && left.tag === right.tag && left.date?.at === right.date?.at && left.date?.allDay === right.date?.allDay &&
-        left.day === right.day && left.url === right.url;
-    const identified = new Map();
-    for (const item of items) {
-        if (item.id || typeof item.done !== 'boolean')
-            continue;
-        const sameTitle = (x) => x.title === item.title;
-        const sameItem = (x) => sameDetails(item, x);
-        const titled = old.filter(sameTitle);
-        const matches = titled.length === 1 && items.filter(sameTitle).length === 1 ? titled
-            : items.filter(sameItem).length === 1 ? titled.filter(sameItem) : [];
-        const previousId = matches.length === 1 ? matches[0].id : undefined;
-        const id = previousId && !used.has(previousId) ? previousId : `check_${randomUUID()}`;
-        used.add(id);
-        identified.set(item, { ...item, id });
-    }
-    if (!identified.size)
-        return block;
-    return { ...block, items: items.map(item => identified.get(item) ?? item) };
 }
 const sourceLabel = /^(?:数据来源|来源|source)\s*[:：]?$/iu;
 const sourceLine = /^[*_`]*(?:数据来源|来源|source)[*_`]*\s*(?:[:：]|$)/iu;
@@ -352,7 +327,6 @@ function checkBlocks(raw, kind, zone) {
         return blocks;
     }
     catch (e) {
-        if (e instanceof ChecklistMatchError) throw e;
         throw new PanelError(e instanceof PanelError ? e.message : 'blocks 格式不对');
     }
 }
@@ -366,13 +340,18 @@ export function checkRich(type, data) {
         throw new PanelError('data 超过 256KB', 413);
     return { type, data: JSON.parse(text) };
 }
-/** A to-do card is a checklist even before anything is ticked (Space only sends done once it is true). */
-const todoBlocks = (blocks, type) => type !== 'TodoCard' ? blocks
-    : blocks.map(b => b.type !== 'list' || b.ordered ? b : { ...b, items: b.items.map(x => ({ ...x, done: x.done === true })) });
-export function cardBlocks(raw, kind, type, previous = [], zone, refreshing = false) {
-    const blocks = checkBlocks(raw, kind, zone);
-    // Refresh must validate submitted IDs before the ordinary writer can allocate any.
-    if (refreshing) return blocks;
-    const old = new Map(previous.flatMap((b, i) => b.type === 'list' ? [[checklistKey(b, i), b]] : []));
-    return todoBlocks(blocks, type).map((b, i) => b.type === 'list' ? identifyChecklistItems(b, old.get(checklistKey(b, i))) : b);
+export function cardBlocks(raw, kind, { type, refresh, data }) {
+    const blocks = checkBlocks(raw, kind, refresh?.timezone);
+    if (refresh) return blocks;
+    const richTodo = type === 'TodoCard' && Array.isArray(data?.record?.displayProps?.items);
+    for (const block of blocks) {
+        if (block.type !== 'list' || block.ordered) continue;
+        for (const item of block.items) {
+            if (type === 'TodoCard') item.done ??= false;
+            if (typeof item.done !== 'boolean' || item.id) continue;
+            if (richTodo) throw new PanelError('待办正文与详情需使用相同的条目 id');
+            item.id = `check_${randomUUID()}`;
+        }
+    }
+    return blocks;
 }

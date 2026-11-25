@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import { toDisplayCard } from "../../core/board";
 import { ScreenCanvas } from "@/canvas/ScreenCanvas";
 import type { ScreenNode } from "../layout";
 import { ScreenBoard } from "../ScreenBoard";
@@ -78,6 +79,34 @@ it("marks ambient persistent cards with data-overflow only when card content act
     Object.defineProperty(card, "scrollHeight", { configurable: true, value: 420 });
     await act(async () => { resizeCallback?.(); });
     expect(tile.dataset.overflow).toBe("true");
+  } finally {
+    await act(async () => root.unmount());
+    parent.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps source-backed list rows inert and preserves ordinary card navigation", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const parent = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(parent);
+  const open = vi.fn();
+  const card = { id: "todo", kind: "pinned", type: "TodoCard", pinned: true, status: "active", title: "明日待办",
+    blocks: [{ type: "list", items: [{ id: "a", title: "已办", done: true }, { id: "b", title: "待办", done: false }] }] };
+  try {
+    for (const readonlyChecklist of [true, false]) {
+      const { record } = toDisplayCard({ ...card, readonlyChecklist })!;
+      const node = { record, x: 0, y: 0, width: 600, height: 320 };
+      await act(async () => root.render(<ScreenCanvas layer="persistent" nodes={[node]} open={open} simple left={0} width={600} />));
+      const markers = parent.querySelectorAll<HTMLElement>(".vivic-core-check");
+      expect(Array.from(markers, el => el.textContent)).toEqual(["✓", ""]);
+      expect(markers[1].closest("li")?.querySelector("button, input, [tabindex]")).toBeNull();
+      markers[1].click();
+      expect(open).toHaveBeenCalledTimes(readonlyChecklist ? 0 : 1);
+      parent.querySelector<HTMLElement>(".vivic-core-title")!.click();
+      expect(open).toHaveBeenCalledWith("todo");
+      open.mockClear();
+    }
   } finally {
     await act(async () => root.unmount());
     parent.remove();

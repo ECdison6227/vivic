@@ -160,14 +160,14 @@ export const CoreCardView = ({ card }: { card: CoreCard }) => {
   }, [timed]);
   const sources = card.displayProps.sources;
   const refreshNotice = formatRefreshStatus(card.displayProps.refreshStatus);
-  const { refreshedAt, refreshCheckedAt, refreshError } = card.displayProps;
+  const { refreshedAt, refreshCheckedAt } = card.displayProps;
   // Older failed cards used refreshedAt for the failed check, with no known content time.
   const legacyFailure = Boolean(refreshNotice) && refreshCheckedAt === undefined;
   const refreshedLabel = legacyFailure ? null : formatRefreshedAt(refreshedAt);
   const checkLabel = refreshNotice && (formatRefreshedAt(refreshCheckedAt ?? refreshedAt, "检查失败") ?? "检查失败");
-  const reason = refreshError || (refreshNotice !== "检查失败" ? refreshNotice : null);
+  const reason = refreshNotice !== "检查失败" ? refreshNotice : null;
   return (
-    <div className="vivic-core-card" style={{ maxHeight: Math.max(56, card.layout.height - CARD_INNER_HEIGHT) }} data-vivic-core-card={card.sourceData.coreId}>
+    <div className="vivic-core-card" style={{ maxHeight: Math.max(56, card.layout.height - CARD_INNER_HEIGHT) }} data-vivic-core-card={card.sourceData.coreId} data-readonly-checklist={card.displayProps.readonlyChecklist || undefined}>
       <div className="vivic-core-head">
         <div className="vivic-core-head-main">
           <span className="vivic-core-title">{card.displayProps.title}</span>

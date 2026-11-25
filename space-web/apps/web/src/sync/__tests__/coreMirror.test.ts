@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CoreCardSchema } from "@vivic/contracts";
+import { CoreCardSchema, PanelRefreshSchema } from "@vivic/contracts";
 import { coreToRecord, sseParser } from "../coreMirror";
 
 const core = { id: "panel:race", kind: "pinned", title: "比赛进度", pinned: true, status: "active", version: 7, createdAt: 1, updatedAt: 2,
@@ -33,7 +33,6 @@ describe("Vivic Core mirror", () => {
         use: "早上看一眼",
       },
       refreshStatus: "failed",
-      refreshError: "无法唯一匹配清单或条目",
       refreshCheckedAt: refreshedAt + 60_000,
       refreshedAt,
       blocks: [
@@ -62,11 +61,21 @@ describe("Vivic Core mirror", () => {
     expect(record.displayProps).not.toHaveProperty("refresh");
     expect(record.displayProps.refreshStatus).toBe("failed");
     expect(record.displayProps.refreshCheckedAt).toBe(panel.refreshCheckedAt);
-    expect(record.displayProps.refreshError).toBe(panel.refreshError);
+    expect(record.displayProps.readonlyChecklist).toBe(true);
     expect(record.displayProps.blocks[2]).toMatchObject({ id: "meetings" });
     expect(record.displayProps.refreshedAt).toBe(refreshedAt);
     expect(record.displayProps.blocks).toHaveLength(5);
     expect(coreToRecord({ ...core, blocks: [{ type: "sentence", runs: [] }] })).toBeNull();
+  });
+
+  it("rejects URL credentials in refresh sources and accepts signed query strings", () => {
+    const valid = (ref: string) => PanelRefreshSchema.safeParse({
+      rhythm: "none", timezone: "UTC", use: "看汇总", source: { type: "url", ref },
+    }).success;
+    expect(valid("https://example.org/data?sig=fixture")).toBe(true);
+    for (const auth of ["reader", ":password", "reader:password"]) {
+      expect(valid(`https://${auth}@example.org/data`)).toBe(false);
+    }
   });
 
   it("parses SSE across chunk boundaries", () => {

@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { cardBlocks, checkRich, panelFields, sourceBadgeText } from './blocks.js';
-import { mergeChecklist } from './checklist-refresh.js';
 import { writeQueue } from './storage.js';
 import { SpaceError } from './errors.js';
 
@@ -50,12 +49,13 @@ function checkedFields(input, previous, isOwner) {
     return fields;
 }
 
-export function outward({ manuallyActive, lastCompletion, refreshHash, refreshChecklistStates, refreshAgentId, refreshSince, refresh, ...card }) {
+export function outward({ manuallyActive, lastCompletion, refreshHash, refreshAgentId, refreshSince, refresh, ...card }) {
     if (manuallyActive) card.expiresAt = null;
     if (card.status === 'deleted') {
-        const { icon, type, data, sources, buttons, refreshStatus, refreshError, refreshCheckedAt, refreshedAt, ...rest } = card;
+        const { icon, type, data, sources, buttons, refreshStatus, refreshCheckedAt, refreshedAt, ...rest } = card;
         return { ...rest, ...(refresh !== undefined && { refresh: null }), title: '', blocks: [] };
     }
+    if (refresh) card.readonlyChecklist = true;
     if (refresh === null) card.refresh = null;
     if (card.sources) {
         // Older cards may have stored a full source address as a badge.
@@ -111,19 +111,71 @@ function taskTiming(data, at, card) {
     };
 }
 
+// The list is a short display projection. Only copy completion flags into the rich items.
+function syncTodoData(data, blocks) {
+    const props = data?.record?.displayProps;
+    if (!Array.isArray(props?.items)) return data;
+    const details = new Set(props.items.map(item => item?.id));
+    if (details.size !== props.items.length) throw new SpaceError(400, '待办详情中的条目 id 不能重复');
+    const done = new Map();
+    for (const block of blocks) {
+        if (block.type !== 'list' || block.ordered) continue;
+        for (const item of block.items) {
+            if (!details.has(item.id) || done.has(item.id))
+                throw new SpaceError(400, '待办正文与详情需使用相同且唯一的条目 id');
+            done.set(item.id, item.done);
+        }
+    }
+    const items = props.items.map(item => done.has(item?.id) ? { ...item, done: done.get(item.id) } : item);
+    return checkRich('TodoCard', { ...data, record: { ...data.record, displayProps: { ...props, items } } }).data;
+}
+
+// Task producers may continue reporting execution state while the display body is read-only.
+function taskBody(data) {
+    if (data == null) return {};
+    if (typeof data !== 'object' || Array.isArray(data)) return data;
+    const { status, run_id, updated_at, ...body } = data;
+    return body;
+}
+
+function checkPanelBodyWrite(card, { type, data, blocks }, restoring = false) {
+    if (!card?.refresh) return;
+    const writesBlocks = blocks !== undefined && (!restoring || !isDeepStrictEqual(blocks, card.blocks));
+    const writesData = data !== undefined && (card.kind === 'task'
+        ? !isDeepStrictEqual(taskBody(data), taskBody(card.data)) : !isDeepStrictEqual(data, card.data));
+    if (writesBlocks || writesData || (type !== undefined && type !== card.type))
+        throw new SpaceError(403, '自动更新的面板不能直接勾选，请告诉助手或改数据来源');
+}
+
+// A shortened checkbox echo is not a replacement for the saved rich record.
+function isShortTodoEcho(card, blocks, data) {
+    const savedItems = card.data?.record?.displayProps?.items;
+    const sentItems = data?.record?.displayProps?.items;
+    if (!Array.isArray(savedItems) || !Array.isArray(sentItems)) return false;
+    const sent = new Map(sentItems.map(item => [item?.id, item]));
+    const saved = new Map(savedItems.map(item => [item?.id, item]));
+    const missingFields = (previous, next) => Object.keys(previous).some(key => !Object.hasOwn(next, key));
+    let shortened = missingFields(card.data, data) || missingFields(card.data.record, data.record) ||
+        missingFields(card.data.record.displayProps, data.record.displayProps);
+    const projected = card.blocks.map((block, i) => {
+        if (block.type !== 'list' || block.ordered) return block;
+        return { ...block, items: block.items.map((item, j) => {
+            const detail = sent.get(item.id);
+            const full = saved.get(item.id);
+            if (!detail || (full && (missingFields(full, detail) ||
+                (detail.text === item.title && detail.text !== full.text)))) shortened = true;
+            return { ...item, done: blocks[i]?.items?.[j]?.done };
+        }) };
+    });
+    return shortened && isDeepStrictEqual(projected, blocks);
+}
+
 export async function openCards(store, publish, now, validateMemoryFile) {
     // Purged rows keep their ID, version and conversation scope for delta replay.
     const rows = new Map();
     let version = 0;
-    // Discard the private per-item source snapshot from older rows on load.
-    for (const { key, value: { refreshSourceDone, ...value } } of await store.entries()) {
-        let row = value;
-        if (value.refreshCheckedAt === undefined && value.refreshedAt !== undefined) {
-            // Old refreshedAt could describe a failed check or recovery without new content.
-            row = { ...value, refreshCheckedAt: value.refreshedAt };
-            if (value.refreshStatus !== 'ok' || value.updatedAt !== value.refreshedAt) delete row.refreshedAt;
-        }
-        rows.set(key, row);
+    for (const { key, value } of await store.entries()) {
+        rows.set(key, value);
         version = Math.max(version, value.version);
     }
     const queue = writeQueue();
@@ -150,10 +202,12 @@ export async function openCards(store, publish, now, validateMemoryFile) {
         const at = now();
         const { type, data, icon, pinned = kind === 'pinned', saved = kind === 'doc', sources, buttons, refresh = null } = { ...previous, ...fields };
         const refreshAgentId = sourceAgent(input, previous, agentId);
-        const blocks = cardBlocks(input.blocks, kind, type, previous?.blocks, refresh?.timezone);
+        const blocks = cardBlocks(input.blocks, kind, { type, refresh, data });
+        if (previous?.refresh && refresh)
+            checkPanelBodyWrite(previous, { blocks: JSON.parse(JSON.stringify(blocks)), type, data }, true);
         return {
             id: previous?.id ?? 'c_' + randomBytes(9).toString('base64url'), projectId: null, kind,
-            title: titleOf(input.title), icon, type, data,
+            title: titleOf(input.title), icon, type, data: type === 'TodoCard' && !refresh ? syncTodoData(data, blocks) : data,
             blocks, pinned, saved,
             sources, buttons, refresh, refreshAgentId,
             refreshSince: refresh ? at : undefined,
@@ -164,7 +218,7 @@ export async function openCards(store, publish, now, validateMemoryFile) {
         };
     }
 
-    function change(action, input, { agentId, isOwner, writer, sourceContent } = {}) {
+    function change(action, input, { agentId, isOwner }) {
         if (typeof input.id !== 'string' || !input.id) throw new SpaceError(400, '需要卡片 id');
         const card = rows.get(input.id);
         if (!card?.status || card.status === 'deleted') {
@@ -174,17 +228,20 @@ export async function openCards(store, publish, now, validateMemoryFile) {
         if (input.expectedVersion !== undefined && input.expectedVersion !== card.version)
             throw new SpaceError(409, '卡片已被别处改过，请按最新版本再改', outward(card));
         if (action === 'delete') return { ...card, status: 'deleted', updatedAt: now() };
+        checkPanelBodyWrite(card, input);
         const patch = checkedFields(input, card, isOwner);
         if (input.title !== undefined) patch.title = titleOf(input.title);
         if (input.status !== undefined) {
             if (!['active', 'archived'].includes(input.status)) throw new SpaceError(400, 'status 只能改成 active 或 archived');
             patch.status = input.status;
         }
-        if (input.blocks !== undefined || input.type !== undefined) {
-            const { type = card.type } = patch;
-            const { blocks = card.blocks } = input;
-            const refresh = patch.refresh === undefined ? card.refresh : patch.refresh;
-            patch.blocks = cardBlocks(blocks, card.kind, type, card.blocks, refresh?.timezone, writer === 'refresh');
+        const next = { ...card, ...patch };
+        if (input.blocks !== undefined || input.type !== undefined)
+            patch.blocks = cardBlocks(input.blocks === undefined ? card.blocks : input.blocks, card.kind, next);
+        if (!next.refresh && next.type === 'TodoCard' && (patch.blocks || input.data !== undefined)) {
+            const echo = input.data !== undefined && patch.blocks && card.type === 'TodoCard' &&
+                isShortTodoEcho(card, JSON.parse(JSON.stringify(patch.blocks)), next.data);
+            patch.data = syncTodoData(echo ? card.data : next.data, patch.blocks ?? card.blocks);
         }
         if (!Object.keys(patch).length) return card;
         const at = now();
@@ -193,8 +250,7 @@ export async function openCards(store, publish, now, validateMemoryFile) {
             patch.refreshSince = at;
             const sourceChanged = !sameSource(card, patch.refresh, refreshAgentId);
             if (sourceChanged || card.refresh?.use !== patch.refresh?.use) {
-                patch.refreshHash = patch.refreshStatus = patch.refreshError = undefined;
-                patch.refreshChecklistStates = undefined;
+                patch.refreshHash = patch.refreshStatus = undefined;
                 if (!patch.refresh) patch.refreshedAt = patch.refreshCheckedAt = undefined;
             }
             patch.refreshAgentId = refreshAgentId;
@@ -202,10 +258,7 @@ export async function openCards(store, publish, now, validateMemoryFile) {
         if (card.kind === 'task' && input.data !== undefined) Object.assign(patch, taskTiming(patch.data, at, card));
         if (patch.status === 'active' && card.status === 'archived') patch.manuallyActive = true;
         if (patch.status === 'archived') patch.manuallyActive = undefined;
-        const staged = { ...card, ...patch, updatedAt: at };
-        if (patch.blocks || (patch.data !== undefined && staged.type === 'TodoCard'))
-            mergeChecklist(card, staged, writer, sourceContent);
-        return staged;
+        return { ...card, ...patch, updatedAt: at };
     }
 
     function feed(since, mainOnly = false) {
@@ -243,7 +296,7 @@ export async function openCards(store, publish, now, validateMemoryFile) {
                 if (mainOnly && (!isMainCard(input) || !isMainCard(rows.get(input.id))))
                     throw new SpaceError(404, '卡片不存在');
                 const card = action === 'create' ? make(input, app, agentId, previous, isOwner)
-                    : change(action, input, { agentId, isOwner, writer: app });
+                    : change(action, input, { agentId, isOwner });
                 if (!card) return null;
                 if (rows.get(card.id) === card) return card;
                 if (card.refresh?.source?.type === 'memory_file' && (action === 'create' || input.refresh?.source !== undefined))
@@ -265,34 +318,32 @@ export async function openCards(store, publish, now, validateMemoryFile) {
                 throw new SpaceError(404, '没有可刷新的固定面板');
             return card;
         },
-        prepareRefresh(card, input, sourceContent) {
-            const staged = change('update', { ...input, id: card.id, expectedVersion: card.version },
-                { writer: 'refresh', sourceContent });
-            const props = card.data?.record?.displayProps;
-            const hasListCopy = (card.type === 'TodoCard' && Array.isArray(props?.items)) ||
-                (Array.isArray(props?.blocks) && props.blocks.some(block => block?.type === 'list'));
-            // Compare the stored JSON form after merging. Optional undefined fields
-            // in freshly validated blocks and object key order are not content edits.
-            if (hasListCopy && !isDeepStrictEqual(card.blocks, JSON.parse(JSON.stringify(staged.blocks)))) {
-                staged.type = null;
-                staged.data = null;
+        prepareRefresh(card, input) {
+            if (!input || !Array.isArray(input.blocks) || Object.keys(input).some(key => !['title', 'blocks'].includes(key)))
+                throw new SpaceError(400, '刷新需要完整的 blocks 和可选的 title');
+            const title = input.title === undefined ? card.title : titleOf(input.title);
+            const blocks = JSON.parse(JSON.stringify(cardBlocks(input.blocks, card.kind, card)));
+            if (title === card.title && isDeepStrictEqual(blocks, card.blocks)) return null;
+            // The new blocks replace the rich display record. Task execution data is independent.
+            if (card.data?.record?.displayProps) {
+                const { record, ...metadata } = card.data;
+                return { title, blocks, type: null, data: Object.keys(metadata).length ? metadata : null };
             }
-            return staged;
+            return { title, blocks };
         },
-        finishRefresh(card, staged, refreshStatus, hash, assertCurrent, refreshError) {
+        finishRefresh(card, content, refreshStatus, hash, assertCurrent) {
             return queue.run(async () => {
                 assertCurrent();
                 if (rows.get(card.id) !== card) throw new SpaceError(409, '面板已被改动，本次刷新已放弃');
                 const refreshCheckedAt = now();
-                if (!staged && refreshStatus === 'ok' && card.refreshStatus === 'ok' && hash === card.refreshHash) {
-                    // Advance scheduling without creating another client-visible snapshot.
-                    const row = { ...card, refreshCheckedAt };
+                const row = { ...card, ...content, refreshStatus, refreshHash: hash, refreshCheckedAt };
+                if (!content && refreshStatus === 'ok' && card.refreshStatus === 'ok') {
                     await store.register(card.id, row, { assertCurrent });
                     rows.set(card.id, row);
                     return row;
                 }
-                return commit({ ...(staged ?? card), refreshStatus, refreshError, refreshCheckedAt,
-                    refreshedAt: staged ? refreshCheckedAt : card.refreshedAt, refreshHash: hash }, assertCurrent);
+                if (content) row.refreshedAt = row.updatedAt = refreshCheckedAt;
+                return commit(row, assertCurrent);
             });
         },
         feed,
