@@ -228,7 +228,9 @@ export class AndroidDevice {
     // Change only the same boolean used by Settings > Control other apps, while the app is stopped.
     await this.writePreference('mobileUi.accessibilityControl.enabled', 'boolean', 'true');
     await shell(['cmd', 'appops', 'set', appPackage, 'ACCESS_RESTRICTED_SETTINGS', 'allow']);
-    await shell(['pm', 'enable', '--user', '0', service]);
+    // Launch the app so it enables its own AccessibilityService component (Android 15 blocks shell pm enable).
+    await shell(['am', 'start', '-W', '-n', appPackage + '/ai.openclaw.app.MainActivity']);
+    await pause(1200, undefined, { signal: this.life.signal });
     const current = await shell(['settings', '--user', '0', 'get', 'secure', 'enabled_accessibility_services']);
     const components = current === 'null' || !current ? [] : current.split(':');
     if (!components.every(s => /^[a-zA-Z0-9_.$/]+$/.test(s))) throw new PhoneError('无障碍服务清单格式无效');
