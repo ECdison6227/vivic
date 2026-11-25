@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { posix } from 'node:path';
+import { timestamp, TimestampError } from './timestamps.js';
 import { SpaceError } from './errors.js';
 
 const TONES = ['neutral', 'accent', 'green', 'orange', 'red', 'blue'];
@@ -92,15 +93,36 @@ function when(v, what, required, zone) {
         return undefined;
     }
     // Already normalised (a card being re-validated after an edit, e.g. ticking an item).
-    if (typeof v === 'object' && Number.isFinite(v.at))
-        return { at: v.at, allDay: v.allDay === true };
+    if (typeof v === 'object' && Object.hasOwn(v, 'at'))
+        return { at: timestamp(v.at, what), allDay: v.allDay === true };
     const text = String(v).trim();
     const dateOnly = /^\d{4}-\d{1,2}-\d{1,2}$/.test(text);
     const at = parseLocal(dateOnly ? `${text} 23:59` : text, zone);
     if (at === null)
         throw new PanelError(`${what} 的日期看不懂：${text}，用 "YYYY-MM-DD" 或 "YYYY-MM-DD HH:mm"`);
-    return { at, allDay: dateOnly };
+    return { at: timestamp(at, what), allDay: dateOnly };
 }
+// Stored countdown rows require a date on the wire; other component dates are optional.
+export function repairStoredDates(card, fallback) {
+    const groups = Array.isArray(card.blocks) ? [...card.blocks] : [];
+    if (card.type === 'TodoCard') groups.push({ type: 'list', items: card.data?.record?.displayProps?.items });
+    for (const group of groups) {
+        if (!['countdown', 'stages', 'list'].includes(group?.type) || !Array.isArray(group.items)) continue;
+        for (const item of group.items) {
+            if (item?.date == null) continue;
+            try {
+                if (typeof item.date === 'number') timestamp(item.date, 'date');
+                when(item.date, 'date', false, card.refresh?.timezone);
+            }
+            catch (error) {
+                if (!(error instanceof TimestampError)) continue;
+                if (group.type === 'countdown') item.date = { at: fallback, allDay: item.date?.allDay === true };
+                else delete item.date;
+            }
+        }
+    }
+}
+
 function boolean(v, what) {
     if (typeof v !== 'boolean') throw new PanelError(what + ' 需要布尔值');
     return v;
@@ -345,6 +367,7 @@ function checkBlocks(raw, kind, zone) {
         return blocks;
     }
     catch (e) {
+        if (e instanceof TimestampError) throw e;
         throw new PanelError(e instanceof PanelError ? e.message : 'blocks 格式不对');
     }
 }

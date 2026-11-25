@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { createSpace } from './server.js';
 import { isMainCard } from './cards.js';
+import { loadSourceParser } from './refresh.js';
 import { createRefreshHost } from './refresh-host.js';
 import { pluginStores } from './storage.js';
 import { SpaceError } from './errors.js';
@@ -13,6 +14,7 @@ export function registerSpaceGateway(api, clock, refreshHost = createRefreshHost
     api.registerService({
         id: manifest.id,
         async start(ctx) {
+            await loadSourceParser().catch(error => (ctx.logger ?? console).warn(error.message));
             const { resolveMainSessionKeyFromConfig } = await loadSessionRuntime().catch(() => ({}));
             space = await createSpace({
                 stores: pluginStores(api.runtime.state), logger: ctx.logger, clock,

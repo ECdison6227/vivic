@@ -1,7 +1,16 @@
 import { createHash } from 'node:crypto';
 import { parts } from './blocks.js';
-import { parseTodoSource } from './todo-markdown.js';
+import { decodeSource } from './source-text.js';
 import { MissingSourceAgentError, SpaceError } from './errors.js';
+
+export async function loadSourceParser() {
+    try {
+        return await import('./todo-markdown.js');
+    } catch (error) {
+        if (error.code !== 'ERR_MODULE_NOT_FOUND' && error.code !== 'MODULE_NOT_FOUND') throw error;
+        throw new SpaceError(503, '面板解析依赖（marked、htmlparser2）未安装完整，请在仓库的 plugins/space 目录运行 npm ci --omit=dev，然后重启网关');
+    }
+}
 
 const minute = 60_000;
 function dailySlot(p, scheduledMinute) {
@@ -71,12 +80,14 @@ export function createPanelRefresh(cards, host, now) {
             const source = await host.readSource(card.refresh.source, agentId, signal);
             signal.throwIfAborted();
             const todo = card.type === 'TodoCard';
-            const text = source.toString('utf8');
+            const text = decodeSource(source.bytes, source.contentType);
             if (!text.trim()) throw new SpaceError(400, '来源正文为空');
-            const { items, content: modelSource } = todo ? parseTodoSource(text, card.refreshHash?.startsWith('markdown:')) : { content: text };
+            const { items, content: modelSource } = todo || text.includes('<')
+                ? (await loadSourceParser()).parsePanelSource(text, todo, card.refreshHash?.startsWith('markdown:'))
+                : { content: text };
             // Recheck results from before GFM extraction or HTML removal, even for identical source bytes.
-            const format = items !== undefined ? 'markdown:gfm:' : modelSource !== text ? 'prose:gfm:' : '';
-            const digest = format + createHash('sha256').update(source).digest('hex');
+            const format = items !== undefined ? 'markdown:visible:' : modelSource !== text ? 'prose:visible:' : '';
+            const digest = format + createHash('sha256').update(text).digest('hex');
             if (manual || digest !== card.refreshHash) {
                 const assertCurrent = () => {
                     signal.throwIfAborted();
@@ -91,7 +102,7 @@ export function createPanelRefresh(cards, host, now) {
                 hash = digest;
             }
         } catch (error) {
-            if (error instanceof MissingSourceAgentError) {
+            if (error instanceof MissingSourceAgentError || (error instanceof SpaceError && error.status === 503)) {
                 status = 'failed';
                 refreshError = error.message;
             } else if (error?.code === 'LLM_COMPLETION_NOT_AUTHORIZED') {

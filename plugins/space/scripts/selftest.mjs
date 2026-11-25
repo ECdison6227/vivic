@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
+import { registerHooks } from 'node:module';
 import { join } from 'node:path';
 import { duplexPair } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { registerSpaceGateway } from '../lib/gateway.js';
 import { createRefreshHost } from '../lib/refresh-host.js';
@@ -65,7 +68,10 @@ const pluginApi = {
 };
 const getSpace = registerSpaceGateway(pluginApi, clock, api => {
     const host = createRefreshHost(api, () => agentScope);
-    return { ...host, readSource: (...args) => (onRead ?? host.readSource)(...args) };
+    return { ...host, async readSource(...args) {
+        const source = await (onRead ?? host.readSource)(...args);
+        return Buffer.isBuffer(source) ? { bytes: source } : source;
+    } };
 }, async () => ({ resolveMainSessionKeyFromConfig: () => mainSessionKey }));
 registerSpaceTools(pluginApi, getSpace);
 async function useTool(name, input, context = {}) {
@@ -594,6 +600,7 @@ async function testRefreshEngine() {
             if (outcome === 'invalid-json') return modelText('不能生成面板');
             if (outcome === 'invalid-done') return modelText('{"blocks":[{"type":"list","items":[{"title":"待办","done":"false"}]}]}');
             if (outcome === 'invalid-block') return modelText('{"blocks":[{"type":"image"}]}');
+            if (outcome === 'invalid-date') return modelText('{"blocks":[{"type":"countdown","items":[{"label":"截止","date":{"at":9007199254740991}}]}]}');
             if (outcome === 'extra-field') return modelText('{"data":{},"blocks":[{"type":"text","text":"越界"}]}');
             if (outcome === '429 quota exhausted') throw new Error(outcome);
             if (outcome !== 'ok') return { ...modelText('{"blocks":[{"type":"text","text":"不应发布"}]}'), stopReason: 'length' };
@@ -698,12 +705,14 @@ async function testRefreshEngine() {
         assert.equal(current.refreshCheckedAt, at);
         assert.equal(current.refreshedAt, secondApplied);
         assert.equal(current.blocks[0].text, '第二版');
-        for (const error of ['invalid-json', 'invalid-block', 'invalid-done', 'extra-field', 'stopped']) {
+        const previousHash = stores.cards.entries().find(row => row.key === id).value.refreshHash;
+        for (const error of ['invalid-json', 'invalid-block', 'invalid-done', 'invalid-date', 'extra-field', 'stopped']) {
             outcome = error;
             assert.equal((await immediate()).refreshStatus, 'failed');
             const old = await read();
             assert.equal(old.blocks[0].text, '第二版');
             assert.deepEqual(old.data, base.data);
+            assert.equal(stores.cards.entries().find(row => row.key === id).value.refreshHash, previousHash);
         }
         outcome = 'ok';
         assert.equal((await immediate()).updated, true);
@@ -950,7 +959,7 @@ async function testChecklistWrites() {
 }
 
 async function testMarkdownRefresh() {
-    const text = '交合同\n附 [清单](https://example.org/a)\n保留签名原件';
+    const text = '交合同\n附 清单\n保留签名原件';
     const data = { record: { displayProps: { items: [
         { id: 'receipt', text: '发回执', done: false, note: '旧备注' }, { id: 'contract', text, done: true },
     ] } } };
@@ -1006,11 +1015,21 @@ async function testMarkdownRefresh() {
         '- [x] 输入 `<!--注释示例-->`'].join('\r\n');
     assert.equal((await check()).refreshStatus, 'ok');
     assert.deepEqual(items().map(({ text, done }) => [text, done]), [
-        ['首项继续', false], ['**子项**\n续行[文档](https://example.org/doc)', true], ['后续', true],
-        ['前后', false], ['输入 `<!--注释示例-->`', true],
+        ['首项继续', false], ['子项\n续行文档', true], ['后续', true],
+        ['前后', false], ['输入 <!--注释示例-->', true],
     ]);
     const publicCard = (await rpc('list')).cards.find(row => row.id === card.id);
     assert.doesNotMatch(JSON.stringify(publicCard), /内部|代码示例|普通条目|\uFEFF/);
+
+    source = ['- [ ] 交接 <script type="application/json">内部信息</script>',
+        '- [x] 首<span>内部 **隐藏强调** [链接](https://example.org)</span><style>内部样式</style>尾',
+        '- [ ] 父<span hidden>内部', '  - [x] 隐藏子项</span>', '  - [x] 可见子项',
+        '- [ ] [公开链接](https://example.org/secret) 与 `代码`'].join('\n');
+    assert.equal((await check()).refreshStatus, 'ok');
+    assert.deepEqual(items().map(({ text, done }) => [text, done]), [
+        ['交接', false], ['首尾', true], ['父', false], ['可见子项', true], ['公开链接 与 代码', false],
+    ]);
+    assert.doesNotMatch(JSON.stringify((await rpc('list')).cards.find(row => row.id === card.id)), /内部|隐藏|secret/);
 
     source = '- [ ] 同名\n- [ ] 同名\n- [x] 同名';
     assert.equal((await check()).updated, true);
@@ -1036,7 +1055,8 @@ async function testMarkdownRefresh() {
     assert.equal(calls, 1);
     assert.equal(stored().refreshHash, original.refreshHash);
     assert.deepEqual(stored().data, original.data);
-    source = '请根据公开说明整理。<!--内部：不要公开-->\n\n<!--\n- [x] 内部待办\n-->';
+    source = '请根据<span>内部 **强调**</span>公开说明整理。<script type="application/json">内部信息</script>' +
+        '<style>内部样式</style><!--内部：不要公开-->\n\n<!--\n- [x] 内部待办\n-->';
     let modelSource;
     onComplete = ({ messages }) => {
         modelSource = JSON.parse(messages[0].content).content;
@@ -1045,6 +1065,21 @@ async function testMarkdownRefresh() {
     assert.equal((await check()).refreshStatus, 'ok');
     assert.equal(modelSource, '请根据公开说明整理。');
     await rpc('delete', { id: card.id });
+
+    const panel = await rpc('create', { kind: 'pinned', title: '通知', blocks, refresh }, owner);
+    const panelCheck = () => useTool('vivic_panel_refresh', { id: panel.card.id });
+    onComplete = ({ messages }) => {
+        modelSource = JSON.parse(messages[0].content).content;
+        return modelText(JSON.stringify({ blocks }));
+    };
+    source = '公开<span>内部\n\n- [x] 隐藏条目\n\n内部</span>公告\n\n<script>内部脚本</script>';
+    assert.equal((await panelCheck()).refreshStatus, 'ok');
+    assert.equal(modelSource.replace(/\s+/gu, ''), '公开公告');
+    source = '<script>只有脚本</script>';
+    modelSource = undefined;
+    assert.equal((await panelCheck()).refreshStatus, 'failed');
+    assert.equal(modelSource, undefined);
+    await rpc('delete', { id: panel.card.id });
 }
 
 async function testWebChecklistReads() {
@@ -1073,12 +1108,12 @@ async function testWebChecklistReads() {
     assert.equal((await check()).refreshStatus, 'ok');
     const before = stored();
     assert.equal(before.data.record.displayProps.items[0].text, '已签收');
-    const checkFailure = async () => {
+    const checkFailure = async (previous = before) => {
         const result = await check();
         assert.equal(result.refreshStatus, 'failed');
         assert.equal(result.updated, false);
         for (const key of ['data', 'blocks', 'title', 'refreshHash', 'refreshedAt'])
-            assert.deepEqual(stored()[key], before[key], key);
+            assert.deepEqual(stored()[key], previous[key], key);
     };
     for (const status of [201, 204, 206, 304, 500]) {
         respond = () => new Response([204, 304].includes(status) ? null : '- [x] 不得写入', { status });
@@ -1097,7 +1132,87 @@ async function testWebChecklistReads() {
     assert.equal((await check()).refreshStatus, 'ok');
     assert.deepEqual(stored().data.record.displayProps.items, []);
     assert.notEqual(stored().refreshHash, before.refreshHash);
+    const gbk = Buffer.concat([Buffer.from('- [ ] '), Buffer.from([0xbd, 0xbb, 0xbd, 0xd3])]);
+    const encoded = (body, charset) => () => new Response(body, { headers: { 'Content-Type': 'text/markdown; charset="' + charset + '"' } });
+    respond = encoded(gbk, 'GBK');
+    assert.equal((await check()).refreshStatus, 'ok');
+    assert.equal(stored().data.record.displayProps.items[0].text, '交接');
+    const decoded = stored();
+    for (const [bytes, charset] of [
+        [gbk, 'utf-8'], [Buffer.from([0x81]), 'gbk'], [Buffer.from([0xff, 0xfe, 0x61]), 'utf-16le'],
+        [Buffer.from([0xef, 0xbb, 0xbf, 0x61]), 'unknown-charset'], [gbk, '429'],
+    ]) {
+        respond = encoded(bytes, charset);
+        await checkFailure(decoded);
+    }
+    // Unchanged bytes under a different declared encoding are a different source.
+    respond = encoded(gbk, 'windows-1252');
+    assert.equal((await check()).refreshStatus, 'ok');
+    assert.notEqual(stored().refreshHash, decoded.refreshHash);
+    assert.equal(stored().data.record.displayProps.items[0].text, '½»½Ó');
+    for (const body of [Buffer.from('\uFEFF- [x] 签收', 'utf8'), Buffer.from('\uFEFF- [x] 签收', 'utf16le'),
+        Buffer.from('\uFEFF- [x] 签收', 'utf16le').swap16()]) {
+        respond = encoded(body, 'gbk');
+        assert.equal((await check()).refreshStatus, 'ok');
+        assert.deepEqual(stored().data.record.displayProps.items.map(({ text, done }) => [text, done]), [['签收', true]]);
+    }
     assert.equal(modelCalls, 0);
+    await rpc('delete', { id: card.id });
+}
+
+async function testTimestampBounds() {
+    const first = Date.UTC(2000, 0, 1), last = Date.UTC(2100, 0, 1), huge = Number.MAX_SAFE_INTEGER;
+    const task = { kind: 'task', type: 'Task', title: '任务正文', blocks: [{ type: 'text', text: '保留正文' }] };
+    const done = updated_at => ({ status: 'done', run_id: 'job', updated_at });
+    const stored = id => stores.cards.entries().find(row => row.key === id).value;
+    const before = (await rpc('list')).version;
+    for (const time of [first - 1, last + 1, huge, at + 0.5, last - day + 1])
+        await rpc('create', { ...task, data: done(time) }, paired, 400);
+    assert.equal((await rpc('list')).version, before);
+    const { card } = await rpc('create', { ...task, data: done(last - day) });
+    assert.equal(card.expiresAt, last);
+    const good = stored(card.id);
+    for (const fields of [{ due: last + 1 }, { remind: first - 1 }, { dueAt: huge }, { remind_at: huge },
+        { updatedAt: '2200-01-01T00:00:00Z' }])
+        await rpc('patch', { id: card.id, data: { record: { items: [fields] } } }, paired, 400);
+    for (const date of [{ at: huge }, '2100-01-02'])
+        await rpc('patch', { id: card.id, blocks: [{ type: 'countdown', items: [{ label: '截止', date }] }] }, paired, 400);
+    await assert.rejects(useTool('vivic_card', { action: 'update', id: card.id, data: done(huge) }), /updated_at/);
+    assert.deepEqual(stored(card.id), good);
+
+    const blocks = [{ type: 'countdown', items: [{ label: '截止', date: { at, allDay: true } }] },
+        { type: 'stages', items: [{ label: '交付', state: 'done' }] }];
+    const item = { id: 'keep', text: '保留完整详情', done: true, note: '保留备注', due: first, remind: last };
+    const data = { ...done(at), record: { updatedAt: new Date(at).toISOString(), meetAt: '会议室', displayProps: { items: [item] } } };
+    const todo = (await rpc('create', { ...task, type: 'TodoCard', blocks, data })).card;
+    const dirty = stored(todo.id);
+    dirty.createdAt = first - 1;
+    dirty.refreshedAt = last + 1;
+    dirty.data.updated_at = dirty.lastCompletion.completedAt = dirty.lastCompletion.latestAt = huge;
+    dirty.expiresAt = huge + day;
+    Object.assign(dirty.data.record.displayProps.items[0], { due: first - 1, remind: huge, date: { at: huge } });
+    dirty.blocks[0].items[0].date.at = huge;
+    dirty.blocks[1].items[0].date = { at: first - 1, allDay: false };
+    stores.cards.register(todo.id, dirty);
+    await stop();
+    await start();
+    const fixed = stored(todo.id);
+    assert.ok(fixed.version > dirty.version);
+    assert.equal(fixed.createdAt, at);
+    assert.equal(fixed.refreshedAt, undefined);
+    assert.equal(fixed.expiresAt, at + day);
+    assert.deepEqual(fixed.lastCompletion, { completedAt: at, latestAt: at, runIds: ['job'] });
+    assert.deepEqual(fixed.blocks, blocks);
+    assert.deepEqual(fixed.data, { ...data, updated_at: null, record: { ...data.record,
+        displayProps: { items: [{ ...item, due: null, remind: null }] } } });
+    const delta = await rpc('list', { since: dirty.version });
+    const visible = delta.cards.find(row => row.id === todo.id);
+    assert.deepEqual(visible.data, fixed.data);
+    assert.equal(visible.blocks[0].items[0].done, true);
+    await stop();
+    await start();
+    assert.deepEqual(stored(todo.id), fixed);
+    await rpc('delete', { id: todo.id });
     await rpc('delete', { id: card.id });
 }
 
@@ -1396,7 +1511,33 @@ async function testRetention() {
 }
 
 const display = '/space/api/display';
-try {
+async function testWithoutMarked() {
+    registerHooks({ resolve(specifier, context, next) {
+        if (specifier === 'marked') throw Object.assign(new Error('找不到 marked'), { code: 'ERR_MODULE_NOT_FOUND' });
+        return next(specifier, context);
+    } });
+    assert.equal((await import('../index.js')).default.id, 'vivic-space');
+    const warnings = [];
+    await start({ ...console, warn: message => warnings.push(message) });
+    const instruction = /marked.*plugins\/space.*npm ci --omit=dev/u;
+    assert.ok(warnings.some(message => instruction.test(message)));
+    const data = { record: { displayProps: { items: [{ id: 'keep', text: '已有待办', done: true }] } } };
+    const { card } = await rpc('create', { kind: 'pinned', type: 'TodoCard', title: '缺依赖', data, refresh }, owner);
+    onRead = () => Buffer.from('- [ ] 新待办');
+    onComplete = assert.fail;
+    const result = await useTool('vivic_panel_refresh', { id: card.id });
+    assert.equal(result.refreshStatus, 'failed');
+    assert.match(result.refreshError, instruction);
+    const stored = stores.cards.entries().find(row => row.key === card.id).value;
+    assert.deepEqual(stored.data, data);
+    assert.equal(stored.refreshHash, undefined);
+    assert.ok((await rpc('list')).cards.some(row => row.id === card.id));
+    const updated = await rpc('patch', { id: card.id, title: '仍可使用' });
+    assert.equal(updated.card.title, '仍可使用');
+}
+
+async function testSpace() {
+    execFileSync(process.execPath, [fileURLToPath(import.meta.url), '--without-marked']);
     assert.equal(route.path, '/space');
     assert.equal(route.match, 'prefix');
     assert.equal(route.auth, 'plugin');
@@ -1547,6 +1688,7 @@ try {
         timestamp: Date.now(), message: '检查', ua: 'selftest', webview: '', status: 200 };
     assert.deepEqual(await post(display + '/diagnostics', record, token), { ok: true });
     await post(display + '/diagnostics', { ...record, status: 600 }, token, 400);
+    await post(display + '/diagnostics', { ...record, timestamp: Number.MAX_SAFE_INTEGER }, token, 400);
     assert.deepEqual(space.say('开幕了'), { delivered: 1 });
     const say = await displayEvent('say');
     assert.deepEqual(say, { text: '开幕了', at: say.at });
@@ -1617,9 +1759,15 @@ try {
     await testMarkdownRefresh();
     await testWebChecklistReads();
     await testHourlyWeek();
+    await testTimestampBounds();
     await testInvalidStoredCards();
     assert.deepEqual(history, []);
     console.log('大屏路由、静态资源、配对、事件流、卡片字段与去留、网关和工具写入权限、按钮草稿、面板只读、待办全文、无会话刷新、跨时区调度、哈希去重、立即刷新、失败保旧和重启持久化通过。');
+}
+
+try {
+    if (process.argv.includes('--without-marked')) await testWithoutMarked();
+    else await testSpace();
 } finally {
     try { await stop(); }
     finally { await rm(directory, { recursive: true, force: true }); }

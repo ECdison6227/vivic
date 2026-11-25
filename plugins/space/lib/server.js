@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spacePath, staticPage } from './display.js';
+import { isTimestamp } from './timestamps.js';
 import { SpaceError } from './errors.js';
 import { openCards } from './cards.js';
 import { openPairing } from './pairing.js';
@@ -42,7 +43,7 @@ function validView(data) {
 
 function diagnostic(data) {
     if (!data || data.kind !== 'display' || !string(data.id, 1, 100) || !/^[a-zA-Z0-9_-]+$/.test(data.id) ||
-        !Number.isSafeInteger(data.timestamp) || data.timestamp < 0 || !string(data.version, 1, 80) || !string(data.route, 0, 512) ||
+        !isTimestamp(data.timestamp) || !string(data.version, 1, 80) || !string(data.route, 0, 512) ||
         typeof data.isFatal !== 'boolean' || !string(data.message, 0, 4096) || !string(data.ua, 0, 1024) || !string(data.webview, 0, 120) ||
         (data.status !== undefined && (!Number.isInteger(data.status) || data.status < 0 || data.status > 599)))
         throw new SpaceError(400, '诊断记录格式有误');

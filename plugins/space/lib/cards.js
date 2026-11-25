@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { cardBlocks, checkRich, displaySources, identifyMarkdownTodos, panelFields, todoBlocks } from './blocks.js';
+import { cardBlocks, checkRich, displaySources, identifyMarkdownTodos, panelFields, repairStoredDates, todoBlocks } from './blocks.js';
 import { writeQueue } from './storage.js';
+import { checkTimeFields, isTimestamp, timestamp } from './timestamps.js';
 import { SpaceError } from './errors.js';
 
 const day = 86_400_000;
@@ -81,7 +82,7 @@ export function outward({ manuallyActive, lastCompletion, refreshHash, refreshAg
 // Old Core used Task.status and Task.updated_at (milliseconds). With native
 // Space task cards the producer carries that task state in the existing rich data.
 function reportedTime(data) {
-    return Number.isSafeInteger(data?.updated_at) && data.updated_at >= 0 ? data.updated_at : undefined;
+    return isTimestamp(data?.updated_at) ? data.updated_at : undefined;
 }
 
 function reportedRun(data) {
@@ -106,11 +107,11 @@ function taskTiming(data, at, card) {
     const replay = !newRun && (card?.data?.status === 'done' || runId !== undefined);
     const completedAt = reportedTime(data) ?? (replay && previous ? previous.completedAt : at);
     if (previous && !newRun && completedAt <= previous.latestAt)
-        return { expiresAt: previous.completedAt + day, lastCompletion: previous, manuallyActive: card.manuallyActive };
+        return { expiresAt: timestamp(previous.completedAt + day, 'expiresAt'), lastCompletion: previous, manuallyActive: card.manuallyActive };
     // A new execution may have an older timestamp. Its own time sets the
     // deadline, but it cannot lower the timestamp used to detect replays.
     return {
-        expiresAt: completedAt + day, manuallyActive: undefined,
+        expiresAt: timestamp(completedAt + day, 'expiresAt'), manuallyActive: undefined,
         lastCompletion: {
             completedAt, latestAt: Math.max(previous?.latestAt ?? completedAt, completedAt),
             runIds: newRun ? [...runIds, runId] : runIds,
@@ -148,18 +149,49 @@ function checkPanelBodyWrite(card, { type, data, blocks }, restoring = false) {
         throw new SpaceError(403, '自动更新的面板不能直接勾选，请告诉助手或改数据来源');
 }
 
+function repairStoredTimes(value, now) {
+    if (!value.status) return value;
+    const card = structuredClone(value);
+    const fallback = [card.updatedAt, card.createdAt, now].find(isTimestamp);
+    for (const key of ['createdAt', 'updatedAt']) {
+        if (typeof card[key] === 'number' && !isTimestamp(card[key])) card[key] = fallback;
+    }
+    for (const key of ['refreshSince', 'refreshedAt', 'refreshCheckedAt']) {
+        if (card[key] != null && !isTimestamp(card[key])) delete card[key];
+    }
+    repairStoredDates(card, fallback);
+    checkTimeFields(card.blocks, true);
+    checkTimeFields(card.data, true);
+
+    const done = card.kind === 'task' && card.data?.status === 'done';
+    const canExpire = time => isTimestamp(time) && isTimestamp(time + day);
+    if (done && card.data.updated_at != null && !canExpire(card.data.updated_at)) card.data.updated_at = null;
+    const completion = card.lastCompletion;
+    const fromDeadline = isTimestamp(card.expiresAt) ? card.expiresAt - day : undefined;
+    const completedAt = [completion?.completedAt, reportedTime(card.data), fromDeadline, card.updatedAt, card.createdAt, now].find(canExpire);
+    const repairCompletion = completion && !canExpire(completion.completedAt);
+    if (completion) {
+        completion.completedAt = completedAt;
+        if (!canExpire(completion.latestAt) || completion.latestAt < completedAt) completion.latestAt = completedAt;
+    }
+    if (done && (!canExpire(fromDeadline) || repairCompletion)) card.expiresAt = completedAt + day;
+    else if (card.expiresAt != null && !isTimestamp(card.expiresAt))
+        card.expiresAt = card.kind === 'reply' ? (canExpire(card.createdAt) ? card.createdAt : completedAt) + day : null;
+    return card;
+}
+
 function validateStoredCard(key, card) {
     if (card.id !== key) throw new Error();
     if (card.status === undefined) {
         if (Object.keys(card).some(field => !['id', 'version', 'projectId'].includes(field))) throw new Error();
         return;
     }
-    if (!Number.isSafeInteger(card.updatedAt) || !Number.isSafeInteger(card.createdAt)) throw new Error();
+    if (!isTimestamp(card.updatedAt) || !isTimestamp(card.createdAt)) throw new Error();
     if (card.status === 'deleted') return;
     if (!['active', 'archived'].includes(card.status) || !kinds.includes(card.kind) || !Array.isArray(card.blocks))
         throw new Error();
-    if (card.expiresAt != null && !Number.isSafeInteger(card.expiresAt)) throw new Error();
-    if (card.lastCompletion && !Number.isSafeInteger(card.lastCompletion.completedAt)) throw new Error();
+    if (card.expiresAt != null && !isTimestamp(card.expiresAt)) throw new Error();
+    if (card.lastCompletion && !isTimestamp(card.lastCompletion.completedAt)) throw new Error();
     titleOf(card.title);
     checkedFields(card, undefined, true);
     cardBlocks(card.blocks, card.kind, card);
@@ -168,6 +200,7 @@ function validateStoredCard(key, card) {
 export async function openCards(store, publish, now, panelHost, logger = console, resolveMainSessionKey) {
     // Purged rows keep their ID, version and conversation scope for delta replay.
     const rows = new Map();
+    const repairs = [];
     let version = 0, mainVersion = 0;
     for (const { key, value } of await store.entries()) {
         try {
@@ -175,8 +208,10 @@ export async function openCards(store, publish, now, panelHost, logger = console
             // Keep issued versions reserved even when the body is unreadable.
             version = Math.max(version, value.version);
             if (isMainCard(value)) mainVersion = Math.max(mainVersion, value.version);
-            validateStoredCard(key, value);
-            rows.set(key, value);
+            const row = repairStoredTimes(value, now());
+            validateStoredCard(key, row);
+            rows.set(key, row);
+            if (!isDeepStrictEqual(row, value)) repairs.push(row);
         } catch {
             logger.warn(`跳过格式无效的卡片 ${key}`);
         }
@@ -210,6 +245,9 @@ export async function openCards(store, publish, now, panelHost, logger = console
         return row;
     }
 
+    // Reserve all issued versions before publishing repairs to delta readers.
+    for (const row of repairs) await commit(row);
+
     function make(input, app, agentId, previous, isOwner) {
         const kind = input.kind;
         if (!kinds.includes(kind)) throw new SpaceError(400, 'kind 只能是 reply / task / pinned / doc');
@@ -232,7 +270,7 @@ export async function openCards(store, publish, now, panelHost, logger = console
             stale: null, status: 'active', origin: { app, ref: ref ?? null },
             createdAt: previous?.createdAt ?? at, updatedAt: at,
             ...(kind === 'task' ? taskTiming(data, at, previous?.kind === 'task' ? previous : undefined)
-                : { expiresAt: kind === 'reply' ? at + day : null }),
+                : { expiresAt: kind === 'reply' ? timestamp(at + day, 'expiresAt') : null }),
         };
     }
 
@@ -317,6 +355,7 @@ export async function openCards(store, publish, now, panelHost, logger = console
                     throw new SpaceError(404, '卡片不存在');
                 if (input.refresh?.source?.type === 'memory_file' && !agentId)
                     agentId = await panelHost.defaultAgentId();
+                checkTimeFields(input);
                 const card = action === 'create' ? make(input, app, agentId, previous, isOwner)
                     : change(action, input, { agentId, isOwner });
                 if (!card) return null;
@@ -345,6 +384,7 @@ export async function openCards(store, publish, now, panelHost, logger = console
             const allowed = todo ? ['title', 'items', 'blocks'] : ['title', 'blocks'];
             if (!input || !Array.isArray(todo ? input.items : input.blocks) || Object.keys(input).some(key => !allowed.includes(key)))
                 throw new SpaceError(400, todo ? '待办刷新需要完整的 items' : '刷新需要完整的 blocks 和可选的 title');
+            checkTimeFields(input);
             const title = input.title === undefined ? card.title : titleOf(input.title);
             const patch = title === card.title ? {} : { title };
             let data = card.data;
@@ -407,7 +447,7 @@ export async function openCards(store, publish, now, panelHost, logger = console
                     if (card.status !== 'active' || card.manuallyActive || !['task', 'reply'].includes(card.kind)) continue;
                     // Task cards saved before the lifecycle migration have no deadline.
                     const expiresAt = card.kind === 'task' && card.expiresAt == null && card.data?.status === 'done'
-                        ? recordedCompletion(card).completedAt + day : card.expiresAt;
+                        ? timestamp(recordedCompletion(card).completedAt + day, 'expiresAt') : card.expiresAt;
                     if (expiresAt != null && expiresAt <= at && !card.saved && !card.pinned)
                         await commit({ ...card, expiresAt, status: 'archived', updatedAt: at });
                     else if (expiresAt !== card.expiresAt)

@@ -60,13 +60,13 @@ export function createRefreshHost(api, loadScope = () => import('openclaw/plugin
                 // Reopen the validated canonical path with symlinks rejected, including parents.
                 const { readFileWithinRoot } = await import('openclaw/plugin-sdk/file-access-runtime');
                 const { buffer } = await readFileWithinRoot({ ...location, maxBytes });
-                return buffer;
+                return { bytes: buffer };
             }
             const { fetchWithSsrFGuard, readResponseWithLimit } = await loadWeb();
             const { response, release } = await fetchWithSsrFGuard({ url: ref, init: { method: 'GET' }, signal, timeoutMs: 30_000 });
             try {
                 if (response.status !== 200) throw Object.assign(new Error('数据源返回 ' + response.status), { status: response.status });
-                return await readResponseWithLimit(response, maxBytes);
+                return { bytes: await readResponseWithLimit(response, maxBytes), contentType: response.headers.get('content-type') };
             } finally {
                 await release();
             }
