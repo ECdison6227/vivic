@@ -2,13 +2,30 @@
   "id": "vivic-phone",
   "name": "Vivic 虚拟平板",
   "description": "在用户和助手之间交接专用虚拟平板",
-  "categories": ["computer-use"],
-  "activation": { "onStartup": true },
-  "contracts": { "gatewayMethodDispatch": ["authenticated-request"] },
+  "categories": [
+    "computer-use"
+  ],
+  "activation": {
+    "onStartup": true
+  },
+  "contracts": {
+    "gatewayMethodDispatch": [
+      "authenticated-request"
+    ],
+    "tools": [
+      "vivic_phone_task"
+    ]
+  },
   "configSchema": {
-    "type": "object", "additionalProperties": false,
+    "type": "object",
+    "additionalProperties": false,
     "properties": {
-      "idleMinutes": { "type": "integer", "minimum": 1, "maximum": 1440, "default": 15 }
+      "idleMinutes": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1440,
+        "default": 15
+      }
     }
   }
 }
