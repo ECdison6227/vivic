@@ -226,7 +226,7 @@ export class AndroidDevice {
         await this.shutdown();
         if (this.stopping) throw Error('虚拟平板启动已中断');
         try { await this.boot(); }
-        catch { await this.shutdown(); throw Error('虚拟平板启动失败，请检查本地设备、权限和专用端口'); }
+        catch (e) { console.warn('[vivic-phone] 启动失败原因：' + (e?.message ?? e)); await this.shutdown(); throw Error('虚拟平板启动失败，请检查本地设备、权限和专用端口'); }
       })().finally(() => { this.starting = undefined; });
     }
     await this.starting;

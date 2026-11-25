@@ -1,4 +1,4 @@
-import { createServer, request } from 'node:http';
+import { Agent, createServer, request } from 'node:http';
 import { connect } from 'node:net';
 import { mkdir, lstat, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -15,7 +15,11 @@ export async function readJson(stream, limit = 16384) {
   try { return JSON.parse(Buffer.concat(parts).toString()); }
   catch { throw new PhoneError('请求格式无效'); }
 }
-export const safeError = error => error instanceof PhoneError ? error.message : '虚拟平板暂不可用';
+export const safeError = error => {
+  if (error instanceof PhoneError) return error.message;
+  console.warn('[vivic-phone] 内部错误：' + (error?.message ?? error));
+  return '虚拟平板暂不可用';
+};
 export function sendJson(res, status, data) {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   res.end(JSON.stringify(data));
@@ -52,9 +56,11 @@ export async function listen(socketPath, handle) {
   return () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
 }
 
+// 网关开启代理时会改写全局 http 请求，agent:false 会让它读 undefined.defaultProtocol 报错；本机套接字用专用 Agent。
+const socketAgent = new Agent({ keepAlive: false });
 export function localCall(socketPath, body, signal) {
   return new Promise((resolve, reject) => {
-    const req = request({ socketPath, path: '/', method: 'POST', signal, agent: false,
+    const req = request({ socketPath, path: '/', method: 'POST', signal, agent: socketAgent,
       headers: { 'Content-Type': 'application/json' } }, async res => {
       try {
         const value = await readJson(res, 12 * 1024 * 1024);

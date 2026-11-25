@@ -28,7 +28,10 @@ export function beforeTool(call) {
           ['gatewayUrl','gatewayToken','gatewayPassword'].some(k => k in p)) throw new PhoneError('只允许原对话使用本机网关的 mobile_ui');
       const { node } = await call({ method: 'beforeMobile', ctx: id, params: p }, ctx.abortSignal);
       return { params: { ...p, node } };
-    } catch (e) { return { block: true, blockReason: e instanceof PhoneError ? e.message : '平板安全检查未完成，已拦截' }; }
+    } catch (e) {
+      if (!(e instanceof PhoneError)) console.warn('[vivic-phone] mobile_ui 预检异常：' + (e?.message ?? e));
+      return { block: true, blockReason: e instanceof PhoneError ? e.message : '平板安全检查未完成，已拦截' };
+    }
   };
 }
 export function filterMobileResult(call) {

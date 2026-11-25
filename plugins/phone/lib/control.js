@@ -110,8 +110,11 @@ export class Phone {
   }
   find(ctx, id = this.task?.id, active = true) {
     const t = this.history.get(id);
-    requirePhone(t && t.sessionKey === ctx.sessionKey && (!ctx.sessionId || t.sessionId === ctx.sessionId) &&
-      (!active || t === this.task && t.phase === 'running'), '任务入口已失效');
+    requirePhone(t && t.sessionKey === ctx.sessionKey && (!ctx.sessionId || t.sessionId === ctx.sessionId),
+      '本对话还没有平板任务：先调用 vivic_phone_task，action=begin，写明 intent 和 plan');
+    requirePhone(!active || t === this.task && t.phase === 'running',
+      t.phase === 'awaiting_activation' ? '平板等待用户首次启用确认：把 activation.notice 告诉用户并结束本轮，等用户确认'
+        : '这个平板任务已结束：如需继续，重新调用 vivic_phone_task begin');
     return t;
   }
   latestStatus(ctx) {
