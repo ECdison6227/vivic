@@ -609,7 +609,9 @@ async function testRefreshEngine() {
 async function testRefreshChecklist() {
     const blocks = items => [{ type: 'list', id: 'tasks', items }];
     const longText = '待办'.repeat(35);
-    const detail = text => ({ record: { displayProps: { items: [{ id: 'a', text, done: false }] } } });
+    const detail = (text, done = false) => ({ record: { displayProps: { items: [
+        { id: 'b', text: '第二项的完整说明', done: false }, { id: 'a', text, done },
+    ] } } });
     const a = { id: 'a', title: longText, done: false }, b = { id: 'b', title: '第二项', done: false };
     const { card } = await rpc('create', { kind: 'pinned', title: '待办', blocks: blocks([a, b]),
         type: 'TodoCard', data: detail(longText), refresh: { ...refresh, rhythm: 'none' } }, owner);
@@ -620,16 +622,29 @@ async function testRefreshChecklist() {
     assert.equal(card.blocks[0].items[0].title.length, 40);
     assert.deepEqual((await read()).data, detail(longText));
 
-    const revised = detail('修改'.repeat(35));
-    await rpc('patch', { id, data: revised });
+    // 手机只回传 40 字的正文标题。详情顺序不同，勾选也只能按编号改 done。
+    const revisedText = '修改'.repeat(35);
+    await rpc('patch', { id, data: detail(revisedText) });
     const checked = { ...card.blocks[0].items[0], done: true };
+    const toggled = await rpc('patch', { id, blocks: blocks([checked, b]) });
+    const revised = detail(revisedText, true);
+    assert.deepEqual(toggled.card.data, revised);
+    // 同时回传只有短标题的详情条目，也按编号找回之前保存的全文。
+    const echoed = detail(revisedText);
+    echoed.record.displayProps.items[1] = { id: 'a', title: checked.title, done: true };
+    const unticked = await rpc('patch', { id, blocks: blocks([a, b]), data: echoed });
+    assert.deepEqual(unticked.card.data, detail(revisedText));
     await rpc('patch', { id, blocks: blocks([checked, b]) });
+    // 普通助手更新正文也不能覆盖手机勾选。
+    await useTool('vivic_card', { id, action: 'update', blocks: blocks([a, b]) });
+    await useTool('vivic_card', { id, action: 'update', data: detail(revisedText) });
     await stop();
     await start();
     assert.deepEqual((await read()).data, revised);
 
     let version = 1, proposal = blocks([a, { ...b, done: true }]), outcome = 'ok';
-    onRead = async () => Buffer.from('来源版本 ' + version);
+    onRead = async () => Buffer.from(JSON.stringify({ version, tasks: version === 1 ? [a, b] :
+        [a, b, { id: 'c', done: true }, { id: 'd' }] }));
     onRun = async ({ sessionKey }) => {
         await useTool('vivic_card', { id, action: 'update', title: '今日待办', blocks: proposal }, { sessionKey });
         return { runId: 'checklist' };
@@ -644,7 +659,7 @@ async function testRefreshChecklist() {
 
     version++;
     const added = [{ id: 'c', title: '新增已办', done: true }, { id: 'd', title: '新增待办', done: false }];
-    proposal = blocks([{ ...b, done: true }, ...added, a]);
+    proposal = blocks([{ ...b, done: true }, { ...added[0], done: false }, { ...added[1], done: true }, a]);
     outcome = 'error';
     assert.equal((await immediate()).refreshStatus, 'failed');
     const failed = await read();
@@ -662,11 +677,115 @@ async function testRefreshChecklist() {
     await rpc('patch', { id, type: 'CoreCard', data: { record: { displayProps: { blocks: changed.blocks } } } });
     version++;
     proposal = [{ type: 'text', text: '清单已归档' }];
+    onRead = async () => Buffer.from('清单已归档');
     await immediate();
     const replaced = await read();
     assert.deepEqual(replaced.blocks, proposal);
     assert.equal(replaced.type, null);
     assert.equal(replaced.data, null);
+    await rpc('delete', { id });
+}
+
+async function testChecklistSourceAndRenumbering() {
+    const blocks = items => [{ type: 'list', id: 'tasks', items }];
+    const a = { id: 'a', title: '写周报', done: false };
+    const b = { id: 'b', title: '写周报', done: false };
+    const data = { record: { displayProps: { items: [{ id: 'a', text: '写周报的完整说明', done: false }] } } };
+    const { card: { id } } = await rpc('create', { kind: 'pinned', title: '工作', type: 'TodoCard',
+        blocks: blocks([a]), data, refresh: { ...refresh, rhythm: 'none' } }, owner);
+    const read = async () => (await rpc('list')).cards.find(row => row.id === id);
+    const immediate = () => useTool('vivic_panel_refresh', { id });
+    let source = { tasks: [{ id: 'a', title: a.title }], history: [{ id: 'a', done: false }] };
+    let proposal = [a], title = '工作';
+    onRead = async () => Buffer.from(JSON.stringify(source));
+    onRun = async ({ sessionKey }) => {
+        try { await useTool('vivic_card', { id, action: 'update', title, blocks: blocks(proposal) }, { sessionKey }); }
+        catch (error) { assert.match(error.message, /无法唯一匹配/); }
+        return { runId: 'source-checklist' };
+    };
+    onWait = () => ({ status: 'ok' });
+    async function expectDone(done) {
+        assert.equal((await immediate()).refreshStatus, 'ok');
+        const card = await read();
+        assert.equal(card.blocks[0].items[0].done, done);
+        assert.ok(!('refreshChecklistStates' in card));
+    }
+    // 当前待办没有 done。只改同编号的历史条目，即使助手也勾了，当前项仍未完成。
+    await expectDone(false);
+    source.history[0].done = true;
+    proposal = [{ ...a, done: true }];
+    await expectDone(false);
+
+    source = { items: [a], note: '初稿' };
+    await expectDone(false);
+    const { card: checked } = await rpc('patch', { id, blocks: blocks([{ ...a, done: true }]) });
+    // 来源只改备注且仍含 a，助手换成 b。连标题、详情和成功时间也不能被部分写回。
+    source.note = '补充说明';
+    at += 1000;
+    proposal = [b];
+    title = '不应写入的标题';
+    const rejected = await immediate();
+    assert.equal(rejected.refreshStatus, 'failed');
+    assert.equal(rejected.updated, false);
+    assert.match(rejected.refreshError, /原条目「a」仍在/);
+    const failed = await read();
+    assert.equal(failed.title, checked.title);
+    assert.deepEqual(failed.blocks, checked.blocks);
+    assert.deepEqual(failed.data, checked.data);
+    assert.equal(failed.refreshedAt, checked.refreshedAt);
+    assert.equal(failed.refreshCheckedAt, at);
+    proposal = [a];
+    title = '工作';
+    await expectDone(true); // 相同来源重试，只修正助手提交的编号。
+
+    // 重启后，仅修改说明仍以手机为准。当前集合明确改变布尔值时才应用变化。
+    await stop();
+    await start();
+    source.note = '再补充';
+    await expectDone(true);
+    await rpc('patch', { id, blocks: blocks([a]) });
+    source.items = [{ ...a, done: true }];
+    await expectDone(true);
+    source.items = [a];
+    proposal = [{ ...a, done: true }];
+    await expectDone(false);
+
+    // 来源明确删除 a、加入 b，即使历史里仍有 a，也允许真正的替换。
+    source = { items: [b], history: [a] };
+    proposal = [{ ...b, done: true }];
+    await expectDone(false);
+    assert.deepEqual((await read()).blocks, blocks([b]));
+    source = '今天改了备注';
+    proposal = [a];
+    assert.match((await immediate()).refreshError, /「b」.*无法确认条目已替换/);
+    assert.deepEqual((await read()).blocks, blocks([b]));
+    await rpc('delete', { id });
+}
+
+async function testMixedChecklistRows() {
+    const task = { id: 'a', title: '取快递', done: true };
+    const note = { title: '前台签收' };
+    const list = items => [{ type: 'list', items }];
+    const { card } = await rpc('create', { kind: 'pinned', title: '混排清单', blocks: list([task, note]),
+        refresh: { ...refresh, rhythm: 'none' } }, owner);
+    assert.deepEqual(card.blocks, list([task, note]));
+    const id = card.id;
+    let items = [note, { id: 'a', title: '领取快递' }];
+    onRead = async () => Buffer.from(JSON.stringify({ note: items[1].title }));
+    onRun = async ({ sessionKey }) => {
+        await useTool('vivic_card', { id, action: 'update', blocks: list(items) }, { sessionKey });
+        return { runId: 'mixed-checklist' };
+    };
+    onWait = () => ({ status: 'ok' });
+    const immediate = () => useTool('vivic_panel_refresh', { id });
+    assert.equal((await immediate()).refreshStatus, 'ok');
+    const saved = list([note, { ...task, title: '领取快递' }]);
+    const read = async () => (await rpc('list')).cards.find(row => row.id === id);
+    assert.deepEqual((await read()).blocks, saved);
+    // 以前是勾选项，助手同时漏掉编号与 done，也不能当作普通行放行。
+    items = [{ title: '领取快递' }, note];
+    assert.match((await immediate()).refreshError, /原勾选项「a」缺少稳定编号/);
+    assert.deepEqual((await read()).blocks, saved);
     await rpc('delete', { id });
 }
 
@@ -705,6 +824,16 @@ async function testChecklistIdentity() {
     let row = await read();
     assert.deepEqual(row.blocks, [named[1], named[0]]);
     assert.ok(!('refreshError' in row));
+    // 两张清单复用 task。只让 work 的来源发生变化，未注明清单的同编号状态也不能串写。
+    content = JSON.stringify({ blocks: named });
+    assert.equal((await immediate()).refreshStatus, 'ok');
+    content = JSON.stringify({ blocks: [named[0], list('取快递', true, 'work')] });
+    assert.equal((await immediate()).refreshStatus, 'ok');
+    row = await read();
+    assert.deepEqual(row.blocks, [list('取快递', true, 'work'), named[0]]);
+    content = JSON.stringify({ items: [{ id: 'task', done: false }] });
+    assert.equal((await immediate()).refreshStatus, 'ok');
+    assert.deepEqual((await read()).blocks, row.blocks);
     content = '正文缺编号';
     proposal = [{ ...named[0], items: [{ title: '买药', done: false }] }];
     await mustFail(row);
@@ -1197,6 +1326,8 @@ try {
     await testPanelWriteAuthority();
     await testRefreshEngine();
     await testRefreshChecklist();
+    await testChecklistSourceAndRenumbering();
+    await testMixedChecklistRows();
     await testChecklistIdentity();
     await testHourlyWeek();
     console.log('大屏路由、静态资源、配对、事件流、卡片字段与去留、网关和工具写入权限、按钮草稿、清单勾选合并、跨时区调度、哈希去重、立即刷新、失败保旧和重启持久化通过。');

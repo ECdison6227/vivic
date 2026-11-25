@@ -297,7 +297,7 @@ function identifyChecklistItems(block, previous) {
         left.day === right.day && left.url === right.url;
     const identified = new Map();
     for (const item of items) {
-        if (item.id)
+        if (item.id || typeof item.done !== 'boolean')
             continue;
         const sameTitle = (x) => x.title === item.title;
         const sameItem = (x) => sameDetails(item, x);
@@ -371,7 +371,7 @@ const todoBlocks = (blocks, type) => type !== 'TodoCard' ? blocks
     : blocks.map(b => b.type !== 'list' || b.ordered ? b : { ...b, items: b.items.map(x => ({ ...x, done: x.done === true })) });
 export function cardBlocks(raw, kind, type, previous = [], zone, refreshing = false) {
     const blocks = checkBlocks(raw, kind, zone);
-    // Refresh uses the submitted IDs and checkbox values, including absent ones.
+    // Refresh must validate submitted IDs before the ordinary writer can allocate any.
     if (refreshing) return blocks;
     const old = new Map(previous.flatMap((b, i) => b.type === 'list' ? [[checklistKey(b, i), b]] : []));
     return todoBlocks(blocks, type).map((b, i) => b.type === 'list' ? identifyChecklistItems(b, old.get(checklistKey(b, i))) : b);
