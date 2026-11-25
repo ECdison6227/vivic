@@ -92,10 +92,9 @@ export default definePluginEntry({
     });
     api.registerTool(ctx => {
       if (!ctx.sessionKey || !ctx.sessionId || ctx.sandboxed) return null;
-      if (ctx.senderIsOwner !== true && (!ctx.runId || (phone && !phone.isWake(ctx)))) return null;
-      // Only the service knows the current wake run in every plugin loader.
-      // Recheck owner or the exact existing task at execution; only owners can begin.
       const identity = toolIdentity(ctx);
+      if ((!identity.runId && !identity.senderIsOwner) || (phone && !phone.directOwner(identity) && !phone.isWake(identity))) return null;
+      // Some loaders have no local service. The executing service always authenticates the turn.
       return {
         name: 'vivic_phone_task', label: '虚拟平板任务', description, parameters,
         async execute(_callId, params, signal) {

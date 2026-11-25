@@ -4,20 +4,27 @@ import { join } from 'node:path';
 import { PhoneError } from './errors.js';
 
 export const activationVersion = 3;
-export const activationNotice = '虚拟平板将绑定首次启用它的所有者账户。启用后将安装 Vivic 安卓 App，开启无障碍控制，并向本网关配对这台专用平板。在虚拟平板上登录第三方账号可能触发平台风控，导致登录受限，甚至封号。能否与真手机同时在线由第三方平台决定，请自行判断是否启用。';
+export const activationNotice = '虚拟平板供本网关所有者使用。首次启用时优先绑定个人身份，没有个人身份时绑定网关所有者身份。启用后将安装 Vivic 安卓 App，开启无障碍控制，并向本网关配对这台专用平板。在虚拟平板上登录第三方账号可能触发平台风控，导致登录受限，甚至封号。能否与真手机同时在线由第三方平台决定，请自行判断是否启用。';
 
-export function ownerKey(profile) {
-  if (typeof profile !== 'string' || !profile.trim() || profile.trim() === 'gateway-owner') throw new PhoneError('无法核验所有者账户，请使用已验证个人身份的网关对话和面板');
-  return createHash('sha256').update(profile).digest('hex');
+export const gatewayOwner = 'gateway-owner';
+export function ownerKey(profile, channel = 'webchat', account = '') {
+  if (typeof profile !== 'string' || !profile.trim()) throw new PhoneError('无法核验所有者账户');
+  // Keep existing gateway profile receipts byte-for-byte compatible. Other channels have their own ID namespaces.
+  const key = channel === 'webchat' ? profile : '\0' + JSON.stringify([channel, account, profile]);
+  return createHash('sha256').update(key).digest('hex');
 }
+export const gatewayOwnerKey = ownerKey(gatewayOwner);
 
 export function toolIdentity(ctx) {
   return { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId, senderIsOwner: ctx.senderIsOwner === true,
-    requesterSenderId: ctx.messageChannel === 'webchat' ? ctx.requesterSenderId : undefined };
+    messageChannel: ctx.messageChannel ?? null, agentAccountId: ctx.agentAccountId, requesterSenderId: ctx.requesterSenderId };
 }
 
-export function matchOwner(owner, candidate) {
-  if (owner && owner !== candidate) throw new PhoneError('虚拟平板仅供首次启用它的所有者使用，当前账户无权访问');
+export function resolveOwner(bound, { senderIsOwner, requesterSenderId, messageChannel, agentAccountId }) {
+  const personal = typeof requesterSenderId === 'string' && requesterSenderId.trim() && requesterSenderId !== gatewayOwner
+    ? ownerKey(requesterSenderId, messageChannel, agentAccountId) : undefined;
+  if (senderIsOwner === true) return bound ?? personal ?? gatewayOwnerKey;
+  if (personal && personal === bound) return bound;
 }
 
 export class TabletActivation {

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { TabletActivation, activationVersion, ownerKey } from '../lib/activation.js';
+import { TabletActivation, activationVersion, gatewayOwner, ownerKey, toolIdentity } from '../lib/activation.js';
 import { Phone, PhoneError } from '../lib/control.js';
 import { Enrollment } from '../lib/enrollment.js';
 import { projectFrame } from '../lib/screen.js';
@@ -23,7 +23,7 @@ const snapshot = (text = '设置', app = 'com.android.settings', snapshotId = ra
   package: app, windowTitle: app, snapshotId, nodes: [{ ref: 'n1', text, role: 'Button', bounds: [0,0,100,100],
     flags: { enabled: true, clickable: true }, actions: ['click'] }],
 });
-async function fixture(t, activation = { confirmed: true }) {
+async function fixture(t, activation = { confirmed: true }, initial = ctx) {
   if (!(activation instanceof TabletActivation)) {
     activation.ownerId = activation.confirmed ? ownerKey(ctx.requesterSenderId) : undefined;
     activation.bind = function (owner) { this.ownerId = owner; };
@@ -40,7 +40,8 @@ async function fixture(t, activation = { confirmed: true }) {
   t.after(() => phone.close());
   let deviceSnapshot;
   phone.rpc = async method => ({ ok: true, payload: method === 'node.list' ? { nodes: [readyNode] } : { payload: deviceSnapshot } });
-  const { taskId } = await phone.taskAction(ctx, { action: 'begin', intent: '查看设置', plan: ['打开设置', '核实结果'] });
+  const { taskId } = await handleLocal(phone, { method: 'task', ctx: toolIdentity(initial),
+    params: { action: 'begin', intent: '查看设置', plan: ['打开设置', '核实结果'] } }, () => {});
   const task = p => phone.taskAction(ctx, { taskId, ...p });
   const before = async (params, toolCallId = 'call', identity = ctx) => {
     try { return { params: await phone.beforeMobile({ ...identity, toolCallId }, params, () => {}) }; }
@@ -410,7 +411,7 @@ test('后台唤醒只批准本任务签发的运行，写权限轮次可查任�
   });
   await g.rpc('confirmActivation', { version: activationVersion, accepted: true });
   const { idempotencyKey } = await sent.promise;
-  const wake = { ...ctx, runId: idempotencyKey, senderIsOwner: false, requester: { senderIsOwner: false } };
+  const wake = { ...ctx, runId: idempotencyKey, requesterSenderId: undefined, senderIsOwner: false, requester: { senderIsOwner: false } };
   assert.equal(f.phone.taskAction(wake, { action: 'status' }).taskId, f.taskId);
   const direct = (p, c = wake) => f.before(p, randomUUID(), c);
   for (const id of [{ ...wake, sessionKey: 'agent:other:main' }, { ...wake, sessionId: 'replacement' },
@@ -441,7 +442,7 @@ test('缺失身份及被拒的预检不占用平板', async t => {
     [{ ...ctx, sessionId: undefined }, 'c', /会话身份/],
     [{ ...ctx, runId: undefined }, 'c', /运行或工具调用/],
     [ctx, '', /运行或工具调用/],
-    [{ ...ctx, senderIsOwner: false }, 'c', /所有者/],
+    [{ ...ctx, senderIsOwner: false, requesterSenderId: 'stranger' }, 'c', /所有者/],
   ]) {
     assert.match((await f.before({ action: 'observe' }, callId, id)).blockReason, reason);
     assert.equal(f.phone.busy, undefined);
@@ -906,41 +907,113 @@ test('确认卡只读提交按钮所在表单的可编辑字段，关联或候�
   }
 });
 
-test('首位确认者绑定跨任务和重启，另一所有者同会话和不同会话均不能复用平板', async t => {
+const cliOwner = { ...ctx, messageChannel: undefined, requesterSenderId: undefined, requester: undefined };
+const activationConsent = { accepted: true, version: activationVersion };
+const beginTask = { action: 'begin', intent: '查看平板', plan: ['观察'] };
+function tokenClient(g) {
+  // Stock OpenClaw can authenticate a shared-token operator without a paired operator device or named role.
+  return { ...g.client, connId: 'shared', authenticatedUserProfile: { profileId: gatewayOwner }, internal: { authenticatedOperator: true } };
+}
+
+test('命令行发起、共享令牌确认，安卓与 webchat 所有者可继续原任务；重启沿用绑定', async t => {
   const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const activation = new TabletActivation(dir);
-  const f = await fixture(t, activation);
-  const g = gatewayFixture(f);
-  const otherClient = { ...g.client, authenticatedUserProfile: { profileId: 'owner-b' } };
-  const params = { accepted: true, version: activationVersion };
-  assert.match((await g.rpc('confirmActivation', params, otherClient)).error, /所有者/);
+  const f = await fixture(t, new TabletActivation(dir), cliOwner), g = gatewayFixture(f);
+  const shared = tokenClient(g);
+  assert.equal((await g.rpc('status', { subscribe: true, taskId: undefined })).taskId, f.taskId);
+  const writer = { ...shared, connect: { role: 'operator', scopes: ['operator.write'] } };
+  assert.match((await g.rpc('confirmActivation', activationConsent, writer)).error, /管理员/);
   assert.equal(new TabletActivation(dir).ownerId, undefined);
-  assert.match((await g.rpc('confirmActivation', params, { ...g.client, authenticatedUserProfile: undefined })).error, /核验所有者/);
-  const shared = { ...g.client, authenticatedUserProfile: { profileId: 'gateway-owner' } };
-  assert.match((await g.rpc('confirmActivation', params, shared)).error, /核验所有者/);
-  const ready = Promise.withResolvers();
-  f.device.start = () => ready.promise;
   f.device.enrollment = { async enroll() {} };
-  await g.rpc('confirmActivation', params);
-  assert.equal(new TabletActivation(dir).ownerId, ownerKey('owner-a'));
-  assert.throws(() => new TabletActivation(dir).bind(ownerKey('owner-b')), /不匹配/);
-  ready.resolve();
+  assert.equal((await g.rpc('confirmActivation', activationConsent, shared)).phase, 'starting');
   await f.phone.task.startup.work;
-  assert.equal(new TabletActivation(dir).confirmed, true);
-  const wrong = { ...ctx, requesterSenderId: 'owner-b' };
-  for (const action of ['status', 'frame', 'takeover']) assert.match((await g.rpc(action, {}, otherClient)).error, /所有者/);
-  assert.match((await f.before({ action: 'observe' }, 'wrong', wrong)).blockReason, /所有者/);
-  f.phone.end('stopped');
-  const restarted = new Phone(f.device, () => {}, new TabletActivation(dir));
-  t.after(() => restarted.close());
-  const begin = { action: 'begin', intent: '看平板', plan: ['观察'] };
-  for (const sessionId of [ctx.sessionId, randomUUID()])
-    assert.throws(() => restarted.taskAction({ ...wrong, runId: randomUUID(), sessionId }, begin), /首次启用它的所有者/);
-  assert.throws(() => restarted.taskAction({ ...ctx, requesterSenderId: undefined }, begin), /核验所有者/);
-  restarted.rpc = f.phone.rpc;
-  f.device.start = async () => {};
-  assert.equal((await restarted.taskAction({ ...ctx, runId: randomUUID() }, begin)).phase, 'running');
+  assert.equal(new TabletActivation(dir).ownerId, ownerKey(gatewayOwner));
+  assert.ok(g.pushes.some(push => push.payload.kind === 'ready' && push.ids.includes(g.client.connId)));
+  const snap = snapshot();
+  f.phone.rpc = async () => ({ ok: true, payload: { payload: snap } });
+  for (const source of [cliOwner, { ...cliOwner, messageChannel: 'android' }, ctx]) {
+    const caller = { ...source, runId: randomUUID() };
+    assert.equal(f.phone.taskAction(toolIdentity(caller), { action: 'status' }).taskId, f.taskId);
+    const tool = tabletTool(caller, body => handleLocal(f.phone, body, () => {}));
+    assert.equal((await tool.execute('observe', { action: 'observe' })).details.snapshotId, snap.snapshotId);
+  }
+  assert.equal((await g.rpc('status', { taskId: undefined }, writer)).taskId, f.taskId);
+  const lease = await g.rpc('takeover');
+  assert.ok(lease.token);
+  g.client.connect.scopes = ['operator.write'];
+  assert.match((await g.privateRequest(lease.token, { action: 'frame' })).error, /无权/);
+  const delivered = g.pushes.length;
+  assert.equal((await g.rpc('stop', {}, shared)).phase, 'stopped');
+  assert.equal(g.pushes.length, delivered);
+  const resumed = await fixture(t, new TabletActivation(dir), { ...ctx, sessionId: randomUUID(), runId: randomUUID() });
+  assert.equal(resumed.phone.status().phase, 'running');
+  assert.equal(resumed.phone.activation.ownerId, ownerKey(gatewayOwner));
+});
+
+test('首次绑定优先个人身份，两种确认方向均可重启复用，已有个人绑定保持原摘要', async t => {
+  for (const personalBegins of [true, false]) {
+    const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const f = await fixture(t, new TabletActivation(dir), personalBegins ? ctx : cliOwner), g = gatewayFixture(f);
+    const shared = tokenClient(g);
+    f.device.enrollment = { async enroll() {} };
+    assert.equal((await g.rpc('confirmActivation', activationConsent, personalBegins ? shared : g.client)).phase, 'starting');
+    await f.phone.task.startup.work;
+    assert.equal(new TabletActivation(dir).ownerId, ownerKey('owner-a'));
+    assert.throws(() => new TabletActivation(dir).bind(ownerKey('owner-b')), /不匹配/);
+    const namedWriter = { ...g.client, connect: { role: 'operator', scopes: ['operator.write'] } };
+    assert.equal((await g.rpc('status', {}, namedWriter)).taskId, f.taskId);
+    assert.equal((await g.rpc('status', { subscribe: true, taskId: undefined }, shared)).taskId, f.taskId);
+    assert.ok((await g.rpc('takeover', {}, shared)).token);
+    assert.ok(g.pushes.some(push => push.payload.owner === 'user' && push.ids.includes(shared.connId)));
+    assert.equal((await g.rpc('stop')).phase, 'stopped');
+    const resumed = await fixture(t, new TabletActivation(dir), { ...cliOwner, runId: randomUUID() });
+    assert.equal(resumed.phone.status().phase, 'running');
+    assert.throws(() => resumed.phone.taskAction({ ...ctx, runId: f.phone.task.startup.key }, { action: 'status' }), /所有者/);
+    assert.equal(resumed.phone.taskAction(toolIdentity({ ...ctx, requesterSenderId: 'owner-b' }), { action: 'status' }).taskId, resumed.taskId);
+    const match = toolIdentity({ ...ctx, senderIsOwner: false });
+    assert.equal(resumed.phone.taskAction(match, { action: 'status' }).taskId, resumed.taskId);
+    assert.equal((await resumed.before({ action: 'observe' }, 'match', match)).params.node, dedicated);
+    assert.equal(new TabletActivation(dir).ownerId, ownerKey('owner-a'));
+  }
+});
+
+test('未匹配的发送者、伪造身份和代理网关连接不能确认、看屏、订阅或开新任务', async t => {
+  for (const origin of [ctx, cliOwner]) {
+    const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const stranger = { ...origin, requesterSenderId: gatewayOwner, senderIsOwner: false };
+    await assert.rejects(fixture(t, new TabletActivation(dir), stranger), /所有者/);
+    const f = await fixture(t, new TabletActivation(dir), origin), g = gatewayFixture(f);
+    const reader = { ...g.client, authenticatedUserProfile: { profileId: 'other' }, connect: { role: 'operator', scopes: ['operator.write'] } };
+    const fake = { senderIsOwner: true, requesterSenderId: gatewayOwner };
+    assert.ok((await g.rpc('confirmActivation', { ...activationConsent, ...fake }, reader)).error);
+    assert.equal(new TabletActivation(dir).ownerId, undefined);
+    f.device.enrollment = { async enroll() {} };
+    const shared = tokenClient(g);
+    await g.rpc('confirmActivation', activationConsent, shared);
+    await f.phone.task.startup.work;
+    for (const client of [reader, { ...g.client, authenticatedUserProfile: undefined },
+      { ...shared, connect: { ...shared.connect, role: 'node' } }, { ...shared, invalidated: true },
+      ...['syntheticClient', 'agentToolCaller', 'operatorRunAuthority', 'agentRuntimeIdentity'].map(key =>
+        ({ ...shared, internal: { ...shared.internal, [key]: true } })),
+      { ...shared, internal: { ...shared.internal, operatorRoleActor: { kind: 'operator', profileId: 'other' } } }]) {
+      for (const action of ['status', 'frame', 'takeover']) assert.ok((await g.rpc(action, fake, client)).error);
+      assert.ok((await g.rpc('status', { ...fake, taskId: undefined, subscribe: true }, client)).error);
+    }
+    const strangers = [undefined, 'other', gatewayOwner].map(requesterSenderId =>
+      toolIdentity({ ...ctx, requesterSenderId, senderIsOwner: false }));
+    strangers.push(toolIdentity({ ...ctx, messageChannel: 'telegram', senderIsOwner: false })); // Same spelling as the webchat profile.
+    for (const stranger of strangers) {
+      assert.throws(() => f.phone.taskAction(stranger, { ...fake, action: 'status' }), /所有者/);
+      assert.match((await f.before({ action: 'observe' }, 'other', stranger)).blockReason, /所有者/);
+    }
+    assert.equal(f.phone.taskAction({ ...cliOwner, sessionId: randomUUID() }, { action: 'status' }).phase, 'idle');
+    f.phone.end('stopped');
+    assert.equal(g.pushes.length, 0);
+    for (const stranger of strangers)
+      assert.throws(() => f.phone.taskAction({ ...stranger, runId: randomUUID() }, { ...fake, ...beginTask }), /所有者/);
+  }
 });
 
 test('缓存帧和最后截图在同像素通知浮层出现后也转入独占', async t => {

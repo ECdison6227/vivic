@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { approvalKind, inspectSnapshot, transactionEvidence } from './screen.js';
 import { NodePermits } from './node-policy.js';
-import { activationNotice, activationVersion, matchOwner, ownerKey } from './activation.js';
+import { activationNotice, activationVersion, gatewayOwnerKey, resolveOwner } from './activation.js';
 
 import { PhoneError } from './errors.js';
 import { waitForMobileCommands } from './enrollment.js';
@@ -15,6 +15,8 @@ export function line(s, max = 160) {
   return s.trim();
 }
 const reasons = ['login', 'password', 'verification_code', 'captcha'];
+const wakePrefix = 'vivic-phone-wake-';
+export function newWakeRunId() { return wakePrefix + randomUUID(); }
 const outcomes = new Set(['completed','accepted_but_unverified','target_stale','target_not_found','action_not_supported',
   'action_rejected','gesture_cancelled','package_changed','service_disabled','secure_content','timed_out_outcome_unknown']);
 const keyNames = { back: 'back', home: 'home', enter: 'enter', return: 'enter', recent: 'recent', recents: 'recent', app_switch: 'recent' };
@@ -103,10 +105,8 @@ export class Phone {
     this.cancel = undefined;
     this.controller = undefined;
   }
-  begin(ctx, p) {
+  begin(ctx, p, ownerId) {
     requirePhone(ctx.sessionKey && ctx.sessionId && ctx.runId, '缺少原对话身份');
-    const ownerId = ownerKey(ctx.requesterSenderId);
-    matchOwner(this.activation.ownerId, ownerId);
     requirePhone(!this.hasOpenTask, '虚拟平板已有任务');
     requirePhone(![...this.history.values()].some(t => t.retiredRuns?.has(ctx.runId)), '已结束的运行不能重开虚拟平板');
     requirePhone(Array.isArray(p.plan) && p.plan.length >= 1 && p.plan.length <= 24);
@@ -134,6 +134,12 @@ export class Phone {
         : '这个平板任务已结束：如需继续，重新调用 vivic_phone_task begin');
     return t;
   }
+  directOwner(ctx) {
+    // Even after restart, a delegated run cannot promote inherited sender fields to owner authority.
+    // This prefix only denies direct access. isWake checks the entire random key and retained grant.
+    if (ctx.runId?.startsWith(wakePrefix)) return;
+    return resolveOwner(this.activation.ownerId, ctx);
+  }
   isWake(ctx) {
     const t = this.task, wake = this.wake;
     if (!wake || !this.hasOpenTask || ctx.sessionKey !== t.sessionKey || ctx.sessionId !== t.sessionId ||
@@ -155,8 +161,8 @@ export class Phone {
     wake.grant.signal.removeEventListener('abort', wake.revoked);
     wake.grant.release();
   }
-  latestStatus(ctx, ownerId) {
-    const t = [...this.history.values()].reverse().find(t => (!ownerId || t.ownerId === ownerId) && t.sessionKey === ctx.sessionKey && t.sessionId === ctx.sessionId);
+  latestStatus(ctx, sender = ctx) {
+    const t = [...this.history.values()].reverse().find(t => t.sessionKey === ctx.sessionKey && t.sessionId === ctx.sessionId && resolveOwner(t.ownerId, sender));
     return this.status(t ?? null);
   }
   status(t = this.task) {
@@ -202,18 +208,20 @@ export class Phone {
       throw error;
     }
   }
-  acceptActivation(t, accepted, version) {
+  acceptActivation(t, accepted, version, confirmer) {
     requirePhone(accepted === true && version === activationVersion, '请阅读当前风险提醒并明确确认启用');
     requirePhone(t === this.task && (t.phase === 'awaiting_activation' || t.phase === 'starting' && t.startup ||
       t.phase === 'running' && t.startup), '首次启用入口已失效');
     if (t.phase !== 'awaiting_activation') return false;
-    this.activation.bind(t.ownerId);
+    const firstOwner = t.ownerId === gatewayOwnerKey ? confirmer : t.ownerId;
+    this.activation.bind(this.activation.ownerId ?? firstOwner);
+    t.ownerId = this.activation.ownerId;
     t.phase = 'starting';
     t.current = '正在启动虚拟平板并配对';
     delete t.failureReason;
     delete t.notificationError;
     this.revokeWake();
-    t.startup = { key: randomUUID(), epoch: this.epoch };
+    t.startup = { key: newWakeRunId(), epoch: this.epoch };
     this.event('started');
     return true;
   }
@@ -290,7 +298,7 @@ export class Phone {
     const guard = () => {
       check();
       requirePhone(t && t === this.task && t.phase === 'running' && this.epoch === epoch && t.owner === 'agent', '任务或控制权已改变');
-      requirePhone(ctx.senderIsOwner === true || this.isWake(ctx), '唤醒授权已失效');
+      requirePhone(this.directOwner(ctx) || this.isWake(ctx), '唤醒授权已失效');
     };
     const identity = { ...ctx, attempt: randomUUID() };
     const { node } = await this.beforeMobile(identity, p, check);
@@ -318,10 +326,10 @@ export class Phone {
     requirePhone(ctx.sessionKey && ctx.sessionId, '缺少原会话身份');
     requirePhone(typeof ctx.runId === 'string' && typeof ctx.toolCallId === 'string' && ctx.toolCallId.trim(), '缺少运行或工具调用标识');
     requirePhone(!['gatewayUrl','gatewayToken','gatewayPassword'].some(k => k in p), '只允许本机网关');
+    const owner = this.directOwner(ctx);
+    requirePhone(owner || this.isWake(ctx), '只允许所有者或本任务已授权的唤醒轮次使用 vivic_tablet');
     const t = this.find(ctx);
     this.lockAgent();
-    if (ctx.senderIsOwner === true) matchOwner(t.ownerId, ownerKey(ctx.requesterSenderId));
-    requirePhone(ctx.senderIsOwner === true || this.isWake(ctx), '只允许所有者或本任务已授权的唤醒轮次使用 vivic_tablet');
     // A polling client can be refreshing the current frame at every model call.
     // Let that read finish, then recheck the original task and control generation.
     if (this.panelRead) {
@@ -330,7 +338,7 @@ export class Phone {
       check();
       requirePhone(this.task === t && this.epoch === epoch, '控制权已改变，请重新观察');
       this.lockAgent();
-      requirePhone(ctx.senderIsOwner === true || this.isWake(ctx), '唤醒轮次已失效');
+      requirePhone(owner || this.isWake(ctx), '唤醒轮次已失效');
     }
     requirePhone(this.device.state === 'ready', '请等虚拟平板就绪后再观察');
     requirePhone(ctx.sessionId === t.sessionId && t.retiredRuns.has(ctx.runId) && ctx.toolCallId, '请在原任务中先查询状态');
@@ -364,7 +372,7 @@ export class Phone {
     this.frame = undefined;
     const done = Promise.withResolvers();
     const flight = { node, sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId,
-      id: ctx.toolCallId, attempt: ctx.attempt, delegated: ctx.senderIsOwner !== true, epoch: this.epoch, done };
+      id: ctx.toolCallId, attempt: ctx.attempt, delegated: !owner, epoch: this.epoch, done };
     this.mobileFlight = flight;
     // A lost observation is safe to discard. If an action has no terminal signal
     // its physical outcome is unknown; retire the task before granting access again.
@@ -479,24 +487,23 @@ export class Phone {
   }
   taskAction(ctx, p, guard = () => {}) {
     guard();
-    if (ctx.senderIsOwner !== true) {
+    const owner = this.directOwner(ctx);
+    if (!owner) {
       requirePhone(this.isWake(ctx) && p.action !== 'begin' && (!p.taskId || p.taskId === this.task.id),
         '只允许所有者发起任务；唤醒轮次只能继续原任务');
     }
     if (p.action === 'begin') {
-      const state = this.begin(ctx, p);
+      const state = this.begin(ctx, p, owner);
       return state.phase === 'awaiting_activation' ? state : this.startTask(this.task, guard);
     }
-    const owner = ctx.senderIsOwner ? ownerKey(ctx.requesterSenderId) : this.task.ownerId;
-    matchOwner(this.activation.ownerId, owner);
     if (p.action === 'status' && !p.taskId) {
-      const latest = this.latestStatus(ctx, owner);
+      const latest = owner ? this.latestStatus(ctx) : this.status(this.task);
       if (latest.phase === 'running' && latest.owner === 'agent' && ctx.runId) this.task.retiredRuns.add(ctx.runId);
       return latest;
     }
     requirePhone(p.taskId, '请指定原任务');
     const t = this.find(ctx, p.taskId, p.action !== 'status');
-    matchOwner(t.ownerId, owner);
+    requirePhone(!owner || resolveOwner(t.ownerId, ctx), '当前账户无权访问原任务');
     if (p.action === 'status') {
       if (t.phase === 'running' && t.owner === 'agent' && ctx.runId) t.retiredRuns.add(ctx.runId);
       return this.status(t);
@@ -524,7 +531,7 @@ export class Phone {
         return this.exclusive(async check => {
           const current = () => {
             check();
-            requirePhone(this.approval === a && (ctx.senderIsOwner === true || this.isWake(ctx)), '确认卡已失效');
+            requirePhone(this.approval === a && (owner || this.isWake(ctx)), '确认卡已失效');
           };
           const rpc = (method, params) => this.rpc(method, params, t.life.signal);
           try { await this.verifyTransaction(a, rpc, current); }

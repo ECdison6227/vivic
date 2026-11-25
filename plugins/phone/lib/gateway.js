@@ -1,18 +1,37 @@
-import { ownerKey, matchOwner } from './activation.js';
-import { randomUUID } from 'node:crypto';
+import { gatewayOwner, resolveOwner } from './activation.js';
 import { dispatchGatewayMethod } from 'openclaw/plugin-sdk/gateway-method-runtime';
 import { NodeInvokeError } from './errors.js';
 import { eligible, validId } from './enrollment.js';
 import { scheduleAccepted } from './background.js';
-import { ChangedConfirmation, PhoneError, requirePhone } from './control.js';
+import { ChangedConfirmation, newWakeRunId, PhoneError, requirePhone } from './control.js';
 import { readJson, safeError, sendJson } from './transport.js';
 
 const resumeInstruction = '请直接调用顶层工具 vivic_tablet，用 observe 观察新画面后继续执行。';
 
+function isAdmin(client) {
+  const scopes = client?.connect?.scopes;
+  return Array.isArray(scopes) && scopes.includes('operator.admin');
+}
+
+function gatewaySender(client) {
+  const internal = client?.internal;
+  requirePhone(client?.connId && client.connect?.role === 'operator' && internal?.authenticatedOperator === true &&
+    !client.invalidated && !client.connectionSignal?.aborted && !internal.syntheticClient && !internal.agentRuntimeIdentity &&
+    !internal.agentToolCaller && !internal.operatorRunAuthority, '需要原对话的已认证用户连接');
+  const profile = client.authenticatedUserProfile?.profileId;
+  requirePhone(typeof profile === 'string' && profile.trim(), '无法核验所有者账户');
+  const actor = internal.operatorRoleActor;
+  // Stock shared-token connections can have neither a named role actor nor a paired operator device.
+  const shared = profile === gatewayOwner;
+  requirePhone(!actor || actor.kind === 'system' || !shared && actor.kind === 'operator' && actor.profileId === profile,
+    '网关连接与已认证账户不匹配');
+  return { requesterSenderId: profile, senderIsOwner: shared || isAdmin(client) };
+}
+
 export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod) {
   let lease, scheduler, serviceRpc;
   const watchers = new Map();
-  function subscribe(req, enabled, owner) {
+  function subscribe(req, enabled) {
     const { client, context, sessionAccessAuthority: authority } = req;
     watchers.get(client.connId)?.close();
     if (!enabled) return;
@@ -21,9 +40,10 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     const target = authority.target;
     const watch = {
       push(t, event, status) {
-        if (t.ownerId !== owner || t.sessionId !== target.sessionId || t.sessionKey !== target.sessionKey) return;
+        if (t.sessionId !== target.sessionId || t.sessionKey !== target.sessionKey) return;
         auth.assertCurrent();
         requirePhone(!connection.aborted && !auth.signal.aborted);
+        requirePhone(resolveOwner(t.ownerId, gatewaySender(client)), '当前账户无权访问原任务');
         context.broadcastToConnIds('vivic.phone.progress', { ...event, ...status,
           ...(t.finalFrame && { finalSnapshot: t.finalFrame }) }, new Set([conn]));
       },
@@ -52,32 +72,26 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
       const { client, params, respond, sessionAccessAuthority: auth } = req;
       try {
         const phone = getPhone();
-        const actor = client?.internal?.operatorRoleActor;
-        const profile = client?.authenticatedUserProfile?.profileId;
         const check = () => {
-          requirePhone(auth && client?.connId && client.connect?.role === 'operator' && client.internal?.authenticatedOperator &&
-            !client.internal.syntheticClient && !client.internal.agentToolCaller && !client.internal.operatorRunAuthority &&
-            (client.internal.operatorDeviceTokenIdentity || actor?.kind === 'system' || actor?.kind === 'operator') &&
-            (actor?.kind !== 'operator' || actor.profileId === profile) &&
-            !client.connectionSignal?.aborted && req.hasCurrentClientAuthority?.() !== false, '需要原对话的已认证用户连接');
-          matchOwner(phone?.activation.ownerId, ownerKey(profile));
-          if (name === 'confirmActivation') {
-            const scopes = client.connect?.scopes;
-            requirePhone(Array.isArray(scopes) && scopes.includes('operator.admin'), '首次启用虚拟平板需要管理员权限');
-          }
+          requirePhone(auth && req.hasCurrentClientAuthority?.() !== false, '需要原对话的已认证用户连接');
+          const sender = gatewaySender(client);
+          requirePhone(resolveOwner(phone?.activation.ownerId ?? phone?.task?.ownerId, sender), '当前账户无权访问本网关所有者的平板');
+          if (name === 'confirmActivation') requirePhone(isAdmin(client), '首次启用虚拟平板需要管理员权限');
           auth.assertCurrent();
+          return sender;
         };
-        check();
+        const sender = check();
         requirePhone(phone, '虚拟平板服务未连接');
         requirePhone(params && !Array.isArray(params) && typeof params === 'object');
-        if (name === 'status' && typeof params.subscribe === 'boolean') subscribe(req, params.subscribe, ownerKey(profile));
         if (name === 'status' && !params.taskId) {
-          return respond(true, phone.latestStatus(auth.target, ownerKey(profile)));
+          if (typeof params.subscribe === 'boolean') subscribe(req, params.subscribe);
+          return respond(true, phone.latestStatus(auth.target, sender));
         }
         requirePhone(typeof params.taskId === 'string', '请指定原任务');
         const t = phone.find(auth.target, params.taskId, false);
-        matchOwner(t.ownerId, ownerKey(profile));
-        const result = await handler(phone, t, params, { auth, conn: client.connId, connection: client.connectionSignal, check });
+        requirePhone(resolveOwner(t.ownerId, sender), '当前账户无权访问原任务');
+        if (name === 'status' && typeof params.subscribe === 'boolean') subscribe(req, params.subscribe);
+        const result = await handler(phone, t, params, { auth, client, sender, conn: client.connId, connection: client.connectionSignal, check });
         check();
         respond(true, result);
       } catch (e) { respond(false, undefined, { code: 'INVALID_REQUEST', message: safeError(e) }); }
@@ -110,7 +124,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
   }
   method('confirmActivation', (phone, t, p, c) => {
     requirePhone(scheduler && serviceRpc, '虚拟平板后台服务未就绪');
-    const begin = phone.acceptActivation(t, p.accepted, p.version);
+    const begin = phone.acceptActivation(t, p.accepted, p.version, resolveOwner(undefined, c.sender));
     const startup = t.startup;
     if (!begin && (t.phase !== 'running' || startup.sent || startup.work)) return phone.status(t);
     const revoked = () => {
@@ -163,7 +177,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
       lease.connection?.removeEventListener('abort', lease.drop);
       lease.auth.release();
     }
-    const l = lease = { conn: c.conn, connection: c.connection, auth, token };
+    const l = lease = { conn: c.conn, client: c.client, connection: c.connection, auth, token };
     l.drop = () => drop(l);
     auth.signal.addEventListener('abort', l.drop, { once: true });
     c.connection?.addEventListener('abort', l.drop, { once: true });
@@ -198,7 +212,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
       requirePhone((t.owner === 'waiting_user') === intervention, '控制状态不匹配');
       phone.release(c.conn, p.interventionId, p.safeToResume);
       drop();
-      t.resume = { conn: c.conn, id: p.interventionId, intervention, epoch: phone.epoch, key: randomUUID() };
+      t.resume = { conn: c.conn, id: p.interventionId, intervention, epoch: phone.epoch, key: newWakeRunId() };
     }
     const receipt = t.resume;
     if (!receipt.sent && !receipt.work) {
@@ -225,7 +239,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     if (!repeat) {
       requirePhone(phone.approval?.card && phone.approval.id === p.confirmationId, '确认卡已失效');
       requirePhone(!phone.busy && scheduler && serviceRpc, '虚拟平板忙，请稍后确认');
-      receipt = t.approved = { id: p.confirmationId, epoch: phone.epoch, key: randomUUID(), status: 'pending' };
+      receipt = t.approved = { id: p.confirmationId, epoch: phone.epoch, key: newWakeRunId(), status: 'pending' };
       phone.confirmReservation = receipt;
       t.current = '正在执行已确认的操作';
       phone.event('progress');
@@ -307,6 +321,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
             !l.auth.signal.aborted && req.headers.authorization === 'Bearer ' + l.token, '独占入口已失效');
           l.auth.assertCurrent();
           phone.checkController(l.token);
+          requirePhone(resolveOwner(phone.task.ownerId, gatewaySender(l.client)), '当前账户无权访问原任务');
         };
         check();
         requirePhone(req.method === 'POST' && req.headers['content-type']?.split(';')[0] === 'application/json');
