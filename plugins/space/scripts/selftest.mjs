@@ -27,7 +27,7 @@ const clock = {
     },
     clearInterval(timer) { timers.delete(timer.delay); },
 };
-let onComplete, onRead;
+let onComplete, onRead, mainSessionKey = 'agent:home:dashboard';
 const history = [];
 const config = { agents: { defaults: { systemAgent: { agentId: 'main' } }, entries: {
     main: {}, planner: { utilityModel: { primary: 'local/panel' } }, writer: {},
@@ -62,7 +62,7 @@ const pluginApi = {
 const getSpace = registerSpaceGateway(pluginApi, clock, api => {
     const host = createRefreshHost(api, () => agentScope);
     return { ...host, readSource: (...args) => (onRead ?? host.readSource)(...args) };
-});
+}, async () => ({ resolveMainSessionKeyFromConfig: () => mainSessionKey }));
 registerSpaceTools(pluginApi, getSpace);
 async function useTool(name, input, context = {}) {
     const registered = tools.get(name);
@@ -381,7 +381,18 @@ async function testPanelFields() {
     assert.deepEqual(stored().refresh, url);
     const { card: badges } = await rpc('patch', { id: card.id, sources: [{ brand: signed.replace('https://', 'https://reader:private-key@'), label: refresh.source.ref }] });
     assert.deepEqual(checkPublic(badges).sources, [{ brand: 'feed.example.org', label: '记忆文件' }]);
+    const embedded = [{ brand: '接口（' + signed + '）更新', label: '报表（' + signed.replace('https://', 'HTTPS://reader:private-key@') + '）' },
+        { brand: '附件', label: '[甲](https://a.example/r(1)?sig=private-key)、乙（https://b.example/?sig=secret-value）' }];
+    const safe = [{ brand: '接口（feed.example.org）更新', label: '报表（feed.example.org）' },
+        { brand: '附件', label: '[甲](a.example)、乙（b.example）' }];
+    await rpc('patch', { id: card.id, sources: embedded });
+    assert.deepEqual(stored().sources, safe);
+    stores.cards.register(card.id, { ...stored(), sources: embedded });
+    await stop();
+    await start();
+    assert.deepEqual(checkPublic(await readHttp()).sources, [...safe, { brand: 'feed.example.org' }]);
     await rpc('patch', { id: card.id, refresh: null }, owner);
+    assert.deepEqual(stored().sources, safe);
 }
 
 async function testMemoryBoundary() {
@@ -450,6 +461,7 @@ async function testFileSourceBinding() {
 
 async function testPanelWriteAuthority() {
     const direct = [{ ...buttons[0], compose: false }, buttons[1]];
+    const bound = [{ ...direct[0], targetSessionKey: mainSessionKey }, buttons[1]];
     const base = { kind: 'pinned', title: '权限检查', blocks: panelBlocks, buttons: direct };
     const ownerContext = { senderIsOwner: true, agentId: 'planner' };
     const guestContext = { senderIsOwner: false, agentId: 'guest' };
@@ -459,7 +471,7 @@ async function testPanelWriteAuthority() {
     for (const context of [guestContext, {}, { senderIsOwner: 'true' }])
         await assert.rejects(write('create', { ...base, refresh, senderIsOwner: true }, context), forbidden);
     const { id } = await write('create', { ...base, refresh, ref: 'owner-panel' }, ownerContext);
-    assert.deepEqual(stored(id).buttons, direct);
+    assert.deepEqual(stored(id).buttons, bound);
     const version = stored(id).version;
     for (const config of [{ use: '展示全部明细' }, { source: refresh.source }, null, { agentId: 'guest' }]) {
         const patch = { id, refresh: config, title: '不应写入', senderIsOwner: true };
@@ -471,7 +483,7 @@ async function testPanelWriteAuthority() {
     await write('update', { id, refresh: schedule }, guestContext);
     assert.deepEqual(stored(id).refresh, { ...refresh, ...schedule });
     assert.equal(stored(id).refreshAgentId, 'planner');
-    assert.deepEqual(stored(id).buttons, direct);
+    assert.deepEqual(stored(id).buttons, bound);
     await rpc('patch', { id, refresh: { use: '只看总数' } }, owner);
     assert.equal(stored(id).refresh.use, '只看总数');
     await write('update', { id, refresh: { use: '看汇总' } }, { ...ownerContext, agentId: 'editor' });
@@ -485,8 +497,20 @@ async function testPanelWriteAuthority() {
 
     await rpc('patch', { id, buttons: direct });
     assert.deepEqual(stored(id).buttons, buttons);
-    await rpc('patch', { id, buttons: direct }, owner);
-    assert.deepEqual(stored(id).buttons, direct);
+    assert.deepEqual((await rpc('patch', { id, buttons: direct }, owner)).card.buttons, bound);
+    assert.deepEqual(stored(id).buttons, bound);
+    const originalKey = mainSessionKey;
+    for (const unresolved of [undefined, 'main', 'agent:other:main']) {
+        mainSessionKey = unresolved;
+        assert.deepEqual((await rpc('list')).cards.find(c => c.id === id).buttons, buttons);
+    }
+    mainSessionKey = undefined;
+    assert.deepEqual((await rpc('patch', { id, buttons: bound }, owner)).card.buttons, buttons);
+    assert.deepEqual(stored(id).buttons, buttons);
+    mainSessionKey = 'global';
+    assert.deepEqual((await rpc('patch', { id, buttons: bound }, owner)).card.buttons, buttons);
+    assert.equal((await rpc('patch', { id, buttons: direct }, owner)).card.buttons[0].targetSessionKey, 'global');
+    mainSessionKey = originalKey;
     await write('update', { id, buttons: direct }, guestContext);
     assert.deepEqual(stored(id).buttons, buttons);
     let checks = 0;
@@ -497,6 +521,10 @@ async function testPanelWriteAuthority() {
     assert.deepEqual(stored(id).buttons, buttons);
     const { card: phone } = await rpc('create', base);
     assert.deepEqual(phone.buttons, buttons);
+    stores.cards.register(phone.id, { ...stored(phone.id), buttons: direct });
+    await stop();
+    await start();
+    assert.deepEqual((await rpc('list')).cards.find(c => c.id === phone.id).buttons, buttons);
     const guest = await write('create', base, {});
     assert.deepEqual(stored(guest.id).buttons, buttons);
 
@@ -684,6 +712,27 @@ async function testRefreshEngine() {
     }
 }
 
+async function testRefreshTimezone() {
+    const localDate = '2027-12-01 09:00';
+    const blocks = [{ type: 'countdown', items: [{ label: '截止', date: localDate }] }];
+    const { card } = await rpc('create', { kind: 'pinned', title: '截止时间', blocks, refresh }, owner);
+    let renders = 0;
+    onRead = () => Buffer.from(localDate);
+    onComplete = () => { renders++; return modelText(JSON.stringify({ blocks })); };
+    const check = () => useTool('vivic_panel_refresh', { id: card.id });
+    assert.equal((await check()).refreshStatus, 'ok');
+    assert.equal(card.blocks[0].items[0].date.at, Date.parse('2027-12-01T01:00:00Z'));
+    await rpc('patch', { id: card.id, refresh: { timezone: 'America/New_York' } });
+    await stop();
+    await start();
+    assert.equal((await check()).updated, true);
+    const updated = (await rpc('list')).cards.find(row => row.id === card.id);
+    assert.equal(updated.blocks[0].items[0].date.at, Date.parse('2027-12-01T14:00:00Z'));
+    assert.equal((await check()).updated, false);
+    assert.equal(renders, 2);
+    await rpc('delete', { id: card.id });
+}
+
 async function testEditableChecklistIds() {
     const list = items => ({ type: 'list', items });
     const a = { title: '甲', done: false };
@@ -803,7 +852,7 @@ async function testChecklistWrites() {
 
     const newItems = [{ id: 'c', text: fromSource[0].text, done: false }, { id: 'a', text: '新事项', done: true }];
     const source = '- [ ] 另一项\n- [x] 新事项';
-    for (const response of [{ blocks: projected }, { items: '无' }, { items: [null] }, { items: [newItems[0], newItems[0]] },
+    for (const response of [{ items: [] }, { blocks: projected }, { items: '无' }, { items: [null] }, { items: [newItems[0], newItems[0]] },
         { items: [{ ...newItems[0], done: 'false' }] }, { items: [{ ...newItems[0], text: ' ' }] },
         { items: [{ ...newItems[0], id: '!' }] }, { items: [{ text: '无编号', done: false }] },
         { items: [{ ...newItems[0], note: '多余备注' }] }, { items: [{ ...newItems[0], assignee: '负责人' }] },
@@ -833,10 +882,20 @@ async function testChecklistWrites() {
     assert.deepEqual(running.blocks, refreshed.blocks);
 
     await rpc('patch', { id, refresh: { ...refresh, rhythm: 'none' } }, owner);
-    assert.equal((await refreshWith('待办已清空', { items: [], blocks: extra })).updated, true);
-    const cleared = await read();
-    assert.deepEqual(cleared.data.record.displayProps.items, []);
-    assert.deepEqual(cleared.blocks, [{ type: 'list', items: [], empty: '暂无待办' }, ...extra]);
+    const sourceAfterRebind = '待办已清空';
+    const beforeRetry = renders;
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const failed = await refreshWith(sourceAfterRebind, { items: [], blocks: extra, title: '不应写入' });
+        assert.equal(failed.refreshStatus, 'failed');
+        assert.equal(failed.updated, false);
+        assert.ok(!Object.hasOwn(stored(), 'refreshHash'));
+        assert.deepEqual(stored().data, running.data);
+        assert.equal(stored().title, running.title);
+        assert.deepEqual(stored().blocks, []);
+    }
+    assert.equal(renders, beforeRetry + 2);
+    assert.equal((await refreshWith(sourceAfterRebind, { items: fromSource })).refreshStatus, 'ok');
+    assert.equal(renders, beforeRetry + 3);
 
     const ref = 'restore-todo';
     const { card: original } = await rpc('create', { ...base, ref, refresh }, owner);
@@ -845,6 +904,10 @@ async function testChecklistWrites() {
     const { card: restored } = await rpc('create', { kind: 'task', title: '恢复', ref });
     assert.deepEqual(restored.blocks, original.blocks);
     assert.deepEqual(restored.data, base.data);
+    await rpc('patch', { id, refresh: null }, owner);
+    await rpc('patch', { id, data: detail([]), refresh }, owner);
+    assert.equal((await refreshWith('没有待办', { items: [] })).refreshStatus, 'ok');
+    assert.ok(stored().refreshHash);
     await rpc('delete', { id: restored.id });
     await rpc('delete', { id });
 }
@@ -1027,7 +1090,7 @@ async function testMainCardScope() {
     function seed(id, fields = {}) {
         stores.cards.register(id, { ...main, id, projectId, version: ++version, origin: { app: 'phone', ref: id }, ...fields });
     }
-    seed('project-active');
+    seed('project-active', { buttons: [{ ...buttons[0], compose: false, targetSessionKey: mainSessionKey }] });
     seed('project-deleted', { status: 'deleted' });
     seed('project-expiring', { kind: 'reply', saved: false, expiresAt: at });
     seed('project-purged', { status: 'deleted', updatedAt: at - 30 * day });
@@ -1037,6 +1100,9 @@ async function testMainCardScope() {
     const stored = id => stores.cards.entries().find(row => row.key === id).value;
     assert.equal(stored('project-expiring').status, 'archived');
     assert.equal(stored('project-purged').status, undefined);
+    const { token } = await post('/space/api/display/pair/redeem', { invite: space.createInvite({}).invite });
+    const display = await get('/space/api/display/state', token);
+    assert.deepEqual(display.cards.find(c => c.id === 'project-active').buttons, [buttons[0]]);
 
     async function checkLists() {
         for (const params of [{}, { since: 0 }]) {
@@ -1356,6 +1422,7 @@ try {
     await testFileSourceBinding();
     await testPanelWriteAuthority();
     await testRefreshEngine();
+    await testRefreshTimezone();
     await testEditableChecklistIds();
     await testChecklistWrites();
     await testHourlyWeek();

@@ -31,8 +31,8 @@ function titleOf(value) {
     return value.trim().slice(0, 60);
 }
 
-function checkedFields(input, previous, isOwner) {
-    const fields = panelFields(input, previous?.refresh, isOwner);
+function checkedFields(input, previous, isOwner, targetSessionKey) {
+    const fields = panelFields(input, previous?.refresh, isOwner, targetSessionKey);
     if (input.ref !== undefined && (typeof input.ref !== 'string' || !input.ref.trim() || input.ref.length > 100))
         throw new SpaceError(400, 'ref 需要非空字符串，最长 100 个字符');
     for (const key of ['pinned', 'saved']) {
@@ -51,7 +51,13 @@ function checkedFields(input, previous, isOwner) {
     return fields;
 }
 
-export function outward({ manuallyActive, lastCompletion, refreshHash, refreshAgentId, refreshSince, refresh, ...card }) {
+function displaySources(sources) {
+    return sources.map(({ brand, label }) => ({
+        brand: sourceBadgeText(brand), ...(label !== undefined && { label: sourceBadgeText(label) }),
+    }));
+}
+
+export function outward({ manuallyActive, lastCompletion, refreshHash, refreshAgentId, refreshSince, refresh, ...card }, mainSessionKey) {
     if (manuallyActive) card.expiresAt = null;
     if (card.status === 'deleted') {
         const { icon, type, data, sources, buttons, refreshStatus, refreshError, refreshCheckedAt, refreshedAt, ...rest } = card;
@@ -63,12 +69,13 @@ export function outward({ manuallyActive, lastCompletion, refreshHash, refreshAg
     }
     if (refresh) card.readonlyChecklist = true;
     if (refresh === null) card.refresh = null;
-    if (card.sources) {
-        // Older cards may have stored a full source address as a badge.
-        card.sources = card.sources.map(({ brand, label }) => ({
-            brand: sourceBadgeText(brand), ...(label !== undefined && { label: sourceBadgeText(label) }),
-        }));
-    }
+    if (card.buttons) card.buttons = card.buttons.map(button => {
+        if (button.kind !== 'prompt') return button;
+        const { targetSessionKey, ...draft } = button;
+        if (button.compose === false && card.projectId === null && mainSessionKey && targetSessionKey === mainSessionKey) return button;
+        return { ...draft, compose: true };
+    });
+    if (card.sources) card.sources = displaySources(card.sources);
     if (refresh?.source?.type === 'url' && URL.canParse(refresh.source.ref)) {
         const domain = new URL(refresh.source.ref).hostname;
         if (domain && !card.sources?.some(s => s.brand === domain || s.label === domain))
@@ -164,7 +171,7 @@ function validateStoredCard(key, card) {
     cardBlocks(card.blocks, card.kind, card);
 }
 
-export async function openCards(store, publish, now, panelHost, logger = console) {
+export async function openCards(store, publish, now, panelHost, logger = console, resolveMainSessionKey) {
     // Purged rows keep their ID, version and conversation scope for delta replay.
     const rows = new Map();
     let version = 0, mainVersion = 0;
@@ -182,13 +189,27 @@ export async function openCards(store, publish, now, panelHost, logger = console
     }
     const queue = writeQueue();
 
+    function buttonTarget(buttons) {
+        if (!Array.isArray(buttons) || !buttons.some(b => b?.kind === 'prompt' && b.compose === false)) return;
+        try {
+            const key = resolveMainSessionKey?.();
+            if (key === 'global' || (typeof key === 'string' && /^agent:[^:\s]+:[^\s]+$/u.test(key))) return key;
+        } catch { /* The gateway has no unambiguous main session. */ }
+    }
+    const present = card => outward(card, buttonTarget(card.buttons));
+
+    async function save(row, assertCurrent) {
+        if (row.sources) row.sources = displaySources(row.sources);
+        await store.register(row.id, row, assertCurrent ? { assertCurrent } : undefined);
+        rows.set(row.id, row);
+    }
+
     async function commit(value, assertCurrent) {
         // Component validation leaves absent optional fields undefined. SDK
         // state accepts exactly JSON values, as does the Vivic wire format.
         const row = JSON.parse(JSON.stringify({ ...value, version: version + 1 }));
-        const event = row.status ? { card: outward(row) } : { removed: row };
-        await store.register(row.id, row, assertCurrent ? { assertCurrent } : undefined);
-        rows.set(row.id, row);
+        const event = row.status ? { card: present(row) } : { removed: row };
+        await save(row, assertCurrent);
         version = row.version;
         if (isMainCard(row)) mainVersion = version;
         publish(event);
@@ -201,7 +222,7 @@ export async function openCards(store, publish, now, panelHost, logger = console
         if (!isMainCard(input)) throw new SpaceError(400, '卡片需属于主对话');
         const ref = input.ref;
         if (!isMainCard(previous)) throw new SpaceError(404, '卡片不存在');
-        const fields = checkedFields(input, previous, isOwner);
+        const fields = checkedFields(input, previous, isOwner, buttonTarget(input.buttons));
         if (previous && previous.status !== 'deleted') return previous;
         const at = now();
         const { type, data, icon, pinned = kind === 'pinned', saved = kind === 'doc', sources, buttons, refresh = null } = { ...previous, ...fields };
@@ -229,11 +250,11 @@ export async function openCards(store, publish, now, panelHost, logger = console
             throw new SpaceError(404, '卡片不存在');
         }
         if (input.expectedVersion !== undefined && input.expectedVersion !== card.version)
-            throw new SpaceError(409, '卡片已被别处改过，请按最新版本再改', outward(card));
+            throw new SpaceError(409, '卡片已被别处改过，请按最新版本再改', present(card));
         if (action === 'delete') return { ...card, status: 'deleted', updatedAt: now() };
         input = taskReport(card, input);
         checkPanelBodyWrite(card, input);
-        const patch = checkedFields(input, card, isOwner);
+        const patch = checkedFields(input, card, isOwner, card.projectId === null ? buttonTarget(input.buttons) : undefined);
         if (input.title !== undefined) patch.title = titleOf(input.title);
         if (input.status !== undefined) {
             if (!['active', 'archived'].includes(input.status)) throw new SpaceError(400, 'status 只能改成 active 或 archived');
@@ -256,6 +277,7 @@ export async function openCards(store, publish, now, panelHost, logger = console
                 patch.refreshHash = patch.refreshStatus = patch.refreshError = undefined;
                 if (!patch.refresh) patch.refreshedAt = patch.refreshCheckedAt = undefined;
             }
+            if (card.refresh?.timezone !== patch.refresh?.timezone) patch.refreshHash = undefined;
             patch.refreshAgentId = refreshAgentId;
         }
         if (card.kind === 'task' && input.data !== undefined) Object.assign(patch, taskTiming(patch.data, at, card));
@@ -271,14 +293,15 @@ export async function openCards(store, publish, now, panelHost, logger = console
         if (since === undefined) {
             const ordered = all.filter(c => c.status && c.status !== 'deleted').sort((a, b) => b.updatedAt - a.updatedAt);
             let archived = 0;
-            return { version: cursor, cards: ordered.filter(c => c.status === 'active' || ++archived <= 50).map(outward), removed: [] };
+            return { version: cursor, cards: ordered.filter(c => c.status === 'active' || ++archived <= 50).map(present), removed: [] };
         }
         const delta = all.filter(c => c.version > since).sort((a, b) => a.version - b.version);
-        return { version: cursor, cards: delta.filter(c => c.status).map(outward),
+        return { version: cursor, cards: delta.filter(c => c.status).map(present),
             removed: delta.filter(c => !c.status).map(({ id, version }) => ({ id, version })) };
     }
 
     return {
+        present,
         write(action, input, { app = 'openclaw', assertCurrent, mainOnly = false, agentId } = {}) {
             if (!['create', 'update', 'delete'].includes(action)) throw new SpaceError(400, '请选择新建、更新或删除');
             return queue.run(async () => {
@@ -312,7 +335,7 @@ export async function openCards(store, publish, now, panelHost, logger = console
         },
         get(id) {
             const row = rows.get(id);
-            return row && outward(row);
+            return row && present(row);
         },
         panels() {
             return [...rows.values()].filter(isPanel);
@@ -334,6 +357,8 @@ export async function openCards(store, publish, now, panelHost, logger = console
             if (todo) {
                 const { record } = data;
                 const { items } = input;
+                if (!items.length && record.displayProps.items.length)
+                    throw new SpaceError(400, '刷新返回空待办，已保留原清单');
                 if (input.blocks !== undefined && !Array.isArray(input.blocks))
                     throw new SpaceError(400, '待办刷新中的 blocks 需要数组');
                 if (items.some(item => !item || typeof item !== 'object' || Array.isArray(item) ||
@@ -352,12 +377,12 @@ export async function openCards(store, publish, now, panelHost, logger = console
                 assertCurrent();
                 if (rows.get(card.id) !== card) throw new SpaceError(409, '面板已被改动，本次刷新已放弃');
                 const refreshCheckedAt = now();
-                const row = { ...card, ...content, refreshStatus, refreshHash: hash, refreshCheckedAt };
+                const row = { ...card, ...content, refreshStatus, refreshCheckedAt };
+                if (refreshStatus === 'ok' && hash !== undefined) row.refreshHash = hash;
                 if (refreshError) row.refreshError = refreshError;
                 else delete row.refreshError;
                 if (!content && refreshStatus === 'ok' && card.refreshStatus === 'ok') {
-                    await store.register(card.id, row, { assertCurrent });
-                    rows.set(card.id, row);
+                    await save(row, assertCurrent);
                     return row;
                 }
                 if (content) row.refreshedAt = row.updatedAt = refreshCheckedAt;

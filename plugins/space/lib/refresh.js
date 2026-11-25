@@ -52,14 +52,14 @@ export function createPanelRefresh(cards, host, now) {
     async function update(id, signal) {
         current();
         const card = cards.panel(id);
-        let hash = card.refreshHash, content, refreshError, status = 'ok';
+        let hash, content, refreshError, status = 'ok';
         try {
             if (card.refresh.source.type === 'memory_file' && !card.refreshAgentId) throw new MissingSourceAgentError();
             const agentId = card.refreshAgentId ?? await host.defaultAgentId();
             const source = await host.readSource(card.refresh.source, agentId, signal);
             signal.throwIfAborted();
             const digest = createHash('sha256').update(source).digest('hex');
-            if (digest !== hash) {
+            if (digest !== card.refreshHash) {
                 const assertCurrent = () => {
                     signal.throwIfAborted();
                     if (cards.panel(id) !== card) throw new SpaceError(409, '面板已被改动');

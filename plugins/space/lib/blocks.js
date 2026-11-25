@@ -114,13 +114,22 @@ function urlOf(v) {
     if (!/^https?:\/\//i.test(url) || !URL.canParse(url)) throw new PanelError('需要完整的 HTTP 或 HTTPS 网址');
     return url;
 }
-// Source badges are display text. A URL used as a badge must never carry credentials or a query.
+const badgeBrackets = new Map([['（', '）'], ['(', ')'], ['[', ']'], ['【', '】'], ['《', '》'], ['「', '」'], ['“', '”']]);
 export function sourceBadgeText(value) {
     if (typeof value !== 'string') return value;
     const text = value.trim();
-    if (/^https?:\/\//i.test(text) && URL.canParse(text)) return new URL(text).hostname;
     if (/^(?:\.\/)*memory[\\/]/.test(text)) return '记忆文件';
-    return value;
+    // Stop before another wrapped link in the same label. In an ambiguous
+    // token consume the whole address rather than exposing a path or query.
+    const urls = /https?:\/\/(?:(?![(（【「《“\[]https?:\/\/)[^\s<>])*/giu;
+    return text.replace(urls, (token, offset) => {
+        const closing = badgeBrackets.get(text[offset - 1]);
+        const end = closing ? token.lastIndexOf(closing) : -1;
+        const wrapped = end >= 0 && !/[/?#&=%@]/.test(token.slice(end + 1));
+        const url = wrapped ? token.slice(0, end) : token;
+        const hostname = URL.canParse(url) ? new URL(url).hostname : '网页来源';
+        return hostname + (wrapped ? token.slice(end) : '');
+    });
 }
 function calendarDay(v) {
     const match = typeof v === 'string' && /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
@@ -153,7 +162,7 @@ function refreshOf(value) {
     }
     return { rhythm, at, timezone, source: { type, ref: sourceRef }, use: literal(use, '面板用途') };
 }
-export function panelFields(input, previousRefresh, isOwner) {
+export function panelFields(input, previousRefresh, isOwner, targetSessionKey) {
     const fields = {};
     if (input.sources !== undefined) fields.sources = list(input.sources, Infinity, '来源', true).map(s => {
         const { brand, label } = obj(s, '来源');
@@ -163,7 +172,11 @@ export function panelFields(input, previousRefresh, isOwner) {
         const { kind, label, url, prompt, compose } = obj(b, '按钮');
         const name = str(label, 40, '按钮名称');
         if (kind === 'url') return { kind, label: name, url: urlOf(url) };
-        if (kind === 'prompt') return { kind, label: name, prompt: literal(prompt, '提示词'), compose: boolean(compose, 'compose') || !isOwner };
+        if (kind === 'prompt') {
+            const direct = !boolean(compose, 'compose') && isOwner && targetSessionKey &&
+                (b.targetSessionKey === undefined || b.targetSessionKey === targetSessionKey);
+            return { kind, label: name, prompt: literal(prompt, '提示词'), compose: !direct, ...(direct && { targetSessionKey }) };
+        }
         throw new PanelError('按钮 kind 需要 prompt 或 url');
     });
     if (input.refresh !== undefined) {

@@ -7,14 +7,17 @@ import { SpaceError } from './errors.js';
 import { spacePath } from './display.js';
 import manifest from '../openclaw.plugin.json' with { type: 'json' };
 
-export function registerSpaceGateway(api, clock, refreshHost = createRefreshHost) {
+export function registerSpaceGateway(api, clock, refreshHost = createRefreshHost,
+    loadSessionRuntime = () => import('openclaw/plugin-sdk/system-event-runtime')) {
     let space;
     api.registerService({
         id: manifest.id,
         async start(ctx) {
+            const { resolveMainSessionKeyFromConfig } = await loadSessionRuntime().catch(() => ({}));
             space = await createSpace({
                 stores: pluginStores(api.runtime.state), logger: ctx.logger, clock,
                 panelHost: refreshHost(api),
+                resolveMainSessionKey: resolveMainSessionKeyFromConfig,
                 staticRoot: api.rootDir && join(api.rootDir, 'space'),
                 onCardChange(row) {
                     if (isMainCard(row))

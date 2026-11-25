@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spacePath, staticPage } from './display.js';
 import { SpaceError } from './errors.js';
-import { openCards, outward } from './cards.js';
+import { openCards } from './cards.js';
 import { openPairing } from './pairing.js';
 import { eventStream } from './streams.js';
 import { createPanelRefresh, panelReceipt } from './refresh.js';
@@ -56,7 +56,7 @@ function* replayCards(feed) {
     yield ['ready', { version: feed.version }];
 }
 
-export async function createSpace({ stores, onCardChange, panelHost, logger = console,
+export async function createSpace({ stores, onCardChange, panelHost, resolveMainSessionKey, logger = console,
     clock = { now: Date.now, setInterval, clearInterval },
     staticRoot = fileURLToPath(new URL('../space/', import.meta.url)) }) {
     const clients = new Set(), screens = new Map(), requests = new Map();
@@ -84,7 +84,7 @@ export async function createSpace({ stores, onCardChange, panelHost, logger = co
 
     let cards, pairing, panels, panelTimer;
     try {
-        cards = await openCards(stores.cards, changed, now, panelHost, logger);
+        cards = await openCards(stores.cards, changed, now, panelHost, logger, resolveMainSessionKey);
         pairing = await openPairing(stores.devices, id => {
             for (const client of clients) if (client.id === id) client.close();
             screens.delete(id);
@@ -233,7 +233,7 @@ export async function createSpace({ stores, onCardChange, panelHost, logger = co
         async writeMainCard(action, input, assertCurrent) {
             running();
             const card = await cards.write(action, input, { app: 'phone', assertCurrent, mainOnly: true });
-            return card && outward(card);
+            return card && cards.present(card);
         },
         refreshPanel(id) { running(); return panels.refreshNow(id); },
         async editCard(input, context = {}) {

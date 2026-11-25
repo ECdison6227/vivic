@@ -22,7 +22,7 @@ describe("Vivic Core mirror", () => {
       ...core,
       sources: [{ brand: "calendar", label: "日历" }],
       buttons: [
-        { kind: "prompt", label: "整理一下", prompt: "帮我整理", compose: true },
+        { kind: "prompt", label: "整理一下", prompt: "帮我整理", compose: false, targetSessionKey: "agent:main:main" },
         { kind: "url", label: "查看详情", url: "https://example.com/detail" },
       ],
       refresh: {
@@ -58,7 +58,7 @@ describe("Vivic Core mirror", () => {
     expect(record).not.toBeNull();
     expect(CoreCardSchema.safeParse(record).success).toBe(true);
     expect(record.displayProps.sources).toEqual([{ brand: "calendar", label: "日历" }]);
-    expect(record.displayProps.buttons).toHaveLength(2);
+    expect(record.displayProps.buttons).toEqual(panel.buttons);
     expect(record.displayProps).not.toHaveProperty("refresh");
     expect(record.displayProps.refreshStatus).toBe("failed");
     expect(record.displayProps.refreshError).toBe(panel.refreshError);

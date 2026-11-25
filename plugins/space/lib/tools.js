@@ -45,7 +45,7 @@ export function registerSpaceTools(api, getSpace) {
             sources: { type: 'array', description: '标题旁的数据来源', items: object({ brand: string('来源品牌'), label: string('显示名称') }, ['brand']) },
             buttons: { type: 'array', maxItems: 2, items: { anyOf: [
                 object({ label: string('按钮文字'), kind: choice(['prompt'], '提示词按钮'), prompt: string('提示词'),
-                    compose: { type: 'boolean', description: 'true 填入输入框，只有所有者可以设 false 直接发送，其他人写入时一律存成草稿' } }, ['label', 'kind', 'prompt', 'compose']),
+                    compose: { type: 'boolean', description: 'true 填入输入框，仅所有者可设 false 向卡片绑定的主会话发送，目标不明确时填入草稿' } }, ['label', 'kind', 'prompt', 'compose']),
                 object({ label: string('按钮文字'), kind: choice(['url'], '链接按钮'), url: string('要打开的 HTTP(S) 网址') }, ['label', 'kind', 'url']),
             ] } },
             refresh: { anyOf: [object({
