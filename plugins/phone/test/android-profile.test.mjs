@@ -143,3 +143,62 @@ test('就绪超时诊断分别读取系统无障碍、已启用组件和应用�
     assert.match(await d.accessibilityStatus(() => {}), expected);
   }
 });
+
+test('私有 adb 只启动 Unix 服务，模拟器必须继承宿主的出站限制', async t => {
+  const { stat } = await import('node:fs/promises');
+  const dir = await mkdtemp(join(import.meta.dirname, '.adb-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const device = new AndroidDevice(dir);
+  const calls = [];
+  device.child = (file, args, env = device.env) => calls.push({ file, args, env });
+  await device.startAdbServer();
+  const path = device.socketPath;
+  const addr = 'localfilesystem:' + path;
+  assert.equal((await stat(device.socketDir)).mode & 0o777, 0o700);
+  assert.equal(calls[0].file, device.adb);
+  assert.deepEqual(calls[0].args, ['-L', addr, 'nodaemon', 'server']);
+  assert.equal(calls[0].env.ADB_SERVER_SOCKET, addr);
+  assert.equal(calls[0].env.ANDROID_ADB_SERVER_PORT, undefined);
+  device.env.https_proxy = 'http://localhost';
+  device.startEmulator();
+  const launch = calls[1];
+  assert.equal(launch.file, '/usr/bin/sandbox-exec');
+  assert.equal(launch.args[0], '-f');
+  assert.deepEqual(launch.args.slice(2,4), ['-D', 'ADB_DIR=' + device.socketDir]);
+  const profile = await readFile(launch.args[1], 'utf8');
+  assert.match(profile, /\(deny network-outbound/);
+  assert.match(profile, /\(remote ip "localhost:\*"\)/);
+  assert.ok(profile.includes('(subpath (param "ADB_DIR"))'));
+  const ports = launch.args[launch.args.indexOf('-ports') + 1].split(',');
+  const grpc = launch.args[launch.args.indexOf('-grpc') + 1];
+  for (const port of [...ports, grpc, '5037']) assert.ok(profile.includes('"*:' + port + '"'));
+  assert.equal(launch.args[launch.args.indexOf('-feature') + 1], '-WiFiPacketStream');
+  assert.ok(launch.args.includes('-grpc-use-jwt'));
+  assert.equal(launch.env.https_proxy, undefined);
+  assert.equal(launch.env.ADB_SERVER_SOCKET, undefined);
+  await device.shutdown();
+  await assert.rejects(stat(path), { code: 'ENOENT' });
+  await device.startAdbServer();
+  assert.notEqual(device.socketPath, path);
+  await device.shutdown();
+});
+
+test('从 Android 获取短信处理应用和可见通知窗，无法辨认窗口或处理器时转人工', async () => {
+  const device = new AndroidDevice(import.meta.dirname);
+  for (const [handlers, windows, expected] of [
+    ['example.app/.Sms','MainActivity',true], ['com.vendor/.Sms','NotificationShade',true],
+    ['com.vendor/.Sms','HeadsUpWindow',true], ['No activities found','MainActivity',false],
+    ['com.vendor/.Sms','com.vendor/.Incoming',true], ['com.vendor/.Sms','other.app/.Floating',true],
+    ['com.vendor/.Sms','example.app/.Activity',false], ['com.vendor/.Sms','MainActivity',false], ['unexpected','MainActivity',true], ['No activities found','',true],
+  ]) {
+    device.privateAdb = async args => {
+      if (args.includes('query-activities')) {
+        assert.ok(args.includes('android.intent.action.SENDTO') && args.includes('--brief'));
+        return Buffer.from(handlers.includes('/') ? '1 activities found:\n  Activity #0:\n    priority=0\n    ' + handlers : handlers);
+      }
+      assert.deepEqual(args, ['shell','dumpsys','window','visible']);
+      return Buffer.from(windows && '  Window #0 Window{0123 u0 ' + windows + '}:');
+    };
+    assert.equal(await device.privateScreenSource('example.app', () => {}), expected);
+  }
+});

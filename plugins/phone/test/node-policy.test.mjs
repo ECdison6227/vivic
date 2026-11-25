@@ -104,3 +104,16 @@ test('清理前台与最近任务并验证桌面，剩余任务阻止开放设�
     assert.ok(calls.some(a => a.includes('remove') && a.includes('88')));
   }
 });
+
+test('核心 mobile_ui 把物理节点交给宿主，别名和自动选中的节点仍按解析后的身份校验', async () => {
+  const { beforeTool } = await import('../lib/mobile.js');
+  const binding = () => ({ nodeId: 'a'.repeat(64), legacyId: 'b'.repeat(64) });
+  const policy = tabletNodePolicy(binding, () => false);
+  for (const selector of [undefined, 'physical', 'c'.repeat(64), 'tablet-alias'])
+    assert.equal(beforeTool({ toolName: 'mobile_ui', params: { action: 'observe', node: selector } }, {}, binding), undefined);
+  for (const node of Object.values(binding())) {
+    assert.equal(beforeTool({ toolName: 'mobile_ui', params: { node } }, {}, binding).block, true);
+    assert.equal((await policy.handle({ nodeId: node, command: 'mobile.ui.observe', invokeNode: assert.fail })).code, 'FORBIDDEN');
+  }
+  assert.equal(await policy.handle({ nodeId: 'c'.repeat(64), command: 'mobile.ui.observe', invokeNode: () => 'host' }), 'host');
+});

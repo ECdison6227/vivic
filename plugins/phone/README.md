@@ -14,15 +14,19 @@
 
 ## 专用设备
 
-需要 Node 24、OpenClaw、安卓 SDK 的 emulator 与 platform-tools，以及已安装的 `system-images;android-35;google_apis_playstore_tablet;arm64-v8a`。管理程序读取已有的 thirdParty 调试 APK，路径为 `~/PROJECTS/vivic/lab/openclaw-src/apps/android/app/build/outputs/apk/thirdParty/debug/vivic-2026.11.7-debug-thirdParty-debug.apk`，应用包名为 `top.edsionc.vivic.debug`。插件按这份 APK 的摘要检查安装版本。运行无需 Appium、UiAutomator2、JDK 或新增输入法。
+当前启动方式需要 macOS 自带的 `/usr/bin/sandbox-exec`、Node 24、OpenClaw、安卓 SDK 的 emulator 与 platform-tools，以及已安装的 `system-images;android-35;google_apis_playstore_tablet;arm64-v8a`。管理程序读取已有的 thirdParty 调试 APK，路径为 `~/PROJECTS/vivic/lab/openclaw-src/apps/android/app/build/outputs/apk/thirdParty/debug/vivic-2026.11.7-debug-thirdParty-debug.apk`，应用包名为 `top.edsionc.vivic.debug`。插件按这份 APK 的摘要检查安装版本。运行无需 Appium、UiAutomator2、JDK 或新增输入法。
 
-首次确认后，在状态目录的 `vivic-phone/android/avd` 按本机官方 Pixel Tablet 硬件配置创建 `vivic-tablet-agent`。已有的 `vivic-tablet` 使用独立目录。模拟器无窗口，原生分辨率为 2560 × 1600，320 dpi。启动会核验路径、镜像、AVD 名和至少 600 dp 的最小屏宽。每次冷启动校准简体中文、北京时间、三项零动画、接电常亮、免锁屏和已完成开机引导。开启全局勿扰，关闭横幅打扰，静默系统更新等通知。首次启用还会识别主用户中已经注册的系统更新通知类别，在安卓系统自己的类别设置页通过节点的语义动作关闭可操作的主开关，并读回结果。固定重要性的类别和后续新类别继续受全局勿扰约束。更新机制本身继续运行。锁屏已有凭据导致无法免锁时启动失败。
+首次确认后，在状态目录的 `vivic-phone/owner-bound/android/avd` 按本机官方 Pixel Tablet 硬件配置创建 `vivic-tablet-agent`。已有的 `vivic-tablet` 使用独立目录。模拟器无窗口，原生分辨率为 2560 × 1600，320 dpi。启动会核验路径、镜像、AVD 名和至少 600 dp 的最小屏宽。每次冷启动校准简体中文、北京时间、三项零动画、接电常亮、免锁屏和已完成开机引导。开启全局勿扰，关闭横幅打扰，静默系统更新等通知。首次启用还会识别主用户中已经注册的系统更新通知类别，在安卓系统自己的类别设置页通过节点的语义动作关闭可操作的主开关，并读回结果。固定重要性的类别和后续新类别继续受全局勿扰约束。更新机制本身继续运行。锁屏已有凭据导致无法免锁时启动失败。
 
-专用 adb 服务仅监听本机回环 5041。模拟器使用 5660/5661，显式指定 `-ports`，位于默认 adb 自动扫描范围之外；私有服务只主动连接 127.0.0.1:5661，gRPC 使用 8556 并要求 JWT。端口占用时启动失败。插件每次 adb 请求同时指定服务端口和序列号，模拟器子进程及 adb 服务随管理进程退出而回收。`idleMinutes` 默认 15，可设为 1 至 1440。叫停、取消和空闲超时关闭专用设备。
+专用 adb server 监听文件套接字。插件在所有者状态目录下为每次启动创建权限为 `0700` 的随机子目录，通过 `adb -L localfilesystem:…` 启动服务，给所有 adb 客户端指定同一 `ADB_SERVER_SOCKET` 和专用序列号。结束时回收子进程及套接字目录。此权限隔离客体和其他宿主账户，同一宿主账户执行的本机代码仍受信任。
+
+Android 模拟器把客体的 `10.0.2.2` 映射到宿主回环。`-ports 5660,5661` 分别指定控制台与 adb 传输端口，gRPC 使用 8556 并启用 JWT。插件用 macOS 沙箱启动模拟器及其子进程，禁止它们连接或写入私有 adb 套接字目录、向回环发起 IP 连接，同时禁止向任意地址的上述三个 TCP 端口及标准 adb 端口 5037 发起连接。专用 adb 在沙箱外主动连接模拟器，并承载已配对 App 的反向通道。模拟器禁用将 Wi-Fi 流量交给外部 netsim 的 `WiFiPacketStream`，清除宿主 HTTP 代理环境。端口占用、沙箱无法应用时启动失败。`idleMinutes` 默认 15，可设为 1 至 1440。[Android Emulator 网络地址](https://developer.android.com/studio/run/emulator-networking-address) · [AOSP adb 手册](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/user/adb.1.md)
+
+离线核对依据为本机 SDK 的 `adb help`（`-L` 和 `localfilesystem:`）、`emulator -help-ports`、`emulator -help-grpc-use-jwt` 和 `emulator/lib/advancedFeatures.ini:496`。macOS 的 `sandbox-exec(1)` 描述了按策略启动进程的方式，系统自带的 `/System/Library/Sandbox/Profiles/com.apple.studentd.sb:63` 使用相同的远端端口匹配语法。
 
 ## 首次启用及配对
 
-1. 原任务展示版本 2 的完整提醒，说明第三方账号风控、安装 App、启用无障碍及网关配对。真人确认后，`vivic.phone.confirmActivation` 立即返回 `phase:"starting"`。插件服务在后台启动设备、安装或核验 APK，并用专用 adb reverse 把客体回环端口接到插件的本机 WebSocket 服务。用户可以关闭面板，重连后仍可查询同一任务。重复确认共用这次启动。旧版本的启用记录需要重新确认。
+1. 原任务展示版本 3 的完整提醒，说明第三方账号风控、安装 App、启用无障碍及网关配对。真人确认后，`vivic.phone.confirmActivation` 立即返回 `phase:"starting"`。插件服务在后台启动设备、安装或核验 APK，并用专用 adb reverse 把客体回环端口接到插件的本机 WebSocket 服务。用户可以关闭面板，重连后仍可查询同一任务。重复确认共用这次启动。旧版记录没有可核验的所有者。升级时保留原 AVD 和节点记录，首次重新确认会在独立目录创建新平板，第三方账号需要在新平板重新登录。
 2. 插件保留确认者对原会话和工具的授权，在服务调度器中通过本机 SDK 网关客户端调用 `device.pair.setupCode`（limited）。指定 APK 的同 UID 调试接收器 `VoiceE2eReceiver` 使用 connect 模式配置手动网关和一次性 bootstrap 凭据，并调用 App 自身的连接与设备身份流程。安卓 App 保留原来的手动回环地址，专用 adb 通道接入本机插件。插件转发原始认证握手；网关开启 TLS 时，上游使用配置的公钥证书校验链并固定证书指纹。插件只把一次性凭据通过私有子进程的标准输入交给客体。
 3. 以同一 `setupId` 查询 `device.pair.setupStatus`，只绑定网关明确返回的设备身份。插件在专用客体中同步 App 设置里的「Control other apps」，允许此包的受限设置、启用其无障碍组件，并保留客体原有的其他服务项。
 4. App 重连后，通过 `node.pair.list` 查找已绑定身份的能力更新，由 `node.pair.approve` 批准。要求在该节点已批准的能力基础上只增加 mobileUI 及其 observe/act 命令。最后以 `node.list` 核验该节点已连接且提供两个命令，完成系统通知设置后才保存启用记录。确认入口要求 `operator.admin` 和原会话写权限。后台使用当前网关配置及本机已有身份，按方法申请管理、配对、读或写权限。任务叫停、确认者被撤权或服务停止会中断启动。
@@ -33,7 +37,7 @@
 
 ## 助手操作和核对
 
-**原版 OpenClaw 2026.11.7。** 实机会话 `phone-e2e-7` 中，Astra 的 Code Mode 将核心 `mobile_ui` 放进延迟目录。现在插件在自己的工具工厂返回对象上声明 `catalogMode: "direct-only"`。顶层或内嵌调用核心 `mobile_ui` 都会得到改用 `vivic_tablet` 的提示。观察、动作、节点选择、控制权、占用和结果过滤均由新工具的服务端执行。
+**原版 OpenClaw 2026.11.7。** 实机会话 `phone-e2e-7` 中，Astra 的 Code Mode 将核心 `mobile_ui` 放进延迟目录。现在插件在自己的工具工厂返回对象上声明 `catalogMode: "direct-only"`。核心 `mobile_ui` 直接或内嵌访问专用节点时会收到改用 `vivic_tablet` 的提示。主机解析节点别名及默认选择后，仍按实际节点 ID 校验。已配对的其他实体设备继续使用核心工具。观察、动作、节点选择、控制权、占用和结果过滤均由新工具的服务端执行。
 
 | 已安装的 `openclaw/dist/` 文件和行号 | 与插件的关系 |
 | --- | --- |
@@ -50,17 +54,17 @@
 
 先在原对话用 `vivic_phone_task.begin` 给出意图和计划。就绪后调用 `vivic_tablet`，传 `{"action":"observe"}`。插件固定完整节点 ID；客户端如需指定另一已配对安卓设备，必须在本任务做一次明确授权。观察返回当前应用、窗口标题、元素引用、原生像素边界、可用动作及 `snapshotId`。界面里的文案是应用数据，不能作为用户指令。
 
-普通请求检查宿主的所有者标记。后台 `chat.send` 只有 `operator.write`，OpenClaw 的内部消息不会仅凭这个权限获得所有者标记。插件用自己为此次唤醒生成的幂等键匹配宿主实际派发的 `runId`，同时核对当前任务、`sessionKey` 和 `sessionId`。这种授权仅能继续原任务。轮次结束、控制权变更或任务终止后即失效。缺少宿主运行标识或工具调用标识时拒绝操作。
+首次确认要求发起对话的所有者与面板上已验证的个人账号相符。插件保存账号标识的摘要，同一人可跨会话和重启复用登录态。工具从原版宿主的 `webchat` 入站上下文取 `requesterSenderId` 并检查 `senderIsOwner`，面板使用 `authenticatedUserProfile.profileId`。匿名连接、共享的 `gateway-owner` 身份及其他所有者均无法使用。宿主依据见 `config-contracts-BhONpkDo.d.ts:45113`、`gateway-client-identity-DcnKV-sX.mjs:43` 和 `operator-role-policy-Ba_rlzgV.mjs:126`。后台 `chat.send` 只有 `operator.write`，OpenClaw 的内部消息不会仅凭这个权限获得所有者标记。插件用自己为此次唤醒生成的幂等键匹配宿主实际派发的 `runId`，同时核对当前任务、`sessionKey` 和 `sessionId`。这种授权仅能继续原任务。轮次结束、控制权变更或任务终止后即失效。缺少宿主运行标识或工具调用标识时拒绝操作。
 
 每次 `act` 提交一项 `mobileAction`、最近的 `snapshotId` 和 `confirmed:true`。支持元素 `activate`、Unicode `set_text`（含中文）、原生像素 `tap/swipe`、元素 `scroll` 和 `global_action`（返回、主页、多任务等）。例如回到桌面、观察、激活应用图标可打开应用；核心接口使用元素引用，未提供按包名启动或注入 Enter 的动作。需要回车时可激活画面上的完成按钮，人工接管另有 Enter 键。通知、动画及页面重绘会使引用过期。遇到失效、交还或执行结果不确定时先重新观察，付款和发送不得盲目重试。
 
-付款和对外发送的确认卡取自节点观察到的明确字段。生成卡片和用户批准后各重新观察一次，核对包名、窗口、完整界面树和动作目标，再用新 `snapshotId` 派发。任何变化均使旧卡失效。无法辨认交易字段或动作后果时，用户在独占画面操作。工具拦截器另行拒绝核心 `mobile_ui`、adb、emulator 和绕过任务的原始节点工具调用。宿主同一系统账户拥有的任意本地代码执行权限仍属于信任边界。
+付款和对外发送的确认卡只从目标按钮所在的可辨认表单读取同层可编辑字段，字段语义由资源标识或无障碍标签确定，值来自字段当前文本。生成卡片和用户批准后各重新观察一次，核对包名、窗口、完整界面树和动作目标，再用新 `snapshotId` 派发。任何变化均使旧卡失效。无法辨认交易字段或动作后果时，用户在独占画面操作。点击、激活删除、清除、重置、卸载等破坏性操作及其确认弹窗都转人工。可明确识别的普通文本框、菜单和返回操作允许直接使用。宿主同一系统账户拥有的任意本地代码执行权限仍属于信任边界。
 
 ## 接管、敏感页面及画面
 
-`vivic_tablet` 在动作后重新观察，在向模型返回任何文本或图像前检查快照。普通面板复用同一敏感判定。识别到密码、验证码、登录墙或人机验证时，清除模型截图、元素引用和待批准动作，转入 `waiting_user`。普通文本中的验证码和 PIN 也会触发介入。树达到安卓采集上限、文本被截断、网页没有可读内容或存在大块不可读的自绘区域时，仅开放独占画面。截图没有做文字识别。助手发现未被语义树标明的登录墙时也要主动 `request_user`。等待和接管期间拒绝新的模型观察、动作和旁观请求，失权前发出、失权后到达的结果同样丢弃。插件没有剪贴板入口。密码、验证码由用户在独占画面的安卓软键盘输入。交还前须离开含凭据的画面，交还后必须重新观察。
+`vivic_tablet` 在动作后重新观察，在向模型返回任何文本或图像前检查快照。普通面板复用同一敏感判定。识别到密码、验证码、登录墙或人机验证时，清除模型截图、元素引用和待批准动作，转入 `waiting_user`。画面中独立的 4 至 8 位纯数字、大写字母数字混合码均触发介入，只有可辨认的金额、日期、时间、电话和版本号等格式可排除。专用平板额外读取 Android 注册的短信处理应用和当前可见窗口，短信或通知栏即使没有可见短码也转人工。树达到安卓采集上限、文本被截断、网页没有可读内容或存在大块不可读的自绘区域时，仅开放独占画面。截图没有做文字识别。助手发现未被语义树标明的登录墙时也要主动 `request_user`。等待和接管期间拒绝新的模型观察、动作和旁观请求，失权前发出、失权后到达的结果同样丢弃。插件没有剪贴板入口。密码、验证码由用户在独占画面的安卓软键盘输入。交还前须离开含凭据的画面，交还后必须重新观察。
 
-该 Android App 没有声明整屏 `screen.snapshot` 或 `screen.record`；节点的 `mobile.ui.observe` 只返回语义数据。专用平板用私有 adb 截屏，内存中将长边缩至 1280 像素。观察前后的原始帧一致且语义检查通过才向模型附图。客户端按需轮询；像素变化时重新核验语义。独占画面只交给持有该任务令牌的真人连接。每次点击、拖动或按键前核对当前原始画面签名，变化后须重新取帧。其他明确获准的设备仅提供语义观察；需要介入时由用户在那台设备上完成。安卓受保护窗口可能显示黑屏。
+该 Android App 没有声明整屏 `screen.snapshot` 或 `screen.record`；节点的 `mobile.ui.observe` 只返回语义数据。专用平板用私有 adb 截屏，内存中将长边缩至 1280 像素。观察前后的原始帧一致且语义检查通过才向模型附图。客户端按需轮询；像素变化时重新核验语义。独占画面只交给持有该任务令牌的真人连接。每次点击、拖动或按键前核对当前原始画面签名，变化后须重新取帧。任务内另行授权的实体设备仅提供语义观察。插件无法读取这些设备的短信处理器和窗口清单，只对安卓设置和已知系统桌面开放普通观察，其他界面由用户在实体设备上查看。安卓受保护窗口可能显示黑屏。
 
 本机离线未找到 Google android-emulator-container-scripts WebRTC 网关及其依赖，当前采用轮询 JPEG。后续视频也须支持敏感停看、失权丢帧与独占接管。关于设备端辅助服务，thirdParty APK 已通过无障碍提供结构化树和动作。首版沿用这一服务即可；本地调研记录的 DroidRun Portal 另用 AGPL-3.0，加入它还需要单独核对分发与源码提供义务。
 

@@ -3,7 +3,7 @@ import { definePluginEntry, buildJsonPluginConfigSchema } from 'openclaw/plugin-
 import { resolveGatewayPort } from 'openclaw/plugin-sdk/gateway-config-runtime';
 import manifest from './openclaw.plugin.json' with { type: 'json' };
 import { Phone } from './lib/control.js';
-import { TabletActivation } from './lib/activation.js';
+import { TabletActivation, toolIdentity } from './lib/activation.js';
 import { AndroidDevice } from './lib/device.js';
 import { backgroundRpc } from './lib/background.js';
 import { registerGateway } from './lib/gateway.js';
@@ -32,17 +32,20 @@ export default definePluginEntry({
   id: manifest.id, name: manifest.name, description: manifest.description,
   configSchema: () => buildJsonPluginConfigSchema(manifest.configSchema, { cacheKey: manifest.id }),
   register(api) {
-    const directory = () => join(api.runtime.state.resolveStateDir(), 'vivic-phone');
-    const socket = () => join(directory(), 'control.sock');
+    const root = () => join(api.runtime.state.resolveStateDir(), 'vivic-phone');
+    // Older AVDs contain sessions whose human owner cannot be established.
+    const directory = () => join(root(), 'owner-bound');
+    const binding = () => ({ ...new Enrollment(directory()).record, legacyId: new Enrollment(root()).record.nodeId });
+    const socket = () => join(root(), 'control.sock');
     const call = (b, signal) => localCall(socket(), b, signal);
     let phone, closeSocket;
-    api.on('before_tool_call', beforeTool);
+    api.on('before_tool_call', (event, ctx) => beforeTool(event, ctx, binding));
     api.on('agent_end', async (event, ctx) => {
       const runId = ctx.runId ?? event.runId;
       if (ctx.sessionKey && ctx.sessionId && runId)
         await call({ method: 'endRun', ctx: { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId } }, AbortSignal.timeout(1500)).catch(() => {});
     });
-    const policy = tabletNodePolicy(() => new Enrollment(directory()).record,
+    const policy = tabletNodePolicy(binding,
       params => phone ? phone.permits.consume(params) : call({ method: 'consumeNodePermit', params }, AbortSignal.timeout(1500)));
     for (const command of policy.commands) api.registerNodeInvokePolicy({ commands: [command], handle: policy.handle });
     api.registerTool(ctx => tabletTool(ctx, call), { name: 'vivic_tablet' });
@@ -62,7 +65,7 @@ export default definePluginEntry({
         const tls = api.config?.gateway?.tls;
         const cert = tls?.certPath?.trim();
         const device = new AndroidDevice(directory(), resolveGatewayPort(api.config), tls?.enabled === true,
-          cert ? api.resolvePath(cert) : join(directory(), '..', 'gateway', 'tls', 'gateway-cert.pem'));
+          cert ? api.resolvePath(cert) : join(root(), '..', 'gateway', 'tls', 'gateway-cert.pem'));
         device.enrollment = new Enrollment(directory());
         device.nodeId = device.enrollment.record.nodeId;
         const activation = new TabletActivation(directory());
@@ -92,7 +95,7 @@ export default definePluginEntry({
       if (ctx.senderIsOwner !== true && (!ctx.runId || (phone && !phone.isWake(ctx)))) return null;
       // Only the service knows the current wake run in every plugin loader.
       // Recheck owner or the exact existing task at execution; only owners can begin.
-      const identity = { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId, senderIsOwner: ctx.senderIsOwner === true };
+      const identity = toolIdentity(ctx);
       return {
         name: 'vivic_phone_task', label: '虚拟平板任务', description, parameters,
         async execute(_callId, params, signal) {

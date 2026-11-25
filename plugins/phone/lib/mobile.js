@@ -1,12 +1,20 @@
+import { toolIdentity } from './activation.js';
 import { useTablet } from './node-policy.js';
 
-const privateDevice = /(?:^|[^\w])(?:adb(?:\.exe)?|emulator(?:\.exe)?|qemu-system-[\w-]+|avdmanager|fastboot|scrcpy)(?:$|[^\w])|ANDROID_ADB_SERVER_PORT|ADB_SERVER_SOCKET|vivic-tablet-agent|vivic-phone\/control\.sock|(?:localhost|127\.0\.0\.1|tcp)[:/]+(?:5041|566[01]|8556)\b/i;
+const privateDevice = /(?:^|[^\w])(?:adb(?:\.exe)?|emulator(?:\.exe)?|qemu-system-[\w-]+|avdmanager|fastboot|scrcpy)(?:$|[^\w])|ANDROID_ADB_SERVER_PORT|ADB_SERVER_SOCKET|vivic-tablet-agent|vivic-phone\/control\.sock|(?:localhost|127\.0\.0\.1|tcp)[:/]+(?:566[01]|8556)\b/i;
 
 const directError = '禁止通过 exec、adb 或模拟器端口直接操作设备。' + useTablet;
 
-export function beforeTool(event, ctx) {
+export function beforeTool(event, ctx, readBinding) {
   const { toolName, params: p } = event;
-  if (toolName === 'mobile_ui') return { block: true, blockReason: useTablet };
+  if (toolName === 'mobile_ui') {
+    const node = typeof p?.node === 'string' && p.node.trim();
+    const binding = node && readBinding?.();
+    if (binding && (node === binding.nodeId || node === binding.legacyId))
+      return { block: true, blockReason: useTablet };
+    // The host resolves omitted selectors and aliases. Its node.invoke policy checks the resolved ID.
+    return;
+  }
   if (['exec', 'bash', 'exec_command', 'process', 'write_stdin', 'shell'].includes(toolName) || ctx.toolKind === 'code_mode_exec') {
     // Inspect argv, shell text, interactive input and environment without logging their contents.
     const text = JSON.stringify(p).replace(/['"\\]/g, '');
@@ -22,7 +30,7 @@ export function beforeTool(event, ctx) {
 const string = { type: 'string' }, integer = { type: 'integer' };
 export function tabletTool(ctx, call) {
   if (!ctx.sessionKey || !ctx.sessionId || ctx.sandboxed) return null;
-  const identity = { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId, senderIsOwner: ctx.senderIsOwner === true };
+  const identity = toolIdentity(ctx);
   return {
     name: 'vivic_tablet', label: '操作虚拟平板', catalogMode: 'direct-only', executionMode: 'sequential',
     description: '在已有的原对话平板任务中一步观察或操作。先 observe，act 带最近的 snapshotId、confirmed:true 和一项 mobileAction。付款或对外发送请核对设备生成的确认卡。需要用户介入时停下。',

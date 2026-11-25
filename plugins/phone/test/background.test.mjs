@@ -81,11 +81,11 @@ test('原版 SDK 抛错和网关处理器返回拒绝时，都保留网关错误
   }
   assert.equal(log.mock.calls.length, 2);
   assert.doesNotMatch(JSON.stringify(log.mock.calls.map(c => c.arguments)), /不可记录的内容/);
-  await assert.rejects(permits.dispatch(async () => ({ ok: false, error: { code: 'FORBIDDEN', message: 'Your PIN is 8123. Input: 私人内容' } }),
+  await assert.rejects(permits.dispatch(async () => ({ ok: false, error: { code: 'FORBIDDEN', message: 'Your PIN is 8123. A4B5, 5678. Input: 私人内容' } }),
     { nodeId: 'local', command: 'mobile.ui.act', params: { action: { type: 'set_text', text: '私人内容' } } }, () => {}), err => {
     assert.match(err.message, /FORBIDDEN/);
-    assert.doesNotMatch(err.message, /8123|私人内容/);
+    assert.doesNotMatch(err.message, /8123|A4B5|5678|私人内容/);
     return true;
   });
-  assert.doesNotMatch(log.mock.calls.at(-1).arguments[0], /8123|私人内容/);
+  assert.doesNotMatch(log.mock.calls.at(-1).arguments[0], /8123|A4B5|5678|私人内容/);
 });

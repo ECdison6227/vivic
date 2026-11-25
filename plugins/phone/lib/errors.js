@@ -1,3 +1,5 @@
+import { redactScreenCodes } from './screen.js';
+
 export class PhoneError extends Error {}
 export class NodeInvokeError extends PhoneError {}
 
@@ -17,6 +19,7 @@ export async function nodeInvokeError(request, error) {
     .replace(/((?:验证码|动态码|登录码|\bOTP\b|\bPIN\b)[^\d\r\n]{0,20})\d{4,8}(?!\d)/giu, '$1[已隐藏]')
     .replace(/(?<!\d)\d{4,8}(?!\d)(?=.{0,24}(?:验证码|动态码|\bOTP\b|\bPIN\b))/giu, '[已隐藏]')
     .replace(/[\r\n\x00-\x1f]+/gu, ' ');
+  message = redactScreenCodes(message);
   const reason = new NodeInvokeError('node.invoke ' + request.command + (code == null ? '' : ' [' + code + ']') + '：' + message);
   console.warn('[vivic-phone] ' + reason.message);
   return reason;

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { TabletActivation, activationVersion } from '../lib/activation.js';
+import { TabletActivation, activationVersion, ownerKey } from '../lib/activation.js';
 import { Phone, PhoneError } from '../lib/control.js';
 import { Enrollment } from '../lib/enrollment.js';
 import { projectFrame } from '../lib/screen.js';
@@ -15,7 +15,7 @@ import '../../voice/scripts/local-sdk.mjs';
 const { registerGateway } = await import('../lib/gateway.js');
 const entry = (await import('../index.js')).default;
 const ctx = { sessionKey: 'agent:main:main', sessionId: randomUUID(), runId: randomUUID(),
-  senderIsOwner: true, requester: { senderIsOwner: true } };
+  messageChannel: 'webchat', requesterSenderId: 'owner-a', senderIsOwner: true, requester: { senderIsOwner: true } };
 const dedicated = 'a'.repeat(64), other = 'b'.repeat(64);
 const readyNode = { nodeId: dedicated, connected: true, paired: true, approvalState: 'approved', platform: 'android',
   caps: ['mobileUI'], commands: ['mobile.ui.observe', 'mobile.ui.act'] };
@@ -24,9 +24,13 @@ const snapshot = (text = '设置', app = 'com.android.settings', snapshotId = ra
     flags: { enabled: true, clickable: true }, actions: ['click'] }],
 });
 async function fixture(t, activation = { confirmed: true }) {
+  if (!(activation instanceof TabletActivation)) {
+    activation.ownerId = activation.confirmed ? ownerKey(ctx.requesterSenderId) : undefined;
+    activation.bind = function (owner) { this.ownerId = owner; };
+  }
   const events = [], log = [];
   const device = { nodeId: dedicated, life: new AbortController(), state: 'ready', starts: 0, stops: 0, captures: 0,
-    signature: 'initial', async resetDesktop(guard) { guard(); }, async start() { this.starts++; }, async stop() { this.stops++; },
+    signature: 'initial', async privateScreenSource() { return false; }, async resetDesktop(guard) { guard(); }, async start() { this.starts++; }, async stop() { this.stops++; },
     async frameSignature(check) { check(); this.captures++; return this.signature; },
     async privateScreenshot(check) { check(); this.captures++; return { width: 1280, height: 800,
       nativeWidth: 2560, nativeHeight: 1600, base64: 'frame-data', signature: this.signature, format: 'jpeg' }; },
@@ -60,7 +64,7 @@ function gatewayFixture(f, handler) {
   let privateRoute;
   const auth = { target: ctx, assertCurrent() { authority.signal.throwIfAborted(); },
     retain() { return { assertCurrent: this.assertCurrent, signal: authority.signal, release() {} }; } };
-  const client = { connId: 'client-A', connect: { role: 'operator', scopes: ['operator.admin', 'operator.write'] }, connectionSignal: clientLife.signal,
+  const client = { connId: 'client-A', authenticatedUserProfile: { profileId: 'owner-a' }, connect: { role: 'operator', scopes: ['operator.admin', 'operator.write'] }, connectionSignal: clientLife.signal,
     internal: { authenticatedOperator: true, operatorDeviceTokenIdentity: {} } };
   const gateway = registerGateway({ registerGatewayMethod(name, handler, options) {
     assert.equal(options.sessionAccess.requiredTool, 'vivic_phone_task');
@@ -188,7 +192,10 @@ test('操作工具在原任务固定完整节点 ID，拒绝模糊节点、跨�
   for (const p of [{ node: 'tablet' }, { node: other }, { gatewayUrl: 'ws://elsewhere' }, { gatewayToken: 'x' }])
     assert.equal((await f.before({ action: 'observe', ...p })).block, true);
   assert.equal((await f.before({ action: 'observe' }, 'call', { ...ctx, sessionId: 'other' })).block, true);
-  const s = snapshot(), safe = await f.observe(s);
+  const s = snapshot();
+  Object.assign(s.nodes[0], { role: 'text_field', actions: ['set_text'] });
+  s.nodes[0].flags.editable = true;
+  const safe = await f.observe(s);
   assert.deepEqual(safe.details, s);
   assert.equal(safe.content[1].type, 'image');
   assert.doesNotMatch(JSON.stringify(safe), /"raw"/);
@@ -259,8 +266,12 @@ test('观察和 act 自动返回的新快照均在进入模型前检查，敏感
 
 function transaction(kind) {
   const s = snapshot(kind === 'payment' ? '付款' : '发送', 'example.app');
-  const labels = kind === 'payment' ? ['收款方：示例商户', '实付金额：100 元', '支付方式：余额'] : ['收件人：张三', '正文：设备上的正文'];
-  for (const text of labels) s.nodes.push({ ...s.nodes[0], ref: 'n' + (s.nodes.length + 1), text });
+  s.nodes[0].parentRef = 'form';
+  const fields = kind === 'payment' ? [['recipient','示例商户'], ['amount','100 元'], ['payment_method','余额']] :
+    [['recipient','张三'], ['body','设备上的正文']];
+  for (const [field, text] of fields) s.nodes.push({ ...s.nodes[0], ref: 'n' + (s.nodes.length + 1),
+    role: 'text_field', viewId: 'example.app:id/' + field, text, flags: { editable: true, enabled: true }, actions: ['set_text'] });
+  s.nodes.push({ ...s.nodes[0], ref: 'form', parentRef: null, text: null, role: 'node', viewId: 'example.app:id/form', flags: {} });
   return s;
 }
 test('原对话回答卡绑定付款和发送的一步、节点及快照，过期、错卡、重放均不执行', async t => {
@@ -306,7 +317,7 @@ test('回答卡已受理但尚未派发时接管，后台丢弃旧动作', async
 test('拦截 exec 工具中的 adb、emulator、交互命令和原始节点调用，普通命令可用', async () => {
   const pre = beforeTool;
   for (const [toolName, params] of [['exec',{ command: '/sdk/platform-tools/adb devices' }],
-    ['exec',{command: 'env', env: { ADB_SERVER_SOCKET: 'tcp:localhost:5041' }}],
+    ['exec',{command: 'env', env: { ADB_SERVER_SOCKET: 'tcp:localhost:5661' }}],
     ['exec',{command: 'sh -c "emulator -list-avds"'}], ['process',{ data:'adb shell' }],
     ['nodes',{ action:'invoke', invokeCommand:'mobile.ui.act' }], ['nodes',{action:'screen_snapshot'}]])
     assert.equal((await pre({ toolName, params }, {})).block, true);
@@ -370,16 +381,16 @@ test('启动失败后事件、状态及原对话均可见原因；同一任务�
   t.after(() => rm(dir, { recursive: true, force: true }));
   const f = await fixture(t, new TabletActivation(dir)), g = gatewayFixture(f);
   await g.rpc('status', { subscribe: true });
-  f.device.start = async () => { throw new PhoneError('专用设备端口 5041 已被占用'); };
+  f.device.start = async () => { throw new PhoneError('专用设备端口 5661 已被占用'); };
   const params = { accepted: true, version: activationVersion };
   assert.equal((await g.rpc('confirmActivation', params)).phase, 'starting');
   await f.phone.task.startup.work;
   const failed = (await g.rpc('status'));
   assert.equal(failed.phase, 'awaiting_activation');
-  assert.match(failed.failureReason, /5041 已被占用/);
+  assert.match(failed.failureReason, /5661 已被占用/);
   assert.equal(new TabletActivation(dir).confirmed, false);
   assert.equal(g.pushes.find(x => x.payload.kind === 'startup_failed').payload.failureReason, failed.failureReason);
-  assert.match(g.calls.at(-1).params.message, /告诉用户原因.*5041 已被占用/);
+  assert.match(g.calls.at(-1).params.message, /告诉用户原因.*5661 已被占用/);
   f.device.start = async () => {};
   f.device.enrollment = { async enroll() {} };
   await g.rpc('confirmActivation', params);
@@ -723,7 +734,7 @@ test('金额、对象、正文或按钮在提示或派发前变化均作废旧�
     const fresh = structuredClone(original);
     fresh.snapshotId = randomUUID();
     const index = change.startsWith('实付') || change.startsWith('正文') ? 2 : change === '发布' ? 0 : 1;
-    fresh.nodes[index].text = change;
+    fresh.nodes[index].text = change.split('：').at(-1);
     await f.observe(original);
     const request = { action: 'act', confirmed: true, snapshotId: original.snapshotId, mobileAction: { type: 'activate', ref: 'n1' } };
     assert.match((await f.before(request)).blockReason, /确认卡/);
@@ -836,4 +847,110 @@ test('面板与已受理确认的原对话均可见 node.invoke 的网关错误'
   assert.match(f.phone.status().current, reason);
   assert.match(g.calls.find(c => c.method === 'chat.send').params.message, reason);
   assert.equal(f.phone.status().confirmationOutcome.status, 'failed');
+});
+
+test('疑似码、短信应用和通知栏同时关闭模型内容与普通面板，独占入口仍可用', async t => {
+  for (const path of ['model', 'panel']) {
+    for (const [label, app, privateSource] of [
+      ['1234 is your Instagram code.', 'example.app', false], ['取件 AB12C7', 'example.app', false],
+      ['新消息', 'com.google.android.apps.messaging', false], ['新通知', 'com.android.systemui', false],
+      ['私人内容', 'example.customhandler', true],
+    ]) {
+      const f = await fixture(t);
+      const s = snapshot(label, app);
+      const rpc = async () => ({ ok: true, payload: { payload: s } });
+      const g = gatewayFixture(f, rpc);
+      f.phone.rpc = rpc;
+      f.device.privateScreenSource = async (pkg, guard) => { guard(); assert.equal(pkg, app); return privateSource; };
+      if (path === 'model') await assert.rejects(f.operate(), /独占/);
+      else assert.ok((await g.rpc('frame')).error);
+      assert.equal(f.phone.task.intervention.reason, 'verification_code');
+      assert.equal(f.phone.frame, undefined);
+      assert.equal(f.phone.observation, undefined);
+      assert.ok((await g.rpc('frame')).error);
+      const output = JSON.stringify([g.pushes, f.phone.status(), f.events]);
+      assert.ok(!output.includes(label) && !output.includes('frame-data'));
+    }
+  }
+});
+
+test('确认卡只读提交按钮所在表单的可编辑字段，关联或候选不唯一时进入独占', async t => {
+  for (const variant of ['history', 'outside', 'duplicate', 'second-submit', 'read-only', 'unknown-container', 'conflict']) {
+    const f = await fixture(t), s = transaction('send');
+    s.nodes.push({ ...s.nodes[1], ref: 'old', parentRef: 'history', text: '收件人：上条对象', flags: {} },
+      { ...s.nodes[2], ref: 'older', parentRef: 'history', text: '正文：上条消息', flags: {} });
+    if (variant === 'outside') s.nodes[2].parentRef = 'history';
+    if (variant === 'duplicate') s.nodes.push({ ...s.nodes[1], ref: 'duplicate', text: '同名收件人' });
+    if (variant === 'second-submit') s.nodes.push({ ...s.nodes[0], ref: 'second-button' });
+    if (variant === 'read-only') s.nodes[1].flags = { enabled: true };
+    if (variant === 'unknown-container') s.nodes[3].viewId = 'example.app:id/split_pane';
+    if (variant === 'conflict') s.nodes[2].contentDescription = '收件人';
+    await f.observe(s);
+    const result = await f.before({ action: 'act', confirmed: true, snapshotId: s.snapshotId, mobileAction: { type: 'activate', ref: 'n1' } });
+    if (variant === 'history') {
+      assert.match(result.blockReason, /确认卡/);
+      const { confirmation } = await f.task({ action: 'confirm', kind: 'send' });
+      assert.match(confirmation.card, /张三/);
+      assert.match(confirmation.card, /设备上的正文/);
+      assert.doesNotMatch(confirmation.card, /上条/);
+    } else {
+      assert.match(result.blockReason, /独占/);
+      assert.equal(f.phone.task.intervention.reason, 'review');
+      assert.equal(f.phone.approval, undefined);
+    }
+  }
+});
+
+test('首位确认者绑定跨任务和重启，另一所有者同会话和不同会话均不能复用平板', async t => {
+  const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const activation = new TabletActivation(dir);
+  const f = await fixture(t, activation);
+  const g = gatewayFixture(f);
+  const otherClient = { ...g.client, authenticatedUserProfile: { profileId: 'owner-b' } };
+  const params = { accepted: true, version: activationVersion };
+  assert.match((await g.rpc('confirmActivation', params, otherClient)).error, /所有者/);
+  assert.equal(new TabletActivation(dir).ownerId, undefined);
+  assert.match((await g.rpc('confirmActivation', params, { ...g.client, authenticatedUserProfile: undefined })).error, /核验所有者/);
+  const shared = { ...g.client, authenticatedUserProfile: { profileId: 'gateway-owner' } };
+  assert.match((await g.rpc('confirmActivation', params, shared)).error, /核验所有者/);
+  const ready = Promise.withResolvers();
+  f.device.start = () => ready.promise;
+  f.device.enrollment = { async enroll() {} };
+  await g.rpc('confirmActivation', params);
+  assert.equal(new TabletActivation(dir).ownerId, ownerKey('owner-a'));
+  assert.throws(() => new TabletActivation(dir).bind(ownerKey('owner-b')), /不匹配/);
+  ready.resolve();
+  await f.phone.task.startup.work;
+  assert.equal(new TabletActivation(dir).confirmed, true);
+  const wrong = { ...ctx, requesterSenderId: 'owner-b' };
+  for (const action of ['status', 'frame', 'takeover']) assert.match((await g.rpc(action, {}, otherClient)).error, /所有者/);
+  assert.match((await f.before({ action: 'observe' }, 'wrong', wrong)).blockReason, /所有者/);
+  f.phone.end('stopped');
+  const restarted = new Phone(f.device, () => {}, new TabletActivation(dir));
+  t.after(() => restarted.close());
+  const begin = { action: 'begin', intent: '看平板', plan: ['观察'] };
+  for (const sessionId of [ctx.sessionId, randomUUID()])
+    assert.throws(() => restarted.taskAction({ ...wrong, runId: randomUUID(), sessionId }, begin), /首次启用它的所有者/);
+  assert.throws(() => restarted.taskAction({ ...ctx, requesterSenderId: undefined }, begin), /核验所有者/);
+  restarted.rpc = f.phone.rpc;
+  f.device.start = async () => {};
+  assert.equal((await restarted.taskAction({ ...ctx, runId: randomUUID() }, begin)).phase, 'running');
+});
+
+test('缓存帧和最后截图在同像素通知浮层出现后也转入独占', async t => {
+  for (const path of ['panel','finish']) {
+    const f = await fixture(t), g = gatewayFixture(f);
+    await f.observe();
+    assert.ok(f.phone.frame);
+    f.device.privateScreenSource = async () => true;
+    if (path === 'panel') assert.match((await g.rpc('frame')).error, /独占/);
+    else {
+      f.task({ action: 'progress', completed: 2, current: '已检查' });
+      await assert.rejects(f.task({ action: 'finish', summary: '结束' }), /独占/);
+    }
+    assert.equal(f.phone.task.owner, 'waiting_user');
+    assert.equal(f.phone.frame, undefined);
+    assert.equal(f.phone.task.finalFrame, undefined);
+  }
 });

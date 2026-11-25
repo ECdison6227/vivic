@@ -49,6 +49,7 @@ export function tabletNodePolicy(readBinding, consume) {
   return { commands: tabletCommands.filter(c => !c.startsWith('camera.') && c !== 'location.get'), async handle(ctx) {
     try {
       const binding = readBinding();
+      if (ctx.nodeId && ctx.nodeId === binding.legacyId) return { ok: false, code: 'FORBIDDEN', message: useTablet };
       if (binding.nodeId ? ctx.nodeId !== binding.nodeId : ctx.node?.displayName !== tabletName) return ctx.invokeNode();
       if (['mobile.ui.observe', 'mobile.ui.act'].includes(ctx.command) && typeof ctx.idempotencyKey === 'string' &&
           await consume({ nodeId: ctx.nodeId, command: ctx.command, params: ctx.params, idempotencyKey: ctx.idempotencyKey }))

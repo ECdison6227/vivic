@@ -8,6 +8,8 @@ const { initializeGlobalHookRunner, resetGlobalHookRunner } = await import('open
 const plugin = (await import('../index.js')).default;
 
 test('原版 Code Mode auto 将插件操作工具保留在顶层，核心工具的直接和内嵌访问均被拒', async t => {
+  const node = 'a'.repeat(64);
+  const binding = () => ({ nodeId: node });
   const calls = [];
   let deviceCalls = 0;
   const factories = new Map();
@@ -18,14 +20,14 @@ test('原版 Code Mode auto 将插件操作工具保留在顶层，核心工具�
   initializeGlobalHookRunner({ plugins: [{ id: pluginId }], hooks: [], typedHooks: [{
     pluginId, hookName: 'before_tool_call', handler(event, ctx) {
       if (event.toolName === 'mobile_ui') calls.push([event.toolCallId, ctx.toolCallId]);
-      return beforeTool(event, ctx);
+      return beforeTool(event, ctx, binding);
     },
   }] });
   t.after(resetGlobalHookRunner);
   // Replace only the device implementation. The catalog, executor, generated IDs,
   // before-hook wrapper and result returned to the caller come from the installed SDK.
   const tool = { name: 'mobile_ui', label: 'Mobile UI', description: '测试平板', executionMode: 'sequential',
-    parameters: { type: 'object', properties: { action: { type: 'string' } } },
+    parameters: { type: 'object', properties: { action: { type: 'string' }, node: { type: 'string' } } },
     async execute() { deviceCalls++; return { content: [{ type: 'text', text: 'private-tablet-fixture' }] }; } };
   const ctx = { sessionKey: 'agent:main:test', sessionId: 'test-session', runId: 'test-run', senderIsOwner: true, requester: { senderIsOwner: true } };
   for (const codeMode of [true, false]) {
@@ -39,13 +41,14 @@ test('原版 Code Mode auto 将插件操作工具保留在顶层，核心工具�
     assert.ok(runtime.toolSearchCatalogRef.directOnlyToolNames.has('vivic_tablet'));
     assert.ok(!runtime.toolSearchCatalogRef.current.entries.some(e => e.name === 'vivic_tablet'));
     assert.equal(typeof tools.find(t => t.name === 'vivic_tablet')?.execute, 'function');
-    assert.equal(beforeTool({ toolName: 'mobile_ui', params: { action: 'observe' } }, ctx).block, true);
+    assert.equal(beforeTool({ toolName: 'mobile_ui', params: { action: 'observe', node } }, ctx, binding).block, true);
     const control = tools.find(tool => tool.name === (codeMode ? 'exec' : 'dispatch_action'));
     assert.ok(control);
     for (const action of ['observe', 'act']) {
       const parentId = control.name + '-' + action;
       const input = action === 'observe' ? { action } : { action, confirmed: true,
         snapshotId: 'test-snapshot', mobileAction: { type: 'global_action', name: 'home' } };
+      input.node = node;
       const params = codeMode ? { code: `return await mobile_ui(${JSON.stringify(input)});`, awaitResults: true }
         : { id: 'openclaw:core:mobile_ui', input };
       const output = JSON.stringify(await control.execute(parentId, params));

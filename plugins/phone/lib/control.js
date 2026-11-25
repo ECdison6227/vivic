@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { approvalKind, inspectSnapshot, transactionEvidence } from './screen.js';
 import { NodePermits } from './node-policy.js';
-import { activationNotice, activationVersion } from './activation.js';
+import { activationNotice, activationVersion, matchOwner, ownerKey } from './activation.js';
 
 import { PhoneError } from './errors.js';
 import { waitForMobileCommands } from './enrollment.js';
@@ -105,6 +105,8 @@ export class Phone {
   }
   begin(ctx, p) {
     requirePhone(ctx.sessionKey && ctx.sessionId && ctx.runId, '缺少原对话身份');
+    const ownerId = ownerKey(ctx.requesterSenderId);
+    matchOwner(this.activation.ownerId, ownerId);
     requirePhone(!this.hasOpenTask, '虚拟平板已有任务');
     requirePhone(![...this.history.values()].some(t => t.retiredRuns?.has(ctx.runId)), '已结束的运行不能重开虚拟平板');
     requirePhone(Array.isArray(p.plan) && p.plan.length >= 1 && p.plan.length <= 24);
@@ -113,7 +115,7 @@ export class Phone {
     for (const previous of this.history.values()) delete previous.finalFrame;
     clearTimeout(this.timer);
     const enabled = this.activation.confirmed;
-    this.task = { id: randomUUID(), life: new AbortController(), sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId, originRunId: ctx.runId,
+    this.task = { id: randomUUID(), ownerId, life: new AbortController(), sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId, originRunId: ctx.runId,
       retiredRuns: new Set([ctx.runId]), intent, plan, completed: 0, current: enabled ? '正在准备虚拟平板' : '等待用户确认首次启用',
       phase: enabled ? 'starting' : 'awaiting_activation', owner: enabled ? 'agent' : 'waiting_user', revision: 0 };
     this.history.set(this.task.id, this.task);
@@ -153,8 +155,8 @@ export class Phone {
     wake.grant.signal.removeEventListener('abort', wake.revoked);
     wake.grant.release();
   }
-  latestStatus(ctx) {
-    const t = [...this.history.values()].reverse().find(t => t.sessionKey === ctx.sessionKey && t.sessionId === ctx.sessionId);
+  latestStatus(ctx, ownerId) {
+    const t = [...this.history.values()].reverse().find(t => (!ownerId || t.ownerId === ownerId) && t.sessionKey === ctx.sessionKey && t.sessionId === ctx.sessionId);
     return this.status(t ?? null);
   }
   status(t = this.task) {
@@ -205,6 +207,7 @@ export class Phone {
     requirePhone(t === this.task && (t.phase === 'awaiting_activation' || t.phase === 'starting' && t.startup ||
       t.phase === 'running' && t.startup), '首次启用入口已失效');
     if (t.phase !== 'awaiting_activation') return false;
+    this.activation.bind(t.ownerId);
     t.phase = 'starting';
     t.current = '正在启动虚拟平板并配对';
     delete t.failureReason;
@@ -317,6 +320,7 @@ export class Phone {
     requirePhone(!['gatewayUrl','gatewayToken','gatewayPassword'].some(k => k in p), '只允许本机网关');
     const t = this.find(ctx);
     this.lockAgent();
+    if (ctx.senderIsOwner === true) matchOwner(t.ownerId, ownerKey(ctx.requesterSenderId));
     requirePhone(ctx.senderIsOwner === true || this.isWake(ctx), '只允许所有者或本任务已授权的唤醒轮次使用 vivic_tablet');
     // A polling client can be refreshing the current frame at every model call.
     // Let that read finish, then recheck the original task and control generation.
@@ -416,13 +420,14 @@ export class Phone {
       if (value?.outcome?.code === 'secure_content') {
         this.protect('当前应用', 'login', f.node); throw new PhoneError('需要用户介入');
       }
-      const { snapshot, sensitive, app } = inspectSnapshot(value?.snapshot ?? value);
+      const { snapshot, sensitive, app } = await this.inspectScreen(value?.snapshot ?? value, f.node, guard);
+      guard();
       if (sensitive) { this.protect(app, sensitive, f.node); throw new PhoneError('需要用户在独占画面完成验证'); }
       if (f.before) {
         const frame = await this.device.privateScreenshot(guard);
         guard();
         if (frame.signature === f.before) {
-          this.frame = { ...frame, displayFrameId: randomUUID() };
+          this.frame = { ...frame, app, displayFrameId: randomUUID() };
           delete this.task.needsFreshFrame;
         }
       }
@@ -446,9 +451,27 @@ export class Phone {
     this.event('control');
     return this.status();
   }
+  async inspectScreen(raw, node, guard) {
+    const page = inspectSnapshot(raw);
+    if (page.sensitive) return page;
+    // Only the dedicated device exposes its package resolver and visible windows.
+    const privateSource = node === this.device.nodeId ? await this.device.privateScreenSource(page.app, guard) :
+      !['com.android.settings', 'com.android.launcher3', 'com.google.android.apps.nexuslauncher'].includes(page.app);
+    guard();
+    return privateSource ? { sensitive: 'verification_code', app: page.app } : page;
+  }
+  async checkFrameSource(frame, guard) {
+    const sensitive = await this.device.privateScreenSource(frame.app, guard);
+    guard();
+    if (sensitive) {
+      this.protect(frame.app, 'verification_code', this.device.nodeId);
+      throw new PhoneError('需要用户在独占画面查看');
+    }
+  }
   async currentFrame(check) {
     const saved = this.frame;
     requirePhone(saved, '请先用 vivic_tablet.observe 获取已核验的平板画面');
+    await this.checkFrameSource(saved, check);
     const now = await this.device.privateScreenshot(check);
     check();
     requirePhone(this.frame === saved && saved.signature === now.signature, '画面已变化，请重新 observe');
@@ -464,13 +487,16 @@ export class Phone {
       const state = this.begin(ctx, p);
       return state.phase === 'awaiting_activation' ? state : this.startTask(this.task, guard);
     }
+    const owner = ctx.senderIsOwner ? ownerKey(ctx.requesterSenderId) : this.task.ownerId;
+    matchOwner(this.activation.ownerId, owner);
     if (p.action === 'status' && !p.taskId) {
-      const latest = this.latestStatus(ctx);
+      const latest = this.latestStatus(ctx, owner);
       if (latest.phase === 'running' && latest.owner === 'agent' && ctx.runId) this.task.retiredRuns.add(ctx.runId);
       return latest;
     }
     requirePhone(p.taskId, '请指定原任务');
     const t = this.find(ctx, p.taskId, p.action !== 'status');
+    matchOwner(t.ownerId, owner);
     if (p.action === 'status') {
       if (t.phase === 'running' && t.owner === 'agent' && ctx.runId) t.retiredRuns.add(ctx.runId);
       return this.status(t);
@@ -595,13 +621,18 @@ export class Phone {
     const read = this.exclusive(async guard => {
       const before = await this.device.frameSignature(guard);
       guard();
-      if (this.frame?.signature === before) return publicFrame(this.frame);
+      if (this.frame?.signature === before) {
+        const frame = this.frame;
+        await this.checkFrameSource(frame, guard);
+        return publicFrame(frame);
+      }
       requirePhone(!this.approval, '等待用户核对，暂缓刷新画面');
       // Native observe advances the node's generation. Only refresh a changed image,
       // and retire the old model references before requesting a new generation.
       this.observation = undefined;
       this.frame = undefined;
-      const s = inspectSnapshot(await this.nodeValue(rpc, this.device.nodeId, 'mobile.ui.observe', {}, guard, 4000));
+      const s = await this.inspectScreen(await this.nodeValue(rpc, this.device.nodeId, 'mobile.ui.observe', {}, guard, 4000), this.device.nodeId, guard);
+      guard();
       if (s.sensitive) {
         this.protect(s.app, s.sensitive, this.device.nodeId);
         throw new PhoneError('需要用户在独占画面完成验证');
@@ -609,7 +640,7 @@ export class Phone {
       const after = await this.device.privateScreenshot(guard);
       guard();
       requirePhone(before === after.signature, '画面正在变化，请刷新');
-      this.frame = { ...after, displayFrameId: randomUUID() };
+      this.frame = { ...after, app: s.app, displayFrameId: randomUUID() };
       return publicFrame(this.frame);
     }, check);
     this.panelRead = read;
@@ -618,7 +649,8 @@ export class Phone {
   async verifyTransaction(a, rpc, guard) {
     this.observation = undefined;
     this.frame = undefined;
-    const fresh = inspectSnapshot(await this.nodeValue(rpc, a.node, 'mobile.ui.observe', {}, guard));
+    const fresh = await this.inspectScreen(await this.nodeValue(rpc, a.node, 'mobile.ui.observe', {}, guard), a.node, guard);
+    guard();
     if (fresh.sensitive) {
       this.protect(fresh.app, fresh.sensitive, a.node);
       throw new PhoneError('需要用户在独占画面完成验证');

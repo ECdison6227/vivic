@@ -1,12 +1,12 @@
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { mkdir, readFile, realpath, copyFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, copyFile, writeFile, rm, chmod } from 'node:fs/promises';
 import { constants, createReadStream } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { createServer } from 'node:net';
+import { connect, createServer } from 'node:net';
 import { setTimeout as pause } from 'node:timers/promises';
 import { PhoneError } from './control.js';
 import { isHome, resetDesktop } from './desktop.js';
@@ -46,6 +46,7 @@ async function requireFree(port) {
 
 export class AndroidDevice {
   constructor(directory, gatewayPort, tls = false, certPath) {
+    this.directory = directory;
     this.gatewayPort = gatewayPort;
     this.tls = tls;
     this.certPath = certPath;
@@ -54,9 +55,10 @@ export class AndroidDevice {
     const android = join(directory, 'android');
     this.avds = join(android, 'avd');
     this.env = { ...process.env, ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk, ANDROID_USER_HOME: android,
-      ANDROID_EMULATOR_HOME: android, ANDROID_AVD_HOME: this.avds, ANDROID_ADB_SERVER_PORT: '5041',
-      ANDROID_ADB_SERVER_ADDRESS: '127.0.0.1', ADB_SERVER_SOCKET: 'tcp:5041',
+      ANDROID_EMULATOR_HOME: android, ANDROID_AVD_HOME: this.avds,
       ADB_LOCAL_TRANSPORT_MAX_PORT: '1', ADB_MDNS_AUTO_CONNECT: '0' };
+    for (const key of ['ADB_SERVER_SOCKET','ANDROID_ADB_SERVER_ADDRESS','ANDROID_ADB_SERVER_PORT','ANDROID_EMULATOR_FEATURES'])
+      delete this.env[key];
     this.sdk = sdk;
     this.adb = join(sdk, 'platform-tools/adb');
     this.children = new Set();
@@ -91,9 +93,9 @@ export class AndroidDevice {
       throw new PhoneError('专用虚拟平板配置不匹配');
   }
 
-  child(file, args) {
+  child(file, args, env = this.env) {
     const guardian = fileURLToPath(new URL('./child.js', import.meta.url));
-    const p = spawn(process.execPath, [guardian, file, ...args], { env: this.env, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    const p = spawn(process.execPath, [guardian, file, ...args], { env, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
     const exited = new Promise(resolve => { p.once('exit', resolve); p.once('error', resolve); });
     const child = { p, exited };
     this.children.add(child);
@@ -108,29 +110,49 @@ export class AndroidDevice {
     return p;
   }
 
+  async startAdbServer() {
+    this.socketDir = await mkdtemp(join(this.directory, 'adb-'));
+    await chmod(this.socketDir, 0o700);
+    this.socketDir = await realpath(this.socketDir);
+    this.socketPath = join(this.socketDir, 's');
+    if (Buffer.byteLength(this.socketPath) >= 104) throw new PhoneError('状态目录路径过长，无法创建专用 adb 套接字');
+    this.env.ADB_SERVER_SOCKET = 'localfilesystem:' + this.socketPath;
+    this.life?.signal.throwIfAborted();
+    this.child(this.adb, ['-L', this.env.ADB_SERVER_SOCKET, 'nodaemon', 'server']);
+  }
+
+  startEmulator() {
+    const profile = fileURLToPath(new URL('./emulator.sb', import.meta.url));
+    const env = { ...this.env };
+    delete env.ADB_SERVER_SOCKET;
+    for (const key of Object.keys(env)) if (/^(?:http|https|all)_proxy$/i.test(key)) delete env[key];
+    this.child('/usr/bin/sandbox-exec', ['-f', profile, '-D', 'ADB_DIR=' + this.socketDir, join(this.sdk, 'emulator/emulator'), '-avd', name,
+      '-feature', '-WiFiPacketStream', '-ports', '5660,5661', '-no-window', '-no-audio', '-no-boot-anim',
+      '-no-snapshot', '-timezone', timeZone, '-change-locale', 'zh-CN', '-grpc', '8556', '-grpc-use-jwt'], env);
+  }
+
   async boot() {
     const life = this.life = new AbortController();
     this.bootStage = '检查专用 AVD 和端口';
     await this.provision();
     // Refuse occupied endpoints instead of attaching to another emulator or server.
-    for (const port of [5041, 5660, 5661, 8556]) await requireFree(port);
+    for (const port of [5660, 5661, 8556]) await requireFree(port);
     life.signal.throwIfAborted();
     const bootSignal = AbortSignal.any([life.signal, AbortSignal.timeout(180000)]);
     this.bootStage = '启动专用 adb 服务';
-    this.child(this.adb, ['-L', 'tcp:5041', 'nodaemon', 'server']);
-    const adbRead = async (args, timeout = 4000) => (await exec(this.adb, ['-P', '5041', ...args],
+    await this.startAdbServer();
+    const adbRead = async (args, timeout = 4000) => (await exec(this.adb, args,
       { env: this.env, timeout, signal: bootSignal, maxBuffer: 1024 * 1024 })).stdout.trim();
     // Wait for the owned daemon without invoking a client that might auto-start another daemon.
-    const { connect } = await import('node:net');
-    const portReady = port => new Promise(resolve => {
-      const s = connect(port, '127.0.0.1');
+    const listening = address => new Promise(resolve => {
+      const s = connect(address);
       s.once('connect', () => { s.destroy(); resolve(true); });
       s.once('error', () => resolve(false));
     });
-    while (!(await portReady(5041))) await pause(200, undefined, { signal: bootSignal });
+    while (!(await listening({ path: this.socketPath }))) await pause(200, undefined, { signal: bootSignal });
     this.bootStage = '等待模拟器开机和 adb 就绪';
-    this.child(join(this.sdk, 'emulator/emulator'), ['-avd', name, '-ports', '5660,5661', '-no-window',
-      '-no-audio', '-no-boot-anim', '-no-snapshot', '-timezone', timeZone, '-change-locale', 'zh-CN', '-grpc', '8556', '-grpc-use-jwt']);
+    bootSignal.throwIfAborted();
+    this.startEmulator();
     // With an explicit port pair outside normal discovery, attach only our own daemon and transport.
     while (!/^(?:already )?connected to 127\.0\.0\.1:5661$/.test(await adbRead(['connect', serial]).catch(() => '')))
       await pause(500, undefined, { signal: bootSignal });
@@ -139,7 +161,7 @@ export class AndroidDevice {
       if (await adbRead(['-s', serial, 'shell', 'getprop', 'sys.boot_completed']).catch(() => '') === '1') break;
       await pause(500, undefined, { signal: bootSignal });
     }
-    if (await adbRead(['-s', serial, 'shell', 'getprop', 'ro.boot.qemu.avd_name']) !== name || !(await portReady(8556)))
+    if (await adbRead(['-s', serial, 'shell', 'getprop', 'ro.boot.qemu.avd_name']) !== name || !(await listening({ port: 8556, host: '127.0.0.1' })))
       throw new PhoneError('专用虚拟平板身份或控制端口未就绪');
     const shell = args => adbRead(['-s', serial, 'shell', ...args], 20000);
     const smallestWidth = /\bsw(\d+)dp\b/.exec(await shell(['am', 'get-config']));
@@ -157,7 +179,7 @@ export class AndroidDevice {
       return path && (await shell(['sha256sum', path])).split(/\s/)[0];
     };
     if (await installedHash() !== expectedHash) {
-      await exec(this.adb, ['-P', '5041', '-s', serial, 'install', '-r', '-t', this.apk],
+      await exec(this.adb, ['-s', serial, 'install', '-r', '-t', this.apk],
         { env: this.env, timeout: 90000, signal: bootSignal });
       if (await installedHash() !== expectedHash) throw new PhoneError('Vivic APK 校验失败');
     }
@@ -186,7 +208,7 @@ export class AndroidDevice {
       '--es host 127.0.0.1 --ei port ' + this.gatewayPort + ' --ez tls false' +
       (token ? ' --es bootstrapToken "$bootstrap"' : '');
     await new Promise((resolve, reject) => {
-      const child = spawn(this.adb, ['-P', '5041', '-s', serial, 'shell', '-T', cmd],
+      const child = spawn(this.adb, ['-s', serial, 'shell', '-T', cmd],
         { env: this.env, signal: this.life.signal, timeout: 15000, stdio: ['pipe', 'ignore', 'ignore'] });
       child.stdin.on('error', () => {});
       child.stdin.end((token || '') + '\n');
@@ -279,6 +301,11 @@ export class AndroidDevice {
     const children = [...this.children];
     for (const { p } of children) if (p.connected) p.disconnect();
     await Promise.all(children.map(child => child.exited));
+    if (this.socketDir) {
+      const dir = this.socketDir;
+      this.socketDir = undefined;
+      await rm(dir, { recursive: true, force: true });
+    }
   }
 
   async stop() {
@@ -296,7 +323,7 @@ export class AndroidDevice {
   async privateAdb(args, guard) {
     guard();
     try {
-      const result = await exec(this.adb, ['-P', '5041', '-s', serial, ...args], {
+      const result = await exec(this.adb, ['-s', serial, ...args], {
         env: this.env, encoding: 'buffer', maxBuffer: 16 * 1024 * 1024, timeout: 12000, signal: this.life.signal,
       });
       return result.stdout;
@@ -312,6 +339,29 @@ export class AndroidDevice {
     const snapshot = await observe();
     guard();
     if (!isHome(snapshot?.package)) throw new PhoneError('专用节点未观察到已清理的桌面');
+  }
+  async privateScreenSource(app, guard) {
+    // SENDTO handlers include the selected SMS app irrespective of its package name.
+    // Read visible window names separately: rootInActiveWindow can miss a SystemUI overlay.
+    const shell = async args => (await this.privateAdb(['shell', ...args], guard)).toString().trim();
+    const handlers = await shell(['cmd', 'package', 'query-activities', '--brief', '--user', '0',
+      '-a', 'android.intent.action.SENDTO', '-d', 'smsto:']);
+    if (handlers !== 'No activities found') {
+      // --brief includes a count, including when the user has several handlers.
+      const lines = handlers.split('\n').map(line => line.trim());
+      const count = /^(\d+) activit(?:y|ies) found:$/i.exec(lines[0]);
+      const components = lines.filter(line => /^[\w.]+\/[\w.$]+$/.test(line));
+      if (!count || Number(count[1]) !== components.length) return true;
+      if (components.some(component => component.split('/')[0] === app)) return true;
+    }
+    const windows = await shell(['dumpsys', 'window', 'visible']);
+    guard();
+    const headers = windows.split('\n').filter(line => /^\s*Window #\d+ Window\{/.test(line));
+    return !headers.length || headers.some(line => {
+      const pkg = /\bu\d+ ([\w.]+)\//.exec(line)?.[1];
+      // A second app in split screen or a floating activity is outside the observed tree.
+      return (pkg && pkg !== app) || /NotificationShade|NotificationPanel|HeadsUp|StatusBarExpanded/i.test(line);
+    });
   }
   async privateScreenshot(guard) {
     return projectFrame(await this.privateAdb(['exec-out', 'screencap', '-p'], guard));

@@ -9,15 +9,15 @@
 ```json
 {
   "status": "required",
-  "version": 2,
-  "notice": "启用后将安装 Vivic 安卓 App，开启无障碍控制，并向本网关配对这台专用平板。在虚拟平板上登录第三方账号可能触发平台风控，导致登录受限，甚至封号。能否与真手机同时在线由第三方平台决定，请自行判断是否启用。"
+  "version": 3,
+  "notice": "虚拟平板将绑定首次启用它的所有者账户。启用后将安装 Vivic 安卓 App，开启无障碍控制，并向本网关配对这台专用平板。在虚拟平板上登录第三方账号可能触发平台风控，导致登录受限，甚至封号。能否与真手机同时在线由第三方平台决定，请自行判断是否启用。"
 }
 ```
 
-在原任务展示服务端返回的完整 `activation.notice`。用户点「我已了解风险，启用虚拟平板」才调用 `vivic.phone.confirmActivation`，传原 `sessionKey`、`taskId`、展示的 `version` 和 `accepted:true`。确认者须有 `operator.admin` 及原会话写权限。服务受理后立即返回下列字段，客户端显示「正在启动虚拟平板并配对」，停用确认按钮，等待进度事件或重查状态。
+在原任务展示服务端返回的完整 `activation.notice`。用户点「我已了解风险，启用虚拟平板」才调用 `vivic.phone.confirmActivation`，传原 `sessionKey`、`taskId`、展示的 `version` 和 `accepted:true`。确认者须有 `operator.admin`、原会话写权限和与任务发起人匹配的个人账户。服务在受理时持久绑定首位确认者。其他所有者和缺少可验证个人身份的连接会收到可展示的错误。客户端无需提交账户标识。旧版未绑定账户的数据保留在原目录，重新启用会创建空白平板。服务受理后立即返回下列字段，客户端显示「正在启动虚拟平板并配对」，停用确认按钮，等待进度事件或重查状态。
 
 ```json
-{"phase":"starting","owner":"waiting_user","device":"starting","activation":{"status":"starting","version":2}}
+{"phase":"starting","owner":"waiting_user","device":"starting","activation":{"status":"starting","version":3}}
 ```
 
 冷启动、APK 安装和指定节点的配对在后台执行。确认请求超时或客户端断开后，用同一会话和任务标识重查状态。启动中重复确认共用同一后台任务。完成后发布 `ready`，状态变为 `running`、`agent`、`ready`，`activation.status` 变为 `confirmed`。原对话收到继续执行的通知，助手先观察再操作。
@@ -48,7 +48,7 @@
   "intent":"查看上海的天气", "plan":["打开天气应用","查看上海"],
   "completed":1, "current":"打开应用 示例天气",
   "owner":"agent", "phase":"running", "revision":4,
-  "activation":{"status":"confirmed","version":2}
+  "activation":{"status":"confirmed","version":3}
 }
 ```
 
@@ -61,7 +61,7 @@
 | `phase` | `idle` 表示这个会话没有任务。`awaiting_activation` 表示等待确认或重试，`starting` 表示正在启动、配对或清理桌面。等待 ready 后才开放观察、接管与普通帧。其余为 `running`、`completed`、`cancelled`、`stopped`。 |
 | `failureReason`、`notificationError` | 分别为启动失败原因、原对话通知投递失败的提示，可直接显示。在状态仍有失败原因时保留重试入口。 |
 | `intervention` | 仅等待登录等人工介入期间有 `{id,app,reason,nodeId}`。原因有 `login`、`password`、`verification_code`、`captcha`，以及交易字段或动作无法核验时的 `review`。显示「需要采取行动」、具体站点或应用和原因。 |
-| `confirmationRequired`、`confirmation` | 被拦动作的核对类别为 `payment`、`send` 或 `review`。有待确认回答卡时返回 `{id,card}`。按原对话的回答卡规范渲染，点明确的确认按钮才调用 `confirm`。 |
+| `confirmationRequired`、`confirmation` | 可核验的付款和发送分别返回 `payment` 和 `send`。需要人工操作时见 `intervention`。有待确认回答卡时返回 `{id,card}`。按原对话的回答卡规范渲染，点明确的确认按钮才调用 `confirm`。 |
 | `confirmationOutcome` | 本次核对的 `{id,status}`。`pending` 表示已受理，`approved` 表示节点已接受操作，业务结果仍须重新观察。`failed` 表示节点执行未获证实，旧卡失效。 |
 | `summary`、`finalFrame` | 仅成功完结提供摘要和 `finalFrame:true`。以同一标识调用 `frame` 取得最后截图，用该静态图替代动画。结果文字和表格仍由原对话交付。 |
 
@@ -90,9 +90,9 @@
 
 ## 最小画面与人工输入
 
-就绪和交还通知要求助手在原会话直接调用顶层 `vivic_tablet`。观察传 `{"action":"observe"}`，一步动作传 `{"action":"act","snapshotId":"…","confirmed":true,"mobileAction":{"type":"activate","ref":"n1"}}`。原版 Code Mode 将此工具保留在顶层。核心 `mobile_ui` 的顶层和目录入口均提示改用新工具。
+就绪和交还通知要求助手在原会话直接调用顶层 `vivic_tablet`。观察传 `{"action":"observe"}`，一步动作传 `{"action":"act","snapshotId":"…","confirmed":true,"mobileAction":{"type":"activate","ref":"n1"}}`。原版 Code Mode 将此工具保留在顶层。核心 `mobile_ui` 的顶层和目录入口访问专用节点时均提示改用新工具，其他已配对设备沿用宿主策略。
 
-正常画面在面板可见时每秒请求一次 `vivic.phone.frame`。等待前一请求返回后再发下一次；设备繁忙时跳过本次刷新。专用设备像素变化会触发新的节点语义检查，使旧的模型元素引用失效。画面仍在变化、发现凭据或等待确认卡时可以收到暂缓刷新的错误，客户端按状态清理或暂停。进入用户控制或等待介入时立即清除小窗最后一帧，普通大屏只显示状态。用户打开表单后，应选用一条与该表单生命周期相同的网关连接做接管。
+正常画面在面板可见时每秒请求一次 `vivic.phone.frame`。等待前一请求返回后再发下一次；设备繁忙时跳过本次刷新。专用设备像素变化会触发新的节点语义检查，使旧的模型元素引用失效。画面仍在变化、发现凭据或等待确认卡时可以收到暂缓刷新的错误，客户端按状态清理或暂停。疑似短码、短信及通知栏画面进入 `waiting_user`，普通面板和模型均收不到文本或图像。破坏性点击或无法核验的操作触发 `intervention.reason:"review"`。进入用户控制或等待介入时立即清除小窗最后一帧，普通大屏只显示状态。用户打开表单后，应选用一条与该表单生命周期相同的网关连接做接管。
 
 独占请求是对 `privatePath` 的同源 HTTPS POST。令牌只放在 `Authorization: Bearer <token>`，请求体为 JSON，所有响应为 `Cache-Control: no-store`。本机回环允许 HTTP。反向代理需在公网入口终止 TLS，并禁止记录请求体、Authorization 和响应图像。独占接口不使用对话或模型工具。
 
@@ -119,4 +119,4 @@
 ```
 ````
 
-卡片只含核对所需的公开交易信息。付款要显示对象、金额、币种与支付方式。发送要写明收件人和拟发送内容。助手传入的金额、对象和描述不作为卡片依据。生成卡片时重新观察设备页面。确认受理后预留设备操作权，暂停面板刷新，再次观察并核对完整界面和目标，向原节点提交最新 `snapshotId` 和这一步动作。页面变化使旧卡失效，客户端等待新卡。金额、对象、支付方式或待发正文缺失或不明确时，客户端展示人工介入卡。回答卡的通用格式见[卡片约定](cards-protocol.md)。
+卡片只含核对所需的公开交易信息。付款要显示对象、金额、币种与支付方式。发送要写明收件人和拟发送内容。助手传入的金额、对象和描述不作为卡片依据。生成卡片时重新观察设备页面。确认受理后预留设备操作权，暂停面板刷新，再次观察并核对完整界面和目标，向原节点提交最新 `snapshotId` 和这一步动作。页面变化使旧卡失效，客户端等待新卡。字段必须是目标按钮所在表单内可明确关联的可编辑字段。金额、对象、支付方式或待发正文缺失、重复或归属不明确时，客户端展示人工介入卡。回答卡的通用格式见[卡片约定](cards-protocol.md)。
