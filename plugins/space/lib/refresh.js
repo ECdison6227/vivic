@@ -32,6 +32,17 @@ function failureStatus(error) {
     return 'failed';
 }
 
+function completionPermissionError(reason) {
+    const policy = 'plugins.entries.vivic-space.llm.';
+    if (/allowlist/i.test(reason)) {
+        const field = /model override/i.test(reason) ? 'allowedModels' : 'allowedCompletionModels';
+        return '刷新模型未获许可，请核对 ' + policy + field + ' 中的模型编号';
+    }
+    if (/override .*model/i.test(reason)) return '使用辅助模型需要 ' + policy + 'allowModelOverride = true';
+    if (/override .*agent/i.test(reason)) return '跨助手刷新需要 ' + policy + 'allowAgentIdOverride = true';
+    return '网关未授权此次模型调用，请检查网关日志';
+}
+
 export function panelReceipt(card) {
     const { refresh } = card;
     let how = '未设自动更新';
@@ -58,19 +69,22 @@ export function createPanelRefresh(cards, host, now) {
             const agentId = card.refreshAgentId ?? await host.defaultAgentId();
             const source = await host.readSource(card.refresh.source, agentId, signal);
             signal.throwIfAborted();
-            const digest = createHash('sha256').update(source).digest('hex');
+            const todo = card.type === 'TodoCard';
+            const text = source.toString('utf8');
+            const items = todo ? await host.markdownTasks(text, card.refreshHash?.startsWith('markdown:')) : undefined;
+            // A model-generated card can have the same source bytes and different checkboxes.
+            const digest = (items === undefined ? '' : 'markdown:') + createHash('sha256').update(source).digest('hex');
             if (manual || digest !== card.refreshHash) {
                 const assertCurrent = () => {
                     signal.throwIfAborted();
                     if (cards.panel(id) !== card) throw new SpaceError(409, '面板已被改动');
                 };
-                const text = source.toString('utf8');
-                const todo = card.type === 'TodoCard';
-                const response = await host.renderPanel({ agentId, title: card.title, use: card.refresh.use,
-                    content: text, todo, signal, assertCurrent });
-                const taskCounts = todo ? await host.markdownTaskCounts(text) : undefined;
                 assertCurrent();
-                content = cards.prepareRefresh(card, JSON.parse(response), taskCounts);
+                const input = items === undefined
+                    ? JSON.parse(await host.renderPanel({ agentId, title: card.title, use: card.refresh.use, content: text, todo, signal, assertCurrent }))
+                    : { items };
+                assertCurrent();
+                content = cards.prepareRefresh(card, input, items !== undefined);
                 hash = digest;
             }
         } catch (error) {
@@ -79,9 +93,7 @@ export function createPanelRefresh(cards, host, now) {
                 refreshError = error.message;
             } else if (error?.code === 'LLM_COMPLETION_NOT_AUTHORIZED') {
                 status = 'failed';
-                refreshError = /allowlist/i.test(error.message)
-                    ? '刷新模型不在网关的模型许可名单内'
-                    : '网关未授权插件使用所选助手或模型';
+                refreshError = completionPermissionError(error.message);
             } else status = failureStatus(error);
         }
         const { refreshedAt, refreshCheckedAt } = await cards.finishRefresh(card, content, status, hash, current, refreshError);
@@ -96,7 +108,7 @@ export function createPanelRefresh(cards, host, now) {
             entry.controller = new AbortController();
             return update(id, AbortSignal.any([lifetime.signal, entry.controller.signal]), manual);
         };
-        // Each manual request gets a fresh read and generation, after any in-flight check.
+        // Each manual request rereads its source after any in-flight check.
         const work = (entry.work ? entry.work.then(run, run) : run()).finally(() => {
             if (entry.work === work) active.delete(id);
         });

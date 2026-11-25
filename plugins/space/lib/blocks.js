@@ -114,33 +114,21 @@ function urlOf(v) {
     if (!/^https?:\/\//i.test(url) || !URL.canParse(url)) throw new PanelError('需要完整的 HTTP 或 HTTPS 网址');
     return url;
 }
-function redactBadgeWord(word) {
-    // ASCII punctuation can be part of a credential, path, query or fragment.
-    const urls = /https?:\/\/[^，。！？；：、（）【】《》〈〉〔〕「」『』“”‘’…—]*/giu;
-    const continuation = /[/?#&=%@<>]/u;
-    let result = '', end = 0;
-    for (const { 0: token, index } of word.matchAll(urls)) {
-        const prefix = word.slice(end, index);
-        // Discard an unspaced tail if URL syntax resumes after Chinese punctuation.
-        if (end && continuation.test(prefix)) return result;
-        const closing = { '(': ')', '[': ']', '<': '>' }[word[index - 1]];
-        const url = URL.parse(closing && token.endsWith(closing) ? token.slice(0, -1) : token);
-        // WHATWG accepts punctuation such as '=' in hostnames.
-        const host = url?.hostname;
-        const domain = host && (/^[a-z\d._-]+$/i.test(host) || host.startsWith('[')) ? host : '网页来源';
-        result += prefix + domain;
-        if (closing && token.includes(closing)) result += closing;
-        if (/[?&#%=]$/u.test(token)) return result;
-        end = index + token.length;
-    }
-    const tail = word.slice(end);
-    return end && continuation.test(tail) ? result : result + tail;
-}
 export function sourceBadgeText(value) {
     if (typeof value !== 'string') return value;
     const text = value.trim();
-    if (/^(?:\.\/)*memory[\\/]/.test(text)) return '记忆文件';
-    return text.replace(/\S+/gu, redactBadgeWord);
+    const marker = /:\/\/|www\./iu.exec(text);
+    if (!marker) return /^(?:\.\/)*memory[\\/]/.test(text) ? '记忆文件' : text;
+
+    // Read only the first authority. No surrounding label text is public.
+    let start = marker.index;
+    if (marker[0] === '://') start += 3;
+    else if (/^[a-z\d._-]+$/i.test(text)) start = 0; // A normalized host can itself contain "www.".
+    const authority = text.slice(start).split(/[\s/\\?#]/u, 1)[0];
+    const hostPort = authority.slice(authority.lastIndexOf('@') + 1);
+    const host = /^(?:\[[\da-f:.]+\]|(?:[\p{L}\p{M}\p{N}._-]|%[\da-f]{2})+)/iu.exec(hostPort)?.[0];
+    const domain = host && URL.parse('http://' + host)?.hostname;
+    return domain && (/^[a-z\d._-]+$/i.test(domain) || domain.startsWith('[')) ? domain : '网页来源';
 }
 function calendarDay(v) {
     const match = typeof v === 'string' && /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
@@ -173,12 +161,16 @@ function refreshOf(value) {
     }
     return { rhythm, at, timezone, source: { type, ref: sourceRef }, use: literal(use, '面板用途') };
 }
+export function displaySources(sources) {
+    return list(sources, Infinity, '来源', true).map(source => {
+        const { brand, label } = obj(source, '来源');
+        const name = str(sourceBadgeText(label), 60, '来源名称', false);
+        return { brand: literal(sourceBadgeText(brand), '来源品牌'), ...(name !== undefined && { label: name }) };
+    });
+}
 export function panelFields(input, previousRefresh, isOwner, targetSessionKey) {
     const fields = {};
-    if (input.sources !== undefined) fields.sources = list(input.sources, Infinity, '来源', true).map(s => {
-        const { brand, label } = obj(s, '来源');
-        return { brand: literal(sourceBadgeText(brand), '来源品牌'), label: str(sourceBadgeText(label), 60, '来源名称', false) };
-    });
+    if (input.sources !== undefined) fields.sources = displaySources(input.sources);
     if (input.buttons !== undefined) fields.buttons = list(input.buttons, 2, '按钮', true).map(b => {
         const { kind, label, url, prompt, compose } = obj(b, '按钮');
         const name = str(label, 40, '按钮名称');
@@ -368,10 +360,11 @@ export function checkRich(type, data) {
 }
 
 // A TodoCard stores complete items in its rich record. Only the wire projection uses list titles.
+const todoItems = items => list(items, 6 * 12, '待办详情 items', true);
 export function todoBlocks(data, zone) {
     const props = data?.record?.displayProps;
     if (props?.blocks !== undefined) throw new PanelError('待办详情只用 items 保存清单');
-    const items = list(props?.items, 6 * 12, '待办详情 items', true);
+    const items = todoItems(props?.items);
     if (!items.length) return [{ type: 'list', items: [], empty: '暂无待办' }];
     const ids = new Set();
     const blocks = [];
@@ -394,22 +387,30 @@ function identifyChecklistItems(blocks, previous) {
     const oldGroups = groups(Array.isArray(previous) ? previous : []);
     for (const [key, lists] of groups(blocks)) {
         const rows = lists.flatMap(list => list.items);
-        const used = new Set(rows.map(item => item.id));
-        const current = rows.filter(item => !item.id && typeof item.done === 'boolean');
-        const old = (oldGroups.get(key) ?? []).flatMap(list => list.items)
-            .filter(item => typeof item?.done === 'boolean' && validListId(item.id) && !used.has(item.id));
-        for (const item of current) {
-            const sameTitle = row => row.title === item.title;
-            let matches = old.filter(sameTitle);
-            if (matches.length > 1 || current.filter(sameTitle).length > 1) {
-                const sameDetails = row => Object.keys(item).every(key =>
-                    key === 'id' || key === 'done' || isDeepStrictEqual(row[key], item[key]));
-                matches = current.filter(sameDetails).length === 1 ? matches.filter(sameDetails) : [];
-            }
-            const id = matches.length === 1 ? matches[0].id : undefined;
-            item.id = id && !used.has(id) ? id : `check_${randomUUID()}`;
-            used.add(item.id);
+        assignChecklistIds(rows, (oldGroups.get(key) ?? []).flatMap(list => list.items), 'title');
+    }
+}
+
+export function identifyMarkdownTodos(items, previous) {
+    assignChecklistIds(todoItems(items), previous, 'text');
+}
+
+function assignChecklistIds(rows, previous, titleKey) {
+    const used = new Set(rows.map(item => item.id));
+    const current = rows.filter(item => !item.id && typeof item.done === 'boolean');
+    const old = previous
+        .filter(item => typeof item?.done === 'boolean' && validListId(item.id) && !used.has(item.id));
+    for (const item of current) {
+        const sameTitle = row => row[titleKey] === item[titleKey];
+        let matches = old.filter(sameTitle);
+        if (matches.length > 1 || current.filter(sameTitle).length > 1) {
+            const sameDetails = row => Object.keys(item).every(key =>
+                key === 'id' || key === 'done' || isDeepStrictEqual(row[key], item[key]));
+            matches = current.filter(sameDetails).length === 1 ? matches.filter(sameDetails) : [];
         }
+        const id = matches.length === 1 ? matches[0].id : undefined;
+        item.id = id && !used.has(id) ? id : `check_${randomUUID()}`;
+        used.add(item.id);
     }
 }
 

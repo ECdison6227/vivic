@@ -65,7 +65,7 @@ export function registerSpaceTools(api, getSpace) {
             status: choice(['active', 'archived'], '更新卡片状态'),
         }, ['action']), (service, input) => service.editCard(input, context));
     api.registerTool(card, { name: 'vivic_card' });
-    api.registerTool(tool('vivic_panel_refresh', '立即刷新面板', '立即重读指定面板的数据源并重新调用模型生成内容。即使来源未变也会重新生成。',
+    api.registerTool(tool('vivic_panel_refresh', '立即刷新面板', '立即重读指定面板的数据源，即使来源未变也重新生成。Markdown 待办清单直接解析，其他来源调用模型。',
         object({ id: string('要刷新的固定卡片 id') }, ['id']), (service, { id }) => service.refreshPanel(id)));
     const pair = tool('vivic_space_pair', '批准大屏配对', '用大屏上正在显示的配对码批准这块屏。需要通过邀请链接配对时，可签发一次性邀请。',
         object({

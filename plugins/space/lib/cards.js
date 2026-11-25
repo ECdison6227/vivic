@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { cardBlocks, checkRich, panelFields, sourceBadgeText, todoBlocks } from './blocks.js';
+import { cardBlocks, checkRich, displaySources, identifyMarkdownTodos, panelFields, todoBlocks } from './blocks.js';
 import { writeQueue } from './storage.js';
 import { SpaceError } from './errors.js';
 
@@ -49,12 +49,6 @@ function checkedFields(input, previous, isOwner, targetSessionKey) {
         Object.assign(fields, checkRich(type, data));
     }
     return fields;
-}
-
-function displaySources(sources) {
-    return sources.map(({ brand, label }) => ({
-        brand: sourceBadgeText(brand), ...(label !== undefined && { label: sourceBadgeText(label) }),
-    }));
 }
 
 export function outward({ manuallyActive, lastCompletion, refreshHash, refreshAgentId, refreshSince, refresh, ...card }, mainSessionKey) {
@@ -346,7 +340,7 @@ export async function openCards(store, publish, now, panelHost, logger = console
                 throw new SpaceError(404, '没有可刷新的固定面板');
             return card;
         },
-        prepareRefresh(card, input, taskCounts) {
+        prepareRefresh(card, input, fromMarkdown) {
             const todo = card.type === 'TodoCard';
             const allowed = todo ? ['title', 'items', 'blocks'] : ['title', 'blocks'];
             if (!input || !Array.isArray(todo ? input.items : input.blocks) || Object.keys(input).some(key => !allowed.includes(key)))
@@ -357,15 +351,14 @@ export async function openCards(store, publish, now, panelHost, logger = console
             if (todo) {
                 const { record } = data;
                 const { items } = input;
-                if (!items.length && record.displayProps.items.length)
+                if (fromMarkdown) identifyMarkdownTodos(items, record.displayProps.items);
+                else if (!items.length && record.displayProps.items.length)
                     throw new SpaceError(400, '刷新返回空待办，已保留原清单');
                 if (input.blocks !== undefined && !Array.isArray(input.blocks))
                     throw new SpaceError(400, '待办刷新中的 blocks 需要数组');
                 if (items.some(item => !item || typeof item !== 'object' || Array.isArray(item) ||
                     Object.keys(item).some(key => !['id', 'text', 'done'].includes(key))))
                     throw new SpaceError(400, '待办刷新条目只允许 id、text 和 done');
-                if (taskCounts && (items.length !== taskCounts.total || items.filter(item => item.done === true).length !== taskCounts.checked))
-                    throw new SpaceError(400, '待办总数或已勾选数与来源清单不一致');
                 data = checkRich(card.type, { ...data, record: { ...record, displayProps: { ...record.displayProps, items } } }).data;
                 if (!isDeepStrictEqual(data, card.data)) patch.data = data;
             }

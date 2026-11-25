@@ -39,16 +39,26 @@ const agentScope = {
     resolveDefaultAgentId: () => 'main',
 };
 const modelText = text => ({ stopReason: 'stop', text });
-const markdownTasks = ['# 交接', '- [ ] 甲', '  补充资料', '  1. [X] 乙', '', '~~~md', '- [x] 示例', '~~~'].join('\r\n');
+const markdownTasks = ['# 交接', '- [ ] 交合同', '  附 [清单](https://example.org/a)', '  1. [X] 发回执',
+    '     * [ ] 归档', '', '  保留签名原件', '- [x] 跟进', '', '~~~md', '- [x] 示例', '~~~'].join('\n');
+const swappedTasks = markdownTasks.replace('[ ] 交合同', '[x] 交合同').replace('[X] 发回执', '[ ] 发回执');
 const fencedExample = '~~~md\n- [x] 示例\n~~~';
-// SDK render text and task-marker offsets for the two source fixtures.
-const markdown = { markdownToIR(source, options) {
+// Metadata from the OpenClaw Markdown SDK. The plugin peer is optional in this isolated gateway test.
+const markdownFixture = { markdownToIRWithMeta(source, options) {
     assert.deepEqual(options, { enableTaskLists: true });
-    if (source === fencedExample) return { text: '- [x] 示例\n' };
-    assert.equal(source, markdownTasks);
-    return { text: '交接\n\n• [ ] 甲\n补充资料\n  1. [X] 乙\n\n- [x] 示例\n',
-        listItems: [{ taskMarker: { start: 22, end: 26 } }, { taskMarker: { start: 6, end: 10 } }] };
+    if (source === '# 交接') return { ir: { text: '交接', blocks: [{ kind: 'heading', sourceStartLine: 0, sourceEndLine: 1 }] } };
+    if (source === '-') return { ir: { text: '•', listItems: [{ markerOnly: true, sourceStartLine: 0 }] } };
+    if (source !== markdownTasks && source !== swappedTasks) return { ir: { text: source } };
+    const text = '交接\n\n• [ ] 交合同\n附 清单\n\n  1. [X] 发回执\n    • [ ] 归档\n保留签名原件\n\n• [x] 跟进\n\n- [x] 示例\n';
+    return { ir: { text: source === swappedTasks ? text.replace('[ ] 交合同', '[x] 交合同').replace('[X] 发回执', '[ ] 发回执') : text,
+        listItems: [[4, 6, 67, 7, 39], [3, 6, 52, 5, 25], [1, 7, 7, 2, 6], [7, 9, 86, 2, 56]]
+            .map(([sourceStartLine, sourceEndLine, start, sourceIndent, marker]) =>
+                ({ sourceStartLine, sourceEndLine, sourceContent: { start }, sourceIndent, taskMarker: { start: marker } })) } };
 } };
+const markdown = await import('openclaw/plugin-sdk/text-chunking').catch(error => {
+    if (error.code === 'ERR_MODULE_NOT_FOUND' && error.message.includes("Cannot find package 'openclaw'")) return markdownFixture;
+    throw error;
+});
 const pluginApi = {
     registerService(value) { service = value; },
     registerHttpRoute(value) { assert.equal(route, undefined); route = value; },
@@ -396,12 +406,16 @@ async function testPanelFields() {
         { brand: 'https://feed.example.org/data?token=<private>',
         label: '报表：https://feed.example.org/data?token=<private>#fragment，今日更新' },
         { brand: '详情', label: '见 (https://feed.example.org/data?token=abc)private-tail 后续' },
-        { brand: 'https://feed.example.org/data?token=【private】', label: 'https://feed.example.org/报表（明细）?token=<private>' }];
-    const safe = [{ brand: '接口（feed.example.org）更新', label: '报表（feed.example.org）' },
-        { brand: '附件', label: '[甲](a.example)、乙（b.example）' },
-        { brand: 'feed.example.org', label: '报表：feed.example.org，今日更新' },
-        { brand: '详情', label: '见 (feed.example.org) 后续' },
-        { brand: 'feed.example.org', label: 'feed.example.org' }];
+        { brand: 'https://feed.example.org/data?token=【private】', label: 'https://feed.example.org/报表（明细）?token=<private>' },
+        { brand: '同步（WWW.FIRST.example），再看 https://second.example/path', label: '报告 https://feed.example.org/data?token=甲，private-tail' },
+        { brand: '链接 ftp://reader:private-key@files.example:8080/下载', label: 'www.first.example/path?token=甲 private-tail (收件)' },
+        { brand: '纯文字（保留），含 空格', label: '不完整的 ://?token=private-tail' },
+        { brand: '站点 https://assets.www.example.org/，private-tail', label: '（www.first.example）后缀' }];
+    const domain = 'feed.example.org';
+    const safe = [{ brand: domain, label: domain }, { brand: '附件', label: 'a.example' },
+        { brand: domain, label: domain }, { brand: '详情', label: domain }, { brand: domain, label: domain },
+        { brand: 'www.first.example', label: domain }, { brand: 'files.example', label: 'www.first.example' },
+        { brand: '纯文字（保留），含 空格', label: '网页来源' }, { brand: 'assets.www.example.org', label: 'www.first.example' }];
     await rpc('patch', { id: card.id, sources: embedded });
     assert.deepEqual(stored().sources, safe);
     stores.cards.register(card.id, { ...stored(), sources: embedded });
@@ -652,7 +666,7 @@ async function testRefreshEngine() {
         await writeFile(path, '这段内容不能发送给云端');
         const denied = await immediate();
         assert.equal(denied.refreshStatus, 'failed');
-        assert.match(denied.refreshError, /模型许可名单/);
+        assert.ok(denied.refreshError.includes('plugins.entries.vivic-space.llm.allowedCompletionModels'));
         assert.equal(denied.updated, false);
         assert.equal(runs, 6);
         const afterDenial = stores.cards.entries().find(row => row.key === id).value;
@@ -661,6 +675,20 @@ async function testRefreshEngine() {
         assert.equal(afterDenial.refreshedAt, secondApplied);
         assert.equal((await read()).refreshError, denied.refreshError);
         config.agents.entries.planner.utilityModel.primary = 'local/panel';
+        const allowedCompletion = onComplete;
+        for (const [reason, field] of [
+            ['Plugin LLM completion cannot override the target model.', 'allowModelOverride'],
+            ['Plugin LLM completion cannot override the target agent.', 'allowAgentIdOverride'],
+            ['Plugin LLM completion model override "local/panel" is not allowlisted.', 'allowedModels'],
+        ]) {
+            onComplete = () => { throw Object.assign(new Error(reason), { code: 'LLM_COMPLETION_NOT_AUTHORIZED' }); };
+            const failure = await immediate();
+            assert.equal(failure.refreshStatus, 'failed');
+            assert.ok(failure.refreshError.includes('plugins.entries.vivic-space.llm.' + field));
+            assert.equal((await read()).refreshError, failure.refreshError);
+            assert.equal(stores.cards.entries().find(row => row.key === id).value.refreshHash, beforeDenial.refreshHash);
+        }
+        onComplete = allowedCompletion;
         await writeFile(path, '第二版');
         const normalRead = onRead;
         at += 1_000;
@@ -872,10 +900,8 @@ async function testChecklistWrites() {
     assert.equal(renders, 3);
 
     const newItems = [{ id: 'c', text: fromSource[0].text, done: false }, { id: 'a', text: '新事项', done: true }];
-    const source = markdownTasks;
-    for (const response of [{ items: [newItems[1]] }, { items: [...newItems, { id: 'extra', text: '额外', done: false }] },
-        { items: newItems.map(item => ({ ...item, done: false })) }, { items: newItems.map(item => ({ ...item, done: true })) },
-        { items: [] }, { blocks: projected }, { items: '无' }, { items: [null] }, { items: [newItems[0], newItems[0]] },
+    const source = '# 交接'; // A heading without a preceding Markdown checklist still goes through the model.
+    for (const response of [{ items: [] }, { blocks: projected }, { items: '无' }, { items: [null] }, { items: [newItems[0], newItems[0]] },
         { items: [{ ...newItems[0], done: 'false' }] }, { items: [{ ...newItems[0], text: ' ' }] },
         { items: [{ ...newItems[0], id: '!' }] }, { items: [{ text: '无编号', done: false }] },
         { items: [{ ...newItems[0], note: '多余备注' }] }, { items: [{ ...newItems[0], assignee: '负责人' }] },
@@ -937,6 +963,57 @@ async function testChecklistWrites() {
     assert.ok(stored().refreshHash);
     await rpc('delete', { id: restored.id });
     await rpc('delete', { id });
+}
+
+async function testMarkdownRefresh() {
+    const text = '交合同\n附 [清单](https://example.org/a)\n保留签名原件';
+    const data = { record: { displayProps: { items: [
+        { id: 'receipt', text: '发回执', done: false, note: '旧备注' }, { id: 'contract', text, done: true },
+    ] } } };
+    const blocks = [{ type: 'text', text: '其他组件' }];
+    const { card } = await rpc('create', { kind: 'pinned', type: 'TodoCard', title: '交接', data, blocks,
+        refresh: { ...refresh, rhythm: 'hourly' } }, owner);
+    const stored = () => stores.cards.entries().find(row => row.key === card.id).value;
+    const items = () => stored().data.record.displayProps.items;
+    let source = markdownTasks.replaceAll('\n', '\r\n'), calls = 0;
+    onRead = () => Buffer.from(source);
+    onComplete = () => { calls++; throw new Error('Markdown 任务清单不需要模型'); };
+    // Even a previous successful hash with swapped checkmarks must be corrected at the next scheduled check.
+    stores.cards.register(card.id, { ...stored(), refreshHash: createHash('sha256').update(source).digest('hex') });
+    await stop();
+    await start();
+    at += day;
+    await panelTick();
+    assert.equal(stored().refreshStatus, 'ok');
+    const expected = [
+        { id: 'contract', text, done: false }, { id: 'receipt', text: '发回执', done: true },
+        { id: items()[2].id, text: '归档', done: false }, { id: items()[3].id, text: '跟进', done: true },
+    ];
+    assert.deepEqual(items(), expected);
+    assert.equal(new Set(items().map(row => row.id)).size, 4);
+    assert.deepEqual(stored().blocks, blocks);
+    const check = () => useTool('vivic_panel_refresh', { id: card.id });
+    assert.equal((await check()).updated, false);
+    source = swappedTasks;
+    assert.equal((await check()).updated, true);
+    assert.deepEqual(items(), expected.map((item, i) => i < 2 ? { ...item, done: !item.done } : item));
+    for (const empty of ['# 交接', '-', ' \r\n\t', '']) {
+        source = empty;
+        assert.equal((await check()).updated, true);
+        assert.deepEqual(items(), []);
+        assert.equal((await check()).updated, false);
+        source = markdownTasks;
+        assert.equal((await check()).updated, true);
+    }
+    assert.equal(calls, 0);
+    source = fencedExample;
+    const original = stored();
+    onComplete = () => { calls++; return modelText('{"items":[]}'); };
+    assert.equal((await check()).refreshStatus, 'failed');
+    assert.equal(calls, 1);
+    assert.equal(stored().refreshHash, original.refreshHash);
+    assert.deepEqual(stored().data, original.data);
+    await rpc('delete', { id: card.id });
 }
 
 async function testInvalidStoredCards() {
@@ -1452,6 +1529,7 @@ try {
     await testRefreshTimezone();
     await testEditableChecklistIds();
     await testChecklistWrites();
+    await testMarkdownRefresh();
     await testHourlyWeek();
     await testInvalidStoredCards();
     assert.deepEqual(history, []);

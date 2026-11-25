@@ -12,6 +12,22 @@ openclaw plugins install --link "$PWD"
 
 插件使用 Gateway 的监听设置。升级旧配置时，删除 `plugins.entries.vivic-space.config` 里的 `host` 和 `port`，保留 `enabled: true`。
 
+**辅助模型授权。** 如果面板使用了助手或 `agents.defaults` 中配置的 `utilityModel`，在网关的 `plugins.entries.vivic-space.llm` 下设置 `allowModelOverride: true`。例如，辅助模型为 `local/panel` 时，该插件条目可以这样写：
+
+```json
+{
+  "enabled": true,
+  "llm": {
+    "allowModelOverride": true,
+    "allowedModels": ["local/panel"]
+  }
+}
+```
+
+将示例编号替换为实际的 `provider/model`。`allowedModels` 限制插件显式选择的模型。如果已设置 `allowedCompletionModels`，其中也须包含实际模型，这份名单还约束默认模型。只有需要用另一位助手刷新时，才需在同一 `llm` 节点设置 `allowAgentIdOverride: true`。使用网关默认助手和默认模型可以省略覆盖授权。
+
+修改后运行 `openclaw config validate`。配置生效后，对一个需要模型的面板调用 `vivic_panel_refresh({ id })`，确认返回 `refreshStatus: "ok"`。网关拒绝模型选择、助手选择或名单校验时，返回的 `refreshError` 会指出对应配置项。Markdown 待办清单直接解析，不能用来验证模型授权。
+
 插件通过 `registerHttpRoute` 注册 `/space`，使用 `match: "prefix"` 和 `auth: "plugin"`。现代浏览器和旧电视使用的脚本、样式、字体和图片都从 `/space/assets/` 加载。大屏配对和状态在 `/space/api/display/*`，卡片快照和事件流在 `/space/api/cards`、`/space/api/cards/stream`，也可使用 `/space/api/core/cards` 前缀。大屏和网页使用原有配对凭证读取卡片。根路径下的接口由 Gateway 继续分发。
 
 大屏分发包附带三款字体、Lucide 图标（含上游 Feather）和各个现代及兼容脚本所用依赖的版权与许可全文。运行中的大屏可通过 `/space/LICENSES.txt` 查看。[随包许可清单](space/LICENSES.txt)
@@ -43,7 +59,7 @@ openclaw plugins install --link "$PWD"
 
 组件和卡片字段遵循仓库的《Vivic 卡片约定》第二节。用 `sources: []` 或 `buttons: []` 清空来源标签或按钮。倒计时写目标日期，大屏按服务端给出的绝对截止时刻计算剩余时间。
 
-只有网关确认的所有者或宿主标明 `senderIsOwner === true` 的工具调用可以设置、修改来源和用途，或用 `refresh: null` 移除已有设定。其他操作者可以照常编辑卡片，在已有刷新设定上调整 `rhythm`、`at`、`timezone`。越权写入会返回 403。只有所有者能设置直接发送的提示词按钮，其他操作者提交的提示词按钮一律保存为草稿。直接发送按钮带服务端绑定的 `targetSessionKey`，点击时须核对网关主会话。缺少明确目标或目标已变化时只填入草稿。卡片回包、快照和事件流只提供显示用的来源标签和刷新状态，网页来源仅显示域名，嵌在品牌或标签文字中的网址也按此规则保存和返回。网址读到空白或中文标点为止，路径、查询、片段以及边界不明确的紧连文字都会丢弃。
+只有网关确认的所有者或宿主标明 `senderIsOwner === true` 的工具调用可以设置、修改来源和用途，或用 `refresh: null` 移除已有设定。其他操作者可以照常编辑卡片，在已有刷新设定上调整 `rhythm`、`at`、`timezone`。越权写入会返回 403。只有所有者能设置直接发送的提示词按钮，其他操作者提交的提示词按钮一律保存为草稿。直接发送按钮带服务端绑定的 `targetSessionKey`，点击时须核对网关主会话。缺少明确目标或目标已变化时只填入草稿。卡片回包、快照和事件流只提供显示用的来源标签和刷新状态，品牌和标签中出现 `://` 或以 `www.` 开头的网址时，整个字段只保存并返回首个网址的域名。无法取得域名时显示「网页来源」。
 
 服务每分钟检查到期的活动固定卡。每天更新按面板时区的 `at` 执行，省略时为 00:00。每小时更新取 `at` 的分钟部分，省略时为整点。`none` 只接受手动刷新。助手改完来源数据后可调用 `vivic_panel_refresh({ id })` 立即检查。
 
@@ -53,11 +69,11 @@ openclaw plugins install --link "$PWD"
 
 普通可勾选清单更新时可以省略条目编号。服务端优先按清单内的唯一标题沿用编号，同名时再用条目详情区分。新条目或无法唯一对应的条目会分配新编号。
 
-手动刷新或定时检查发现来源指纹变化时，服务通过网关的无会话接口 `api.runtime.llm.complete` 生成内容。待办刷新返回完整的 `items` 数组，每项只允许唯一编号 `id`、全文 `text` 和布尔值 `done`。服务端校验回包格式后，按回包顺序整份替换清单，旧条目的备注、负责人等详情随之移除。旧清单非空而模型返回空数组时，整次刷新失败。来源能解析出 Markdown 任务清单时，服务端核对条目总数和已勾选数，两项都一致才接受整份回包。其他来源通过原有格式校验和空清单保护后，采用模型生成的清单。回包可另带新标题和其他组件。其余卡片返回完整 `blocks` 和可选 `title`。任务可单独上报 `status`、`run_id` 和 `updated_at`。来源全文不进入会话历史。
+刷新待办卡时，服务端直接从 Markdown 任务清单读取每项的全文、勾选状态和顺序，不调用模型。多行文字归入对应条目，嵌套任务按原顺序分别列出。能按普通清单规则唯一对应到原条目的沿用编号，其余分配新编号。空文件或纯空白可直接清空待办。已识别的清单删去所有任务后，只剩标题或空列表标记也会清空。此次刷新只替换待办条目，保留卡片标题和其他组件。
 
-刷新失败时保留原内容和来源指纹，可用同一来源重试。生成的标题和正文均未变时，只记录检查时间和新的来源指纹。只有定时刷新会在来源指纹相同时跳过生成。手动刷新每次都重读来源并调用模型。修改面板时区后，下次检查按新时区重新换算截止时刻。
+其他待办来源通过网关的无会话接口 `api.runtime.llm.complete` 生成完整的 `items`。每项只允许唯一编号 `id`、全文 `text` 和布尔值 `done`。校验通过后按回包顺序整份替换，旧条目的备注和负责人随之移除。原清单非空而模型返回空数组时刷新失败。模型回包可另带新标题和其他组件。其余卡片返回完整 `blocks` 和可选 `title`。任务可单独上报 `status`、`run_id` 和 `updated_at`。来源全文不进入会话历史。
 
-显式配置的辅助模型遵守网关的模型覆盖许可，跨助手调用也遵守网关的助手选择许可。未指定辅助模型时由网关选择该助手的默认模型。网关在发送前检查插件的 `allowedCompletionModels`。拒绝时记为 `failed`，`refreshError` 说明原因。
+手动刷新每次重读并处理来源。只有定时刷新会在指纹相同时跳过。刷新失败保留原内容和指纹，可重试。生成内容未变时只记检查时间和来源指纹。修改面板时区后，下次检查按新时区重新换算截止时刻。
 
 `refreshCheckedAt` 记录最近检查时间，`refreshedAt` 记录最近应用新内容的时间，单位均为毫秒。`refreshStatus` 为 `ok`、`needs_reconnect`、`limited` 或 `failed`。正常状态下重复检查相同正文保留原卡片版本。
 
