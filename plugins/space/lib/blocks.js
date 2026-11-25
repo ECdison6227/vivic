@@ -23,6 +23,7 @@ const str = (v, max, what, required = true) => {
     return s.length > max ? `${s.slice(0, max - 1)}…` : s || undefined;
 };
 const tone = (v) => TONES.includes(v) ? v : undefined;
+const validListId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id);
 const list = (v, max, what, allowEmpty = false) => {
     if (!Array.isArray(v) || (!allowEmpty && !v.length))
         throw new PanelError(`${what} 需要至少一项`);
@@ -230,10 +231,10 @@ function block(raw, i, zone) {
             };
         case 'list': {
             const ids = new Set();
-            if (b.id !== undefined && (typeof b.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(b.id)))
+            if (b.id !== undefined && !validListId(b.id))
                 throw new PanelError('清单块 id 需要 1～64 个字母、数字、下划线或短横线');
             return { type: 'list', id: b.id, title, empty: str(b.empty, 80, '空清单说明', false), ordered: b.ordered === true || undefined, items: items(12, true).map((x) => {
-                    if (x.id !== undefined && (typeof x.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(x.id)))
+                    if (x.id !== undefined && !validListId(x.id))
                         throw new PanelError('清单项 id 需要 1～64 个字母、数字、下划线或短横线');
                     if (x.id !== undefined) {
                         if (ids.has(x.id))
@@ -342,76 +343,6 @@ export function checkRich(type, data) {
     return { type, data: JSON.parse(text) };
 }
 
-function mergeLegacyTodoRows(details, rows) {
-    if (details === undefined)
-        return rows.map(({ title, ...row }) => ({ ...row, text: row.text ?? title }));
-    const items = list(details, 72, '旧待办详情', true).map(item =>
-        typeof item === 'string' ? { text: item } : obj(item, '旧待办条目'));
-    const byId = new Map();
-    for (const row of rows) {
-        if (row.id === undefined) continue;
-        if (byId.has(row.id)) throw new PanelError('旧待办清单里有重复编号');
-        byId.set(row.id, row);
-    }
-    const matches = new Map();
-    const used = new Set();
-    for (const item of items) {
-        const row = byId.get(item.id);
-        if (!row) continue;
-        if (used.has(row)) throw new PanelError('旧待办详情里有重复编号');
-        matches.set(item, row);
-        used.add(row);
-    }
-    const unmatched = items.filter(item => !matches.has(item));
-    const byText = Map.groupBy(unmatched, item => literal(item.text ?? item.title, '旧待办全文'));
-    const byTitle = Map.groupBy(unmatched, item => str(item.text ?? item.title, 40, '旧待办全文'));
-    for (const row of rows) {
-        if (used.has(row)) continue;
-        const title = literal(row.title, '旧待办清单标题');
-        const candidates = (byTitle.get(title) ?? byText.get(title) ?? []).filter(item => !matches.has(item));
-        if (!candidates.length || !candidates.every(item => isDeepStrictEqual(item, candidates[0])))
-            throw new PanelError('旧待办清单无法与详情一一对应');
-        matches.set(candidates[0], row);
-    }
-    return items.map(item => {
-        const { id, title, done, ...displayFields } = matches.get(item) ?? {};
-        const detailId = typeof item.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(item.id) ? item.id : id;
-        return { ...displayFields, ...item, id: detailId, text: item.text ?? item.title ?? title, done: done ?? item.done };
-    });
-}
-
-export function migrateLegacyTodoCard(card) {
-    if (card.type !== 'TodoCard') return card;
-    const blocks = card.blocks === undefined ? [] : card.blocks;
-    if (!Array.isArray(blocks)) return card;
-    const checklist = block => block.type === 'list' && !block.ordered;
-    const lists = blocks.filter(checklist);
-    const record = card.data?.record;
-    const { items: richItems, blocks: copy, ...props } = record?.displayProps ?? {};
-    const flatItems = card.data?.items;
-    if (!lists.length && (richItems !== undefined || flatItems === undefined)) return card;
-    const extras = blocks.filter(block => !checklist(block));
-    if (copy !== undefined && (!Array.isArray(copy) || copy.some(b => !checklist(b) && !extras.some(block => isDeepStrictEqual(b, block)))))
-        throw new PanelError('旧待办的两份正文无法核对');
-    const rows = lists.flatMap(block => list(block.items, 12, '旧待办清单', true));
-    const merged = mergeLegacyTodoRows(richItems === undefined ? flatItems : richItems, rows);
-    const reserved = new Set(merged.map(item => item.id));
-    let serial = 0;
-    const items = merged.map(item => {
-        let id = item.id;
-        if (id === undefined) {
-            do { id = `legacy_${++serial}`; } while (reserved.has(id));
-        }
-        return { ...item, id, done: item.done ?? false };
-    });
-    const data = { ...card.data, record: { ...record, displayProps: { ...props, items } } };
-    if (richItems === undefined) delete data.items;
-    const migrated = { ...card, data, blocks: extras };
-    checkRich(card.type, data);
-    cardBlocks(migrated.blocks, card.kind, migrated);
-    return migrated;
-}
-
 // A TodoCard stores complete items in its rich record. Only the wire projection uses list titles.
 export function todoBlocks(data, zone) {
     const props = data?.record?.displayProps;
@@ -431,7 +362,34 @@ export function todoBlocks(data, zone) {
     return blocks;
 }
 
-export function cardBlocks(raw, kind, { type, refresh, data }) {
+// Editable checkboxes can be resubmitted without their IDs. Match within the
+// same list by title, using the display fields to distinguish repeated titles.
+function identifyChecklistItems(blocks, previous) {
+    const groups = lists => Map.groupBy(lists.filter(list => list?.type === 'list' && !list.ordered && Array.isArray(list.items)),
+        list => list.id ? 'id:' + list.id : 'title:' + (list.title ?? ''));
+    const oldGroups = groups(Array.isArray(previous) ? previous : []);
+    for (const [key, lists] of groups(blocks)) {
+        const rows = lists.flatMap(list => list.items);
+        const used = new Set(rows.map(item => item.id));
+        const current = rows.filter(item => !item.id && typeof item.done === 'boolean');
+        const old = (oldGroups.get(key) ?? []).flatMap(list => list.items)
+            .filter(item => typeof item?.done === 'boolean' && validListId(item.id) && !used.has(item.id));
+        for (const item of current) {
+            const sameTitle = row => row.title === item.title;
+            let matches = old.filter(sameTitle);
+            if (matches.length > 1 || current.filter(sameTitle).length > 1) {
+                const sameDetails = row => Object.keys(item).every(key =>
+                    key === 'id' || key === 'done' || isDeepStrictEqual(row[key], item[key]));
+                matches = current.filter(sameDetails).length === 1 ? matches.filter(sameDetails) : [];
+            }
+            const id = matches.length === 1 ? matches[0].id : undefined;
+            item.id = id && !used.has(id) ? id : `check_${randomUUID()}`;
+            used.add(item.id);
+        }
+    }
+}
+
+export function cardBlocks(raw, kind, { type, refresh, data }, previous = []) {
     const todo = type === 'TodoCard';
     const blocks = todo && (raw === undefined || (Array.isArray(raw) && !raw.length))
         ? [] : checkBlocks(raw, kind, refresh?.timezone);
@@ -441,12 +399,6 @@ export function cardBlocks(raw, kind, { type, refresh, data }) {
         if (todoBlocks(data, refresh?.timezone).length + blocks.length > 6)
             throw new PanelError('面板组件最多 6 项，含生成的待办清单');
     }
-    if (refresh) return blocks;
-    for (const block of blocks) {
-        if (block.type !== 'list' || block.ordered) continue;
-        for (const item of block.items) {
-            if (typeof item.done === 'boolean' && !item.id) item.id = `check_${randomUUID()}`;
-        }
-    }
+    if (!refresh && !todo) identifyChecklistItems(blocks, previous);
     return blocks;
 }
