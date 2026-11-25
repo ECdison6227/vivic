@@ -340,18 +340,40 @@ export function checkRich(type, data) {
         throw new PanelError('data 超过 256KB', 413);
     return { type, data: JSON.parse(text) };
 }
+// A TodoCard stores complete items in its rich record. Only the wire projection uses list titles.
+export function todoBlocks(data, zone) {
+    const props = data?.record?.displayProps;
+    if (props?.blocks !== undefined) throw new PanelError('待办详情只用 items 保存清单');
+    const items = list(props?.items, 6 * 12, '待办详情 items', true);
+    if (!items.length) return [{ type: 'list', items: [], empty: '暂无待办' }];
+    const ids = new Set();
+    const blocks = [];
+    for (let start = 0; start < items.length; start += 12) {
+        const rows = items.slice(start, start + 12).map(item => {
+            if (typeof item?.id !== 'string' || ids.has(item.id)) throw new PanelError('待办条目需要唯一的 id');
+            ids.add(item.id);
+            return { ...item, title: literal(item.text, '待办全文'), done: boolean(item.done, '待办 done') };
+        });
+        blocks.push(block({ type: 'list', items: rows }, blocks.length, zone));
+    }
+    return blocks;
+}
+
 export function cardBlocks(raw, kind, { type, refresh, data }) {
-    const blocks = checkBlocks(raw, kind, refresh?.timezone);
+    const todo = type === 'TodoCard';
+    const blocks = todo && (raw === undefined || (Array.isArray(raw) && !raw.length))
+        ? [] : checkBlocks(raw, kind, refresh?.timezone);
+    if (todo) {
+        if (blocks.some(b => b.type === 'list' && !b.ordered))
+            throw new PanelError('待办清单由详情生成，请只在 data.record.displayProps.items 中修改条目');
+        if (todoBlocks(data, refresh?.timezone).length + blocks.length > 6)
+            throw new PanelError('面板组件最多 6 项，含生成的待办清单');
+    }
     if (refresh) return blocks;
-    const richTodo = type === 'TodoCard' && Array.isArray(data?.record?.displayProps?.items);
     for (const block of blocks) {
         if (block.type !== 'list' || block.ordered) continue;
         for (const item of block.items) {
-            if (richTodo && !item.id) throw new PanelError('待办正文与详情需使用相同的条目 id');
-            // Rich rows inherit a missing flag from the detail during reconciliation.
-            if (type === 'TodoCard' && !richTodo) item.done ??= false;
-            if (typeof item.done !== 'boolean' || item.id) continue;
-            item.id = `check_${randomUUID()}`;
+            if (typeof item.done === 'boolean' && !item.id) item.id = `check_${randomUUID()}`;
         }
     }
     return blocks;

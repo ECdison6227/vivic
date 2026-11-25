@@ -54,7 +54,7 @@ export const normalizeCoreDates = (blocks: unknown): unknown => {
   });
 };
 
-/** A Core card (validated blocks only) as a canvas record; null when Core sent something we cannot draw. */
+/** All screens render wire blocks, including the checklist projected by Space from a TodoCard’s detail. */
 export const coreToRecord = (card: Json, now = new Date()): CoreCard | null => {
   const blocks = CoreBlocksSchema.safeParse(normalizeCoreDates(card?.blocks));
   if (!blocks.success || !blocks.data.some(isKnownCoreBlock) || typeof card.id !== "string") return null;

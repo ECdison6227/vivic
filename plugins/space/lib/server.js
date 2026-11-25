@@ -84,8 +84,7 @@ export async function createSpace({ stores, onCardChange, panelHost, logger = co
 
     let cards, pairing, panels, panelTimer;
     try {
-        cards = await openCards(stores.cards, changed, now, async (ref, agentId) =>
-            panelHost.validateMemoryFile(ref, agentId ?? await panelHost.defaultAgentId()));
+        cards = await openCards(stores.cards, changed, now, panelHost);
         pairing = await openPairing(stores.devices, id => {
             for (const client of clients) if (client.id === id) client.close();
             screens.delete(id);

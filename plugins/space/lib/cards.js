@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { cardBlocks, checkRich, panelFields, sourceBadgeText } from './blocks.js';
+import { cardBlocks, checkRich, panelFields, sourceBadgeText, todoBlocks } from './blocks.js';
 import { writeQueue } from './storage.js';
 import { SpaceError } from './errors.js';
 
@@ -16,6 +16,7 @@ function isPanel(card) {
 }
 
 function sourceAgent(input, previous, agentId) {
+    if (input.refresh === null) return undefined;
     return input.refresh?.source && agentId ? agentId : previous?.refreshAgentId;
 }
 
@@ -54,6 +55,10 @@ export function outward({ manuallyActive, lastCompletion, refreshHash, refreshAg
     if (card.status === 'deleted') {
         const { icon, type, data, sources, buttons, refreshStatus, refreshError, refreshCheckedAt, refreshedAt, ...rest } = card;
         return { ...rest, ...(refresh !== undefined && { refresh: null }), title: '', blocks: [] };
+    }
+    if (card.type === 'TodoCard') {
+        const lists = todoBlocks(card.data, refresh?.timezone);
+        card.blocks = [...JSON.parse(JSON.stringify(lists)), ...card.blocks];
     }
     if (refresh) card.readonlyChecklist = true;
     if (refresh === null) card.refresh = null;
@@ -111,92 +116,6 @@ function taskTiming(data, at, card) {
     };
 }
 
-const todoList = block => block.type === 'list' && !block.ordered;
-const todoRows = blocks => blocks.filter(todoList).flatMap(block => block.items);
-function detailTitle(item) {
-    const text = item?.text ?? item?.title;
-    if (typeof text !== 'string') return;
-    const title = text.trim();
-    return title.length > 40 ? title.slice(0, 39) + '…' : title;
-}
-
-// IDs take priority. A shortened title can link two legacy rows only when both sides are unique.
-function matchTodoItems(rows, items) {
-    const rowsById = Map.groupBy(rows, row => row.id);
-    const detailsById = Map.groupBy(items, item => item?.id);
-    const rowsByTitle = Map.groupBy(rows, row => row.title);
-    const detailsByTitle = Map.groupBy(items, detailTitle);
-    return rows.map(row => {
-        const identified = row.id && detailsById.get(row.id);
-        if (identified) return identified.length === 1 && rowsById.get(row.id).length === 1 ? identified[0] : undefined;
-        const named = detailsByTitle.get(row.title);
-        if (named?.length !== 1 || rowsByTitle.get(row.title).length !== 1) return;
-        const detail = named[0];
-        if (!detail?.id || (!row.id && !rowsById.has(detail.id))) return detail;
-    });
-}
-
-function withTodoItems(data, items, props = data.record.displayProps) {
-    return { ...data, record: { ...data.record, displayProps: { ...props, items } } };
-}
-
-function identifyLegacyItems(items, previousRows) {
-    if (!previousRows.length || items.every(item => item?.id)) return items;
-    const ids = new Map();
-    matchTodoItems(previousRows, items).forEach((item, i) => {
-        if (item && !item.id && previousRows[i].id) ids.set(item, previousRows[i].id);
-    });
-    return items.map(item => ids.has(item) ? { ...item, id: ids.get(item) } : item);
-}
-
-// A source-owned list may omit IDs. Materialize shared IDs when it becomes editable.
-function unlockTodo(card) {
-    const props = card.data?.record?.displayProps;
-    if (!Array.isArray(props?.items)) return {};
-    const rows = todoRows(card.blocks);
-    const ids = new Map();
-    matchTodoItems(rows, props.items).forEach((detail, i) => {
-        const row = rows[i];
-        if (!detail || row.id) return;
-        const id = detail.id ?? 'check_' + randomBytes(9).toString('base64url');
-        if (typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id)) {
-            ids.set(row, id);
-            ids.set(detail, id);
-        }
-    });
-    if (!ids.size) return {};
-    const identify = item => ids.has(item) ? { ...item, id: ids.get(item) } : item;
-    const blocks = card.blocks.map(block => todoList(block) ? { ...block, items: block.items.map(identify) } : block);
-    const data = withTodoItems(card.data, props.items.map(identify), Array.isArray(props.blocks) ? { ...props, blocks } : props);
-    return { blocks, data: checkRich(card.type, data).data };
-}
-
-// Only an explicitly changed checkbox takes precedence over an incoming rich detail.
-function syncTodo(data, blocks, previousBlocks, writesBlocks) {
-    const props = data?.record?.displayProps;
-    if (!Array.isArray(props?.items)) return { data, blocks };
-    const previous = todoRows(previousBlocks);
-    const items = identifyLegacyItems(props.items, previous);
-    const identified = items.filter(item => item?.id);
-    const details = new Map(identified.map(item => [item.id, item]));
-    if (details.size !== identified.length) throw new SpaceError(400, '待办详情中的条目 id 不能重复');
-    const oldFlags = new Map(previous.map(item => [item.id, item.done]));
-    const done = new Map();
-    for (const item of todoRows(blocks)) {
-        const detail = details.get(item.id);
-        if (!detail || done.has(item.id)) throw new SpaceError(400, '待办正文与详情需使用相同且唯一的条目 id');
-        const changed = writesBlocks && typeof item.done === 'boolean' && item.done !== oldFlags.get(item.id);
-        const flag = changed ? item.done : detail.done ?? false;
-        if (typeof flag !== 'boolean') throw new SpaceError(400, '待办详情的 done 需要布尔值');
-        done.set(item.id, flag);
-    }
-    const withFlag = item => done.has(item?.id) ? { ...item, done: done.get(item.id) } : item;
-    return {
-        blocks: blocks.map(block => todoList(block) ? { ...block, items: block.items.map(withFlag) } : block),
-        data: checkRich('TodoCard', withTodoItems(data, items.map(withFlag))).data,
-    };
-}
-
 // Keep execution reports independent of display edits, including reports echoing an older record.
 const executionKeys = ['status', 'run_id', 'updated_at'];
 function taskBody(data) {
@@ -206,12 +125,13 @@ function taskBody(data) {
     return body;
 }
 
-function panelTaskReport(card, input) {
+function taskReport(card, input) {
     const data = input.data;
-    if (!card.refresh || card.kind !== 'task' || !data || typeof data !== 'object' || Array.isArray(data)) return input;
+    if ((!card.refresh && card.type !== 'TodoCard') || card.kind !== 'task' || !data || typeof data !== 'object' || Array.isArray(data)) return input;
     const state = Object.fromEntries(executionKeys.filter(key => Object.hasOwn(data, key)).map(key => [key, data[key]]));
     if (!Object.keys(state).length) return input;
     const onlyState = !Object.keys(taskBody(data)).length;
+    if (!onlyState && card.type === 'TodoCard') return input;
     if (!onlyState && !Object.keys(state).some(key => state[key] !== card.data?.[key])) return input;
     const base = Object.hasOwn(state, 'status') ? taskBody(card.data) : card.data;
     return { ...input, data: { ...base, ...state } };
@@ -226,58 +146,7 @@ function checkPanelBodyWrite(card, { type, data, blocks }, restoring = false) {
         throw new SpaceError(403, '自动更新的面板不能直接勾选，请告诉助手或改数据来源');
 }
 
-// A shortened checkbox echo is not a replacement for the saved rich record.
-function todoUpdateData(card, blocks, data) {
-    const savedItems = card.data?.record?.displayProps?.items;
-    const sentItems = data?.record?.displayProps?.items;
-    if (!Array.isArray(savedItems) || !Array.isArray(sentItems)) return data;
-    const sent = new Map(sentItems.map(item => [item?.id, item]));
-    const saved = new Map(savedItems.map(item => [item?.id, item]));
-    const missingFields = (previous, next) => Object.keys(previous).some(key => !Object.hasOwn(next, key));
-    let shortened = missingFields(card.data, data) || missingFields(card.data.record, data.record) ||
-        missingFields(card.data.record.displayProps, data.record.displayProps);
-    const projected = card.blocks.map((block, i) => {
-        if (block.type !== 'list' || block.ordered) return block;
-        return { ...block, items: block.items.map((item, j) => {
-            const detail = sent.get(item.id);
-            const full = saved.get(item.id);
-            if (!detail || (full && (missingFields(full, detail) ||
-                (detail.text === item.title && detail.text !== full.text)))) shortened = true;
-            return { ...item, done: blocks[i]?.items?.[j]?.done };
-        }) };
-    });
-    if (!shortened || !isDeepStrictEqual(projected, blocks)) return data;
-    const items = identifyLegacyItems(savedItems, todoRows(card.blocks)).map(item => {
-        const flag = sent.get(item?.id)?.done;
-        return typeof flag === 'boolean' ? { ...item, done: flag } : item;
-    });
-    return withTodoItems(card.data, items);
-}
-
-function refreshedTodoItems(items, previous, next) {
-    if (isDeepStrictEqual(previous, next)) return items;
-    const details = identifyLegacyItems(items, previous);
-    const old = matchTodoItems(previous, details);
-    const current = matchTodoItems(next, details);
-    const updates = new Map();
-    const visible = next.map((row, i) => {
-        const detail = current[i];
-        const textKey = detail?.title !== undefined && detail.text === undefined ? 'title' : 'text';
-        const item = { ...detail, ...(row.id && { id: row.id }), done: row.done === true,
-            [textKey]: detailTitle(detail) === row.title ? detail[textKey] : row.title };
-        if (detail) updates.set(detail, item);
-        return item;
-    });
-    if (updates.size === next.length && old.length === current.length && old.every((item, i) => item === current[i]))
-        return details.map(item => updates.get(item) ?? item);
-    const projected = new Set([...old, ...current]);
-    const oldIds = new Set(previous.filter(row => row.id).map(row => row.id));
-    const oldTitles = new Set(previous.filter(row => !row.id).map(row => row.title));
-    const hidden = details.filter(item => !projected.has(item) && !oldIds.has(item?.id) && !oldTitles.has(detailTitle(item)));
-    return [...visible, ...hidden];
-}
-
-export async function openCards(store, publish, now, validateMemoryFile) {
+export async function openCards(store, publish, now, panelHost) {
     // Purged rows keep their ID, version and conversation scope for delta replay.
     const rows = new Map();
     let version = 0;
@@ -309,13 +178,12 @@ export async function openCards(store, publish, now, validateMemoryFile) {
         const at = now();
         const { type, data, icon, pinned = kind === 'pinned', saved = kind === 'doc', sources, buttons, refresh = null } = { ...previous, ...fields };
         const refreshAgentId = sourceAgent(input, previous, agentId);
-        const blocks = cardBlocks(input.blocks, kind, { type, refresh, data });
+        const blocks = cardBlocks(input.blocks === undefined && type === 'TodoCard' ? previous?.blocks : input.blocks, kind, { type, refresh, data });
         if (previous?.refresh && refresh)
             checkPanelBodyWrite(previous, { blocks: JSON.parse(JSON.stringify(blocks)), type, data }, true);
         return {
             id: previous?.id ?? 'c_' + randomBytes(9).toString('base64url'), projectId: null, kind,
-            title: titleOf(input.title), icon, type, pinned, saved,
-            ...(type === 'TodoCard' && !refresh ? syncTodo(data, blocks, previous?.blocks ?? [], true) : { data, blocks }),
+            title: titleOf(input.title), icon, type, pinned, saved, data, blocks,
             sources, buttons, refresh, refreshAgentId,
             refreshSince: refresh ? at : undefined,
             stale: null, status: 'active', origin: { app, ref: ref ?? null },
@@ -335,7 +203,7 @@ export async function openCards(store, publish, now, validateMemoryFile) {
         if (input.expectedVersion !== undefined && input.expectedVersion !== card.version)
             throw new SpaceError(409, '卡片已被别处改过，请按最新版本再改', outward(card));
         if (action === 'delete') return { ...card, status: 'deleted', updatedAt: now() };
-        input = panelTaskReport(card, input);
+        input = taskReport(card, input);
         checkPanelBodyWrite(card, input);
         const patch = checkedFields(input, card, isOwner);
         if (input.title !== undefined) patch.title = titleOf(input.title);
@@ -344,16 +212,11 @@ export async function openCards(store, publish, now, validateMemoryFile) {
             patch.status = input.status;
         }
         const next = { ...card, ...patch };
-        if (card.refresh && patch.refresh === null && next.type === 'TodoCard') {
-            Object.assign(patch, unlockTodo(next));
-            Object.assign(next, patch);
-        }
-        if (input.blocks !== undefined || input.type !== undefined)
-            patch.blocks = cardBlocks(input.blocks === undefined ? next.blocks : input.blocks, card.kind, next);
-        if (!next.refresh && next.type === 'TodoCard' && (input.blocks !== undefined || input.type !== undefined || input.data !== undefined)) {
-            const data = input.data !== undefined && input.blocks !== undefined && card.type === 'TodoCard'
-                ? todoUpdateData(card, JSON.parse(JSON.stringify(patch.blocks)), next.data) : next.data;
-            Object.assign(patch, syncTodo(data, patch.blocks ?? card.blocks, card.blocks, input.blocks !== undefined));
+        const replacesBlocks = input.blocks !== undefined || input.type !== undefined;
+        if (replacesBlocks || (next.type === 'TodoCard' && input.data !== undefined)) {
+            const previousBlocks = card.type === 'TodoCard' && next.type !== card.type ? outward(card).blocks : card.blocks;
+            const blocks = cardBlocks(input.blocks === undefined ? previousBlocks : input.blocks, card.kind, next);
+            if (replacesBlocks) patch.blocks = blocks;
         }
         if (!Object.keys(patch).length) return card;
         const at = now();
@@ -407,12 +270,14 @@ export async function openCards(store, publish, now, validateMemoryFile) {
                 const isOwner = checkAuthority();
                 if (mainOnly && (!isMainCard(input) || !isMainCard(rows.get(input.id))))
                     throw new SpaceError(404, '卡片不存在');
+                if (input.refresh?.source?.type === 'memory_file' && !agentId)
+                    agentId = await panelHost.defaultAgentId();
                 const card = action === 'create' ? make(input, app, agentId, previous, isOwner)
                     : change(action, input, { agentId, isOwner });
                 if (!card) return null;
                 if (rows.get(card.id) === card) return card;
                 if (card.refresh?.source?.type === 'memory_file' && (action === 'create' || input.refresh?.source !== undefined))
-                    await validateMemoryFile(card.refresh.source.ref, card.refreshAgentId);
+                    await panelHost.validateMemoryFile(card.refresh.source.ref, card.refreshAgentId);
                 const directSend = action !== 'delete' && input.buttons !== undefined && card.buttons.some(b => b.kind === 'prompt' && !b.compose);
                 return commit(card, () => checkAuthority(directSend));
             });
@@ -431,22 +296,29 @@ export async function openCards(store, publish, now, validateMemoryFile) {
             return card;
         },
         prepareRefresh(card, input) {
-            if (!input || !Array.isArray(input.blocks) || Object.keys(input).some(key => !['title', 'blocks'].includes(key)))
-                throw new SpaceError(400, '刷新需要完整的 blocks 和可选的 title');
+            const todo = card.type === 'TodoCard';
+            const allowed = todo ? ['title', 'items', 'blocks'] : ['title', 'blocks'];
+            if (!input || !Array.isArray(todo ? input.items : input.blocks) || Object.keys(input).some(key => !allowed.includes(key)))
+                throw new SpaceError(400, todo ? '待办刷新需要完整的 items' : '刷新需要完整的 blocks 和可选的 title');
             const title = input.title === undefined ? card.title : titleOf(input.title);
-            const blocks = JSON.parse(JSON.stringify(cardBlocks(input.blocks, card.kind, card)));
-            if (isDeepStrictEqual(blocks, card.blocks)) return title === card.title ? null : { title };
-            const patch = { title, blocks };
-            const props = card.data?.record?.displayProps;
-            const hasTodoItems = card.type === 'TodoCard' && Array.isArray(props?.items);
-            if (!hasTodoItems && !Array.isArray(props?.blocks)) return patch;
-            const displayProps = { ...props };
-            if (Array.isArray(props.blocks)) displayProps.blocks = blocks;
-            if (hasTodoItems)
-                displayProps.items = refreshedTodoItems(props.items, todoRows(card.blocks), todoRows(blocks));
-            if (!isDeepStrictEqual(displayProps, props))
-                patch.data = checkRich(card.type, { ...card.data, record: { ...card.data.record, displayProps } }).data;
-            return patch;
+            const patch = title === card.title ? {} : { title };
+            let data = card.data;
+            if (todo) {
+                const { record } = data;
+                const previous = new Map(record.displayProps.items.map(item => [item.id, item]));
+                // Refresh owns the source text and flags. Keep other detail fields of retained IDs.
+                const items = input.items.map(item => {
+                    if (typeof item?.text !== 'string' || typeof item.done !== 'boolean')
+                        throw new SpaceError(400, '来源待办需要全文和勾选状态');
+                    return { ...previous.get(item.id), ...item };
+                });
+                data = checkRich(card.type, { ...data, record: { ...record, displayProps: { ...record.displayProps, items } } }).data;
+                if (!isDeepStrictEqual(data, card.data)) patch.data = data;
+            }
+            const blocks = cardBlocks(input.blocks === undefined ? card.blocks : input.blocks, card.kind, { ...card, data });
+            const normalized = JSON.parse(JSON.stringify(blocks));
+            if (!isDeepStrictEqual(normalized, card.blocks)) patch.blocks = normalized;
+            return Object.keys(patch).length ? patch : null;
         },
         finishRefresh(card, content, refreshStatus, hash, assertCurrent, refreshError) {
             return queue.run(async () => {

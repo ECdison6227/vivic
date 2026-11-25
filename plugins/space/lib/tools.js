@@ -15,7 +15,7 @@ export const cardBlockSchema = {
             aside: string('sentence 底部的小字备注'), empty: string('list 没有条目时显示的文字，此时 items 传 []'),
             items: {
                 type: 'array', items: { type: 'object', additionalProperties: true },
-                description: 'stats 用 label/value，可加 suffix（如「当前」）。countdown 用 label/date，progress 用 label/value（0～100），stages 用 label/state（done/current/todo/blocked）。list 用 title 和可选的布尔值 done，普通 TodoCard 的勾选项与详情共用同一 id，可加 value（右侧状态或数值）、lines（灰色副行文字数组）、day（YYYY-MM-DD）、url（点击打开）。links 用 title/url。',
+                description: 'stats 用 label/value，可加 suffix（如「当前」）。countdown 用 label/date，progress 用 label/value（0～100），stages 用 label/state（done/current/todo/blocked）。list 用 title 和可选的布尔值 done，可加 value（右侧状态或数值）、lines（灰色副行文字数组）、day（YYYY-MM-DD）、url（点击打开）。links 用 title/url。',
             },
             columns: { type: 'array', items: { type: 'string' } },
             rows: { type: 'array', items: { anyOf: [
@@ -37,7 +37,7 @@ export function registerSpaceTools(api, getSpace) {
             },
         };
     }
-    const card = context => tool('vivic_card', '大屏卡片', '新建、更新或软删除 Vivic 卡片。建首页面板前，先从对话确认 subject（看什么、读哪份数据）、use（怎么用）、rhythm（多久更新），缺哪项就先问，不要猜。确认后先单独回复「在建」，再用 kind=pinned、title 和 blocks 创建；工具成功后另发回执，说明已上首页和何时、怎样更新。更新、关闭需 id，关闭用 delete。设了 refresh 的面板正文只读，清单由来源决定。改完面板所读的数据后，用 vivic_panel_refresh 立即刷新。',
+    const card = context => tool('vivic_card', '大屏卡片', '新建、更新或软删除 Vivic 卡片。建首页面板前，先从对话确认 subject（看什么、读哪份数据）、use（怎么用）、rhythm（多久更新），缺哪项就先问，不要猜。确认后先单独回复「在建」，再用 kind=pinned 和 title 创建，正文一般用 blocks，TodoCard 用 data；工具成功后另发回执，说明已上首页和何时、怎样更新。更新、关闭需 id，关闭用 delete。设了 refresh 的面板正文只读，清单由来源决定。改完面板所读的数据后，用 vivic_panel_refresh 立即刷新。',
         object({
             action: choice(['create', 'update', 'delete'], '操作'), id: string('要更新或删除的卡片 id'),
             kind: choice(['reply', 'task', 'pinned', 'doc'], '新建卡片的种类，默认 reply'), title: string('卡片标题'), blocks: cardBlockSchema,
@@ -56,7 +56,7 @@ export function registerSpaceTools(api, getSpace) {
                 use: string('用户怎样使用面板，例如「只看一眼」'),
             }), { type: 'null' }], description: '首次设置须提供 rhythm、timezone、source、use。已有设定只传要改的字段。只有所有者能设置来源、用途或传 null 移除设定，其他人只能改 rhythm、at、timezone。' },
             icon: nullableString('图标名称，传 null 可清除'), type: nullableString('富卡片类型，例如 TodoCard，传 null 可清除'),
-            data: { description: '普通创建或修改时原样保存的富卡片 JSON，与 type 一起使用。自动刷新只能提交 blocks 和可选 title。task 完成时传 status: done，可用 updated_at 指定完成时间（毫秒）、run_id 标识本次执行。每次新完成后一天归档。', anyOf: [
+            data: { description: '富卡片 JSON。TodoCard 在 data.record.displayProps.items 中写完整待办数组，每项含唯一 id、全文 text、布尔值 done。正文清单由服务端生成。task 完成时传 status: done，可用 updated_at 指定完成时间（毫秒）、run_id 标识本次执行。每次新完成后一天归档。', anyOf: [
                 { type: 'object', additionalProperties: true }, { type: 'array', items: {} },
                 { type: 'string' }, { type: 'number' }, { type: 'boolean' }, { type: 'null' },
             ] },

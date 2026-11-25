@@ -1,6 +1,11 @@
 --- a/apps/android/app/src/main/java/ai/openclaw/app/vivic/cards/VivicCardModels.kt
 +++ b/apps/android/app/src/main/java/ai/openclaw/app/vivic/cards/VivicCardModels.kt
-@@ -320,8 +320,10 @@
+@@ -317,11 +317,15 @@
+   val icon: String? = null,
+   val blocks: List<VivicCardBlock> = emptyList(),
+   val rawBlocks: JsonArray = JsonArray(emptyList()),
++  val type: String? = null,
++  val data: JsonObject? = null,
    val sources: List<VivicCardSource> = emptyList(),
    val buttons: List<VivicCardButton> = emptyList(),
    val refresh: VivicCardRefresh? = null,
@@ -11,7 +16,12 @@
    val pinned: Boolean = false,
    val saved: Boolean = false,
    val status: VivicCardStatus = VivicCardStatus.Active,
-@@ -395,7 +397,9 @@
+@@ -392,10 +396,14 @@
+       icon = obj["icon"].asStringFlexible()?.trim()?.takeIf(String::isNotEmpty),
+       blocks = blocks,
+       rawBlocks = rawBlocks,
++      type = obj["type"].asStringFlexible(),
++      data = obj["data"] as? JsonObject,
        sources = sources,
        buttons = buttons,
        refresh = refresh,
@@ -22,7 +32,7 @@
        refreshedAt = refreshedAt,
        pinned = obj["pinned"].asBooleanFlexible() == true,
        saved = obj["saved"].asBooleanFlexible() == true,
-@@ -990,12 +994,19 @@
+@@ -990,12 +998,19 @@
  }
 
  /**
@@ -43,7 +53,7 @@
  ): String {
    if (timestampMillis <= 0L) return ""
    val target = Instant.ofEpochMilli(timestampMillis).atZone(zone)
-@@ -1005,10 +1016,24 @@
+@@ -1005,10 +1020,24 @@
    val timeText = "$hh:$mm"
    val targetDate = target.toLocalDate()
    return when {
@@ -144,14 +154,58 @@
              }
 --- a/apps/android/app/src/main/java/ai/openclaw/app/vivic/cards/VivicCardsStore.kt
 +++ b/apps/android/app/src/main/java/ai/openclaw/app/vivic/cards/VivicCardsStore.kt
-@@ -200,6 +200,7 @@
+@@ -39,6 +39,7 @@
+   val status: VivicCardStatus? = null,
+   val title: String? = null,
+   val blocks: JsonArray? = null,
++  val data: JsonObject? = null,
+   val expectedVersion: Long? = null,
+ )
+
+@@ -200,14 +201,27 @@
      itemIndex: Int,
      done: Boolean,
    ) {
+-    val updatedBlocks = withChecklistItemToggled(card, blockIndex, itemIndex, done)
+-    patchCard(
+-      VivicCardPatchRequest(
+-        id = card.id,
+-        blocks = updatedBlocks,
+-        expectedVersion = card.version,
+-      ),
+-    )
 +    if (card.readonlyChecklist) return
-     val updatedBlocks = withChecklistItemToggled(card, blockIndex, itemIndex, done)
-     patchCard(
-       VivicCardPatchRequest(
++    val request = VivicCardPatchRequest(id = card.id, expectedVersion = card.version)
++    if (card.type == "TodoCard") {
++      val list = card.blocks.getOrNull(blockIndex) as? VivicCardBlock.ListBlock ?: return
++      val row = list.items.getOrNull(itemIndex) ?: return
++      if (!isVivicListItemCheckable(list.ordered, row)) return
++      val id = row.id ?: return
++      val data = card.data ?: return
++      val record = data["record"] as? JsonObject ?: return
++      val props = record["displayProps"] as? JsonObject ?: return
++      val items = props["items"] as? JsonArray ?: return
++      val index = items.indexOfFirst { (it as? JsonObject)?.get("id") == JsonPrimitive(id) }
++      val item = items.getOrNull(index) as? JsonObject ?: return
++      val updated = items.toMutableList()
++      updated[index] = JsonObject(item + ("done" to JsonPrimitive(done)))
++      val updatedProps = JsonObject(props + ("items" to JsonArray(updated)))
++      val updatedRecord = JsonObject(record + ("displayProps" to updatedProps))
++      patchCard(request.copy(data = JsonObject(data + ("record" to updatedRecord))))
++    } else {
++      patchCard(request.copy(blocks = withChecklistItemToggled(card, blockIndex, itemIndex, done)))
++    }
+   }
+
+   fun deleteCard(card: VivicCard) {
+@@ -231,6 +245,7 @@
+           request.status?.let { put("status", JsonPrimitive(it.wireValue)) }
+           request.title?.let { put("title", JsonPrimitive(it)) }
+           request.blocks?.let { put("blocks", it) }
++          request.data?.let { put("data", it) }
+           request.expectedVersion?.let { put("expectedVersion", JsonPrimitive(it)) }
+         }.toString()
+       val result =
 --- a/apps/android/app/src/test/java/ai/openclaw/app/vivic/cards/VivicCardsTest.kt
 +++ b/apps/android/app/src/test/java/ai/openclaw/app/vivic/cards/VivicCardsTest.kt
 @@ -124,7 +124,7 @@
@@ -176,7 +230,39 @@
        // Live changed event triggers incremental since=3 fetch and processes removed=["c1"]
        store.onCardsChangedEvent("""{"id":"c2","version":5}""")
        storeScope.advanceUntilIdle()
-@@ -247,6 +253,7 @@
+@@ -213,6 +219,31 @@
+     }
+
+   @Test
++  fun todoToggleWritesOnlyTheVersionedDetailById() = runTest {
++    val data = """{"status":"running","run_id":"run","record":{"displayProps":{"items":[{"id":"b","text":"另一项","done":true},{"id":"a","text":"完整待办内容","done":false,"assignee":"小张"}]}}}"""
++    val card = VivicCardJsonParser.parseCard(json.parseToJsonElement(
++      """{"id":"todo","type":"TodoCard","version":8,"data":$data,"blocks":[{"type":"list","items":[{"id":"a","title":"简称","done":false}]}]}""",
++    ))!!
++    val calls = mutableListOf<String?>()
++    val store = VivicCardsStore(
++      scope = this,
++      isConnected = { true },
++      requestDetailed = { method, params, _ ->
++        assertEquals(VIVIC_CARDS_PATCH_METHOD, method)
++        calls.add(params)
++        GatewaySession.RpcResult(ok = true, payloadJson = """{"card":{"id":"todo","version":9}}""", error = null)
++      },
++    )
++    store.toggleChecklistItem(card, blockIndex = 0, itemIndex = 0, done = true)
++    advanceUntilIdle()
++    val expected = data.replace("\"done\":false", "\"done\":true")
++    assertEquals(
++      json.parseToJsonElement("""{"id":"todo","expectedVersion":8,"data":$expected}"""),
++      json.parseToJsonElement(calls.single()!!),
++    )
++  }
++
++  @Test
+   fun checklistOnlyDrawsAndTogglesItemsWithExplicitDoneField() {
+     val payload =
+       """
+@@ -247,6 +278,7 @@
      assertNotNull(card)
      card!!
 
@@ -184,7 +270,7 @@
      val unorderedBlock = card.blocks[0] as VivicCardBlock.ListBlock
      assertTrue(isVivicListItemCheckable(ordered = false, item = unorderedBlock.items[0]))
      assertTrue(isVivicListItemCheckable(ordered = false, item = unorderedBlock.items[1]))
-@@ -310,6 +317,7 @@
+@@ -310,6 +342,7 @@
          },
          "refreshStatus": "needs_reconnect",
          "refreshedAt": "2026-11-24T00:00:00Z",
@@ -192,7 +278,7 @@
          "blocks": [
            {
              "type": "sentence",
-@@ -391,7 +399,13 @@
+@@ -391,7 +424,13 @@
 
      val zone = ZoneId.of("Asia/Shanghai")
      val now = Instant.parse("2026-11-24T04:00:00Z").toEpochMilli() // 2026-11-24 12:00 +08

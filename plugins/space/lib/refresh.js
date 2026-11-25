@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { parts } from './blocks.js';
-import { SpaceError } from './errors.js';
+import { MissingSourceAgentError, SpaceError } from './errors.js';
 
 const minute = 60_000;
 function dailySlot(p, scheduledMinute) {
@@ -54,6 +54,7 @@ export function createPanelRefresh(cards, host, now) {
         const card = cards.panel(id);
         let hash = card.refreshHash, content, refreshError, status = 'ok';
         try {
+            if (card.refresh.source.type === 'memory_file' && !card.refreshAgentId) throw new MissingSourceAgentError();
             const agentId = card.refreshAgentId ?? await host.defaultAgentId();
             const source = await host.readSource(card.refresh.source, agentId, signal);
             signal.throwIfAborted();
@@ -64,13 +65,16 @@ export function createPanelRefresh(cards, host, now) {
                     if (cards.panel(id) !== card) throw new SpaceError(409, '面板已被改动');
                 };
                 const response = await host.renderPanel({ agentId, title: card.title, use: card.refresh.use,
-                    content: source.toString('utf8'), signal, assertCurrent });
+                    content: source.toString('utf8'), todo: card.type === 'TodoCard', signal, assertCurrent });
                 assertCurrent();
                 content = cards.prepareRefresh(card, JSON.parse(response));
                 hash = digest;
             }
         } catch (error) {
-            if (error?.code === 'LLM_COMPLETION_NOT_AUTHORIZED') {
+            if (error instanceof MissingSourceAgentError) {
+                status = 'failed';
+                refreshError = error.message;
+            } else if (error?.code === 'LLM_COMPLETION_NOT_AUTHORIZED') {
                 status = 'failed';
                 refreshError = /allowlist/i.test(error.message)
                     ? '刷新模型不在网关的模型许可名单内'

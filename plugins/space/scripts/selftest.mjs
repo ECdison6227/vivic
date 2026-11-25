@@ -33,6 +33,7 @@ const config = { agents: { defaults: { systemAgent: { agentId: 'main' } }, entri
     main: {}, planner: { utilityModel: { primary: 'local/panel' } }, writer: {},
 } } };
 const agentScope = {
+    listAgentIds: cfg => Object.keys(cfg.agents.entries),
     resolveAgentConfig: (cfg, id) => cfg.agents.entries[id],
     tryResolveDefaultAgentId: () => 'main',
     resolveDefaultAgentId: () => 'main',
@@ -47,8 +48,9 @@ const pluginApi = {
     },
     registerTool(tool, options) { tools.set(options?.name ?? tool.name, tool); },
     runtime: {
+        config: { current: () => config },
         state: { openKeyedStoreV2: ({ namespace }) => stores[namespace] },
-        agent: { resolveAgentTimeoutMs: () => 30_000, resolveAgentWorkspaceDir: () => directory },
+        agent: { resolveAgentTimeoutMs: () => 30_000, resolveAgentWorkspaceDir: (cfg, id) => cfg.agents.entries[id]?.workspace ?? directory },
         llm: { complete(params) {
             if (params.model && params.model !== 'local/panel') throw Object.assign(
                 new Error('Plugin LLM completion model is not allowlisted for completions'), { code: 'LLM_COMPLETION_NOT_AUTHORIZED' });
@@ -57,9 +59,10 @@ const pluginApi = {
         subagent: { run(params) { history.push(params); throw new Error('不应创建刷新会话'); } },
     },
 };
-const getSpace = registerSpaceGateway(pluginApi, clock, (api, ctx) => ({
-    ...createRefreshHost(api, ctx, () => agentScope), readSource: (...args) => onRead(...args),
-}));
+const getSpace = registerSpaceGateway(pluginApi, clock, api => {
+    const host = createRefreshHost(api, () => agentScope);
+    return { ...host, readSource: (...args) => (onRead ?? host.readSource)(...args) };
+});
 registerSpaceTools(pluginApi, getSpace);
 async function useTool(name, input, context = {}) {
     const registered = tools.get(name);
@@ -385,7 +388,7 @@ async function testMemoryBoundary() {
     const workspace = await mkdtemp(join(directory, 'workspace-'));
     await mkdir(join(workspace, 'memory'));
     await writeFile(join(workspace, 'private.md'), '工作区其他文件');
-    const host = createRefreshHost({ runtime: { agent: { resolveAgentWorkspaceDir: () => workspace } } }, {});
+    const host = createRefreshHost({ runtime: { ...pluginApi.runtime, agent: { resolveAgentWorkspaceDir: () => workspace } } }, () => agentScope);
     const read = ref => host.readSource({ type: 'memory_file', ref }, 'main');
     // The read boundary also applies to pre-existing rows that bypass today's write validation.
     await assert.rejects(read('private.md'), /memory\//);
@@ -396,8 +399,53 @@ async function testMemoryBoundary() {
     await assert.rejects(read('memory/dir-link/private.md'), /memory\//);
     const linkedWorkspace = await mkdtemp(join(directory, 'workspace-'));
     await symlink(workspace, join(linkedWorkspace, 'memory'));
-    const linked = createRefreshHost({ runtime: { agent: { resolveAgentWorkspaceDir: () => linkedWorkspace } } }, {});
+    const linked = createRefreshHost({ runtime: { ...pluginApi.runtime, agent: { resolveAgentWorkspaceDir: () => linkedWorkspace } } }, () => agentScope);
     await assert.rejects(linked.readSource({ type: 'memory_file', ref: 'memory/private.md' }, 'main'), /memory\//);
+}
+
+async function testFileSourceBinding() {
+    const source = refresh.source;
+    const writer = await mkdtemp(join(directory, 'writer-'));
+    await mkdir(join(writer, 'memory'));
+    await writeFile(join(writer, source.ref), '乙的同名文件');
+    config.agents.entries.writer.workspace = writer;
+    const { card } = await rpc('create', { kind: 'pinned', title: '文件归属', blocks: panelBlocks,
+        refresh: { ...refresh, rhythm: 'none' } }, owner);
+    const stored = () => stores.cards.entries().find(row => row.key === card.id).value;
+    const check = () => useTool('vivic_panel_refresh', { id: card.id });
+    assert.equal(stored().refreshAgentId, 'main');
+    await assert.rejects(useTool('vivic_card', { action: 'update', id: card.id, refresh: { source } },
+        { agentId: 'missing', senderIsOwner: true }), { status: 400, message: /助手不存在/ });
+    assert.equal(stored().version, card.version);
+    config.agents.defaults.systemAgent.agentId = 'writer';
+    await stop();
+    await start();
+    const read = ({ ref }, id) => readFile(join(pluginApi.runtime.agent.resolveAgentWorkspaceDir(config, id), ref));
+    onRead = read;
+    onComplete = ({ messages }) => modelText(JSON.stringify({ blocks: [{ type: 'text', text: JSON.parse(messages[0].content).content }] }));
+    assert.equal((await check()).refreshStatus, 'ok');
+    assert.equal(stored().blocks[0].text, await readFile(join(directory, source.ref), 'utf8'));
+    const before = stored();
+    const main = config.agents.entries.main;
+    delete config.agents.entries.main;
+    onRead = undefined; // Exercise the production roster check before resolving any workspace.
+    const failure = await check();
+    assert.equal(failure.refreshStatus, 'failed');
+    assert.match(failure.refreshError, /绑定的助手不存在/);
+    assert.equal(stored().refreshError, failure.refreshError);
+    assert.deepEqual(stored().blocks, before.blocks);
+    assert.equal(stored().refreshHash, before.refreshHash);
+    assert.equal(stored().refreshedAt, before.refreshedAt);
+    await rpc('patch', { id: card.id, refresh: { source } }, owner);
+    assert.equal(stored().refreshAgentId, 'writer');
+    assert.ok(!stored().refreshHash);
+    onRead = read;
+    assert.equal((await check()).refreshStatus, 'ok');
+    assert.equal(stored().blocks[0].text, '乙的同名文件');
+    config.agents.entries.main = main;
+    config.agents.defaults.systemAgent.agentId = 'main';
+    delete config.agents.entries.writer.workspace;
+    await rpc('delete', { id: card.id });
 }
 
 async function testPanelWriteAuthority() {
@@ -637,173 +685,107 @@ async function testRefreshEngine() {
 }
 
 async function testChecklistWrites() {
-    const list = items => [{ type: 'list', items }];
     const fullText = '需要保留的待办说明'.repeat(10);
-    const blocks = list([{ id: 'a', title: fullText, done: false }, { id: 'b', title: '另一项', done: false }]);
-    const details = { status: 'done', run_id: 'run-1', record: { layout: { width: 400 }, displayProps: {
-        title: '待办详情', items: [
-            { id: 'b', text: '另一项', done: false, day: '2028-01-02' },
-            { id: 'a', text: fullText, done: false, assignee: '小张' },
-        ],
-    } } };
-    const base = { kind: 'task', title: '待办', type: 'TodoCard', pinned: true, data: details, blocks };
+    const a = { id: 'a', text: fullText, done: false, note: '旧备注', assignee: '小张' };
+    const b = { id: 'b', text: '另一项', done: true, day: '2028-01-02' };
+    const detail = items => ({ status: 'running', run_id: 'run-1',
+        record: { layout: { width: 400 }, displayProps: { title: '待办详情', items } } });
+    const base = { kind: 'task', title: '待办', type: 'TodoCard', pinned: true, data: detail([a, b]) };
     const { id } = await useTool('vivic_card', { action: 'create', ...base });
-    const read = async id => (await rpc('list')).cards.find(row => row.id === id);
-    const todo = await read(id);
-    assert.equal(todo.blocks[0].items[0].title.length, 40);
-    const toggled = structuredClone(todo.blocks);
-    toggled[0].items[0].done = true;
-    const revised = structuredClone(details);
-    revised.record.displayProps.items[1].done = true;
-    const { card: checked } = await rpc('patch', { id, blocks: toggled, expectedVersion: todo.version });
-    assert.deepEqual(checked.data, revised);
-    assert.equal(checked.expiresAt, todo.expiresAt);
-    // A phone can echo its shortened title or omit other detail fields. A checkbox writes only done.
-    const echo = { record: { displayProps: { items: [{ id: 'a', text: todo.blocks[0].items[0].title, done: false }] } } };
-    for (let attempt = 0; attempt < 2; attempt++)
-        await useTool('vivic_card', { action: 'update', id, blocks: todo.blocks, data: echo });
+    const read = async () => (await rpc('list')).cards.find(row => row.id === id);
+    const stored = () => stores.cards.entries().find(row => row.key === id).value;
+    const initial = await read();
+    const projected = [{ type: 'list', items: [
+        { id: 'a', title: fullText.slice(0, 39) + '…', done: false, note: a.note },
+        { id: 'b', title: b.text, done: true, day: b.day },
+    ] }];
+    assert.deepEqual(initial.blocks, projected);
+    assert.deepEqual(stored().blocks, []);
+    assert.deepEqual(stored().data, base.data);
+    const { token } = await post('/space/api/display/pair/redeem', { invite: space.createInvite({}).invite });
+    const stream = await events('/space/api/cards/stream?since=' + initial.version, token);
+    await stream('ready');
+
+    for (const data of [null, detail([a, a]), detail([{ ...a, id: '!' }]), detail([{ text: '无编号', done: false }]),
+        detail([{ ...a, done: 'false' }]), detail([{ ...a, text: ' ' }]),
+        { record: { displayProps: { items: [a], blocks: projected } } }])
+        await rpc('patch', { id, data }, paired, 400);
+    await rpc('patch', { id, blocks: projected }, paired, 400);
+    assert.equal(stored().version, initial.version);
+
+    const checked = detail([{ ...a, done: true }, b]);
+    const { card } = await rpc('patch', { id, data: checked, expectedVersion: initial.version });
+    assert.deepEqual(card.data, checked);
+    assert.deepEqual(card.blocks[0].items.map(i => i.done), [true, true]);
+    assert.deepEqual(await stream('card'), card);
+    assert.deepEqual((await rpc('patch', { id, data: base.data, expectedVersion: initial.version }, paired, 409)).card, card);
+
+    const edited = detail([b, { id: a.id, text: fullText + '补充', done: true, assignee: '小李' }]);
+    await useTool('vivic_card', { action: 'update', id, data: edited });
     await stop();
     await start();
-    assert.deepEqual((await read(id)).data, details);
-    const updatedDetail = structuredClone(details);
-    updatedDetail.record.displayProps.items[1].text = fullText + '补充细节';
-    updatedDetail.run_id = 'run-2';
-    await useTool('vivic_card', { action: 'update', id, blocks: toggled, data: updatedDetail });
-    updatedDetail.record.displayProps.items[1].done = true;
-    assert.deepEqual((await read(id)).data, updatedDetail);
+    assert.deepEqual((await read()).data, edited);
+    assert.deepEqual((await read()).blocks[0].items.map(i => i.id), ['b', 'a']);
+    assert.ok(!('note' in (await read()).blocks[0].items[1]));
+    assert.deepEqual(stored().blocks, []);
 
-    const dataOnly = structuredClone(updatedDetail);
-    dataOnly.record.displayProps.items[0].done = true;
-    const { card: fromDetail } = await rpc('patch', { id, data: dataOnly });
-    assert.deepEqual(fromDetail.data, dataOnly);
-    assert.deepEqual(fromDetail.blocks[0].items.map(item => item.done), [true, true]);
-    // B's flag changes only in the detail. A's new explicit checkbox takes precedence.
-    const mixed = structuredClone(fromDetail.blocks);
-    mixed[0].items[0].done = false;
-    const mixedDetail = structuredClone(dataOnly);
-    mixedDetail.record.displayProps.items[0].done = false;
-    const { card: combined } = await rpc('patch', { id, blocks: mixed, data: mixedDetail });
-    assert.deepEqual(combined.blocks[0].items.map(item => item.done), [false, false]);
-    assert.deepEqual(combined.data.record.displayProps.items.map(item => item.done), [false, false]);
-    const noFlags = structuredClone(combined.blocks);
-    for (const item of noFlags[0].items) delete item.done;
-    await useTool('vivic_card', { action: 'update', id, blocks: noFlags, data: dataOnly });
-    assert.deepEqual((await read(id)).blocks, fromDetail.blocks);
-    const missingId = structuredClone(blocks);
-    delete missingId[0].items[0].id;
-    await rpc('create', { ...base, blocks: missingId }, owner, 400);
-    const differentId = structuredClone(blocks);
-    differentId[0].items[0].id = 'different';
-    await rpc('create', { ...base, blocks: differentId }, owner, 400);
-
-    // Boot from previous-format rows with IDs only on the short, reordered projection.
-    const stored = stores.cards.entries().find(row => row.key === id).value;
-    const legacy = structuredClone(stored);
-    for (const item of legacy.data.record.displayProps.items) delete item.id;
-    stores.cards.register(id, legacy);
-    await stop();
-    await start();
-    const legacyToggle = structuredClone(legacy.blocks);
-    legacyToggle[0].items[0].done = false;
-    const { card: migrated } = await rpc('patch', { id, blocks: legacyToggle, expectedVersion: legacy.version });
-    const identified = structuredClone(dataOnly);
-    identified.record.displayProps.items[1].done = false;
-    assert.deepEqual(migrated.data, identified);
-    const ambiguous = structuredClone(legacy);
-    ambiguous.data.record.displayProps.items[0].text = ambiguous.data.record.displayProps.items[1].text;
-    stores.cards.register(id, ambiguous);
-    await stop();
-    await start();
-    await rpc('patch', { id, blocks: legacyToggle }, paired, 400);
-    assert.deepEqual((await read(id)).data, ambiguous.data);
-
-    const ref = 'readonly-todo';
-    const panelData = structuredClone(details);
-    panelData.record.displayProps.blocks = todo.blocks;
-    const { card: panel } = await rpc('create', { ...base, data: panelData, ref, refresh: { ...refresh, rhythm: 'none' } }, owner);
-    const panelId = panel.id;
-    const error = '自动更新的面板不能直接勾选，请告诉助手或改数据来源';
-    for (const patch of [{ blocks: toggled }, { data: revised }, { blocks: toggled, data: revised }]) {
-        for (const client of [owner, paired]) await rpc('patch', { id: panelId, ...patch }, client, 403, undefined, error);
-        await assert.rejects(useTool('vivic_card', { action: 'update', id: panelId, ...patch },
-            { senderIsOwner: true }), { status: 403, message: error });
-    }
-    assert.deepEqual(await read(panelId), panel);
+    const many = Array.from({ length: 13 }, (_, i) => ({ id: 'i' + i, text: '任务' + i, done: false }));
+    const extra = [{ type: 'text', text: '补充说明' }];
+    const { card: grouped } = await rpc('patch', { id, blocks: extra, data: detail(many) });
+    assert.deepEqual(grouped.blocks.slice(0, 2).map(g => g.items.length), [12, 1]);
+    assert.deepEqual(stored().blocks, extra);
+    await rpc('patch', { id, blocks: [], data: detail([]) });
+    assert.deepEqual((await read()).blocks[0].items, []);
+    await rpc('patch', { id, data: edited, refresh: { ...refresh, rhythm: 'none' } }, owner);
+    const panel = await read();
     assert.equal(panel.readonlyChecklist, true);
-    assert.ok(!('readonlyChecklist' in todo));
-
-    await rpc('patch', { id: panelId, data: { ...panelData, run_id: 'run-2' } });
-    const beforeCheck = await read(panelId);
-    onRead = async () => Buffer.from('初次检查');
-    onComplete = () => modelText(JSON.stringify({ title: panel.title, blocks: panel.blocks }));
-    assert.equal((await useTool('vivic_panel_refresh', { id: panelId })).updated, false);
-    const firstCheck = await read(panelId);
-    assert.equal(firstCheck.updatedAt, beforeCheck.updatedAt);
-    assert.deepEqual(firstCheck.data, beforeCheck.data);
-    assert.ok(!('refreshedAt' in firstCheck));
-    assert.equal(firstCheck.refreshCheckedAt, at);
-
-    onRead = async () => Buffer.from('只改标题');
-    onComplete = () => modelText(JSON.stringify({ title: '新标题', blocks: panel.blocks }));
-    assert.equal((await useTool('vivic_panel_refresh', { id: panelId })).updated, true);
-    const retitled = await read(panelId);
-    assert.equal(retitled.title, '新标题');
-    assert.equal(retitled.type, panel.type);
-    assert.deepEqual(retitled.data, beforeCheck.data);
-    assert.deepEqual(retitled.blocks, panel.blocks);
-    const { card: running } = await rpc('patch', { id: panelId, data: { ...panelData, run_id: 'run-3', status: 'running' } });
-    assert.equal(running.expiresAt, null);
-
-    const plus = structuredClone(toggled);
-    plus[0].items.push({ id: 'c', title: '新增事项', done: false });
-    onRead = async () => Buffer.from('勾选并新增');
-    onComplete = () => modelText(JSON.stringify({ blocks: plus }));
-    await useTool('vivic_panel_refresh', { id: panelId });
-    const expanded = await read(panelId);
-    assert.equal(expanded.type, panel.type);
-    assert.deepEqual(expanded.data, { ...running.data, record: { ...panelData.record, displayProps: {
-        ...panelData.record.displayProps, blocks: plus, items: [
-            { ...panelData.record.displayProps.items[1], done: true }, panelData.record.displayProps.items[0],
-            { id: 'c', text: '新增事项', done: false },
-        ],
-    } } });
-    // The producer can echo its old detail with a completion report or send just the new execution.
-    const { card: completed } = await rpc('patch', { id: panelId, data: { ...panelData, run_id: 'run-3', updated_at: at } });
+    for (const patch of [{ blocks: projected }, { data: checked }, { data: { ...checked, status: 'done' } }]) {
+        for (const client of [owner, paired]) await rpc('patch', { id, ...patch }, client, 403);
+        await assert.rejects(useTool('vivic_card', { action: 'update', id, ...patch }, { senderIsOwner: true }), { status: 403 });
+    }
+    const refreshWith = async (source, response) => {
+        onRead = () => Buffer.from(source);
+        onComplete = ({ systemPrompt, messages }) => {
+            assert.deepEqual(Object.keys(JSON.parse(messages[0].content)).sort(), ['content', 'title', 'use']);
+            assert.match(systemPrompt, /完整的 items/);
+            return modelText(JSON.stringify(response));
+        };
+        return useTool('vivic_panel_refresh', { id });
+    };
+    const items = edited.record.displayProps.items;
+    const fromSource = items.map(({ id, text, done }) => ({ id, text, done }));
+    assert.equal((await refreshWith('无变化', { items: fromSource })).updated, false);
+    assert.equal((await refreshWith('只改标题', { title: '新标题', items: fromSource })).updated, true);
+    assert.deepEqual((await read()).data, edited);
+    for (const response of [{ blocks: projected }, { items: [{ id: 'a', title: '简称', done: false }] }])
+        assert.equal((await refreshWith('简称不能覆盖全文', response)).refreshStatus, 'failed');
+    assert.deepEqual((await read()).data, edited);
+    const newItems = [{ id: 'c', text: '新增', done: false }, { ...fromSource[1], done: false }];
+    assert.equal((await refreshWith('更新来源', { items: newItems })).updated, true);
+    const refreshed = await read();
+    assert.deepEqual(refreshed.data, detail([newItems[0], { ...items[1], done: false }]));
+    assert.deepEqual(refreshed.blocks[0].items.map(i => i.id), ['c', 'a']);
+    const snapshot = await get('/space/api/display/state', token);
+    assert.deepEqual(snapshot.cards.find(c => c.id === id), refreshed);
+    assert.deepEqual(stored().blocks, []);
+    const { card: completed } = await rpc('patch', { id, data: { status: 'done', run_id: 'run-2', updated_at: at } });
     assert.equal(completed.expiresAt, at + day);
-    assert.equal(completed.data.status, 'done');
-    assert.deepEqual(completed.data.record, expanded.data.record);
-    const { card: retimed } = await rpc('patch', { id: panelId, data: { updated_at: at + 1 } });
-    assert.deepEqual(retimed.data, { ...completed.data, updated_at: at + 1 });
-    assert.equal(retimed.expiresAt, at + 1 + day);
-    const { card: stateOnly } = await rpc('patch', { id: panelId, data: { status: 'running', run_id: 'run-4' } });
-    assert.deepEqual(stateOnly.data, { record: expanded.data.record, status: 'running', run_id: 'run-4' });
-    assert.equal(stateOnly.expiresAt, null);
+    assert.deepEqual(completed.data.record, refreshed.data.record);
+    const { card: unlocked } = await rpc('patch', { id, refresh: null }, owner);
+    assert.ok(!unlocked.readonlyChecklist);
+    assert.deepEqual(unlocked.data, completed.data);
+    const { card: running } = await rpc('patch', { id, data: { status: 'running', run_id: 'run-3' } });
+    assert.equal(running.expiresAt, null);
+    assert.deepEqual(running.blocks, refreshed.blocks);
 
-    const fresh = list([{ title: '来源中的新待办', done: true }, { title: '来源中的另一项', done: false }]);
-    onRead = async () => Buffer.from('来源中的两项');
-    onComplete = () => modelText(JSON.stringify({ blocks: fresh }));
-    assert.equal((await useTool('vivic_panel_refresh', { id: panelId })).updated, true);
-    const replaced = await read(panelId);
-    assert.deepEqual(replaced.blocks, fresh);
-    assert.deepEqual(replaced.data, { ...stateOnly.data, record: { ...panelData.record, displayProps: {
-        ...panelData.record.displayProps, blocks: fresh, items: fresh[0].items.map(({ title: text, done }) => ({ text, done })),
-    } } });
-    assert.equal(replaced.expiresAt, null);
-    assert.equal(replaced.readonlyChecklist, true);
-    await rpc('delete', { id: panelId });
-    await rpc('create', { ...base, ref, blocks: toggled }, paired, 403, undefined, error);
-    const { card: restored } = await rpc('create', { kind: 'task', ref, title: '恢复', blocks: fresh });
-    assert.deepEqual(restored.blocks, fresh);
-    assert.equal(restored.readonlyChecklist, true);
-    const { card: unlocked } = await rpc('patch', { id: panelId, refresh: null }, owner);
-    assert.ok(!('readonlyChecklist' in unlocked));
-    const unlockedDetail = structuredClone(unlocked.data);
-    unlockedDetail.record.displayProps.items[0].done = false;
-    const { card: edited } = await rpc('patch', { id: panelId, data: unlockedDetail });
-    assert.equal(edited.blocks[0].items[0].done, false);
-    assert.ok(edited.blocks[0].items[0].id);
-    assert.equal(edited.blocks[0].items[0].id, edited.data.record.displayProps.items[0].id);
-    await rpc('delete', { id: panelId });
+    const ref = 'restore-todo';
+    const { card: original } = await rpc('create', { ...base, ref, refresh }, owner);
+    await rpc('delete', { id: original.id });
+    await rpc('create', { ...base, ref, data: edited }, paired, 403);
+    const { card: restored } = await rpc('create', { kind: 'task', title: '恢复', ref });
+    assert.deepEqual(restored.blocks, original.blocks);
+    assert.deepEqual(restored.data, base.data);
+    await rpc('delete', { id: restored.id });
     await rpc('delete', { id });
 }
 
@@ -1279,6 +1261,7 @@ try {
     await testMainCardScope();
     await testPanelFields();
     await testMemoryBoundary();
+    await testFileSourceBinding();
     await testPanelWriteAuthority();
     await testRefreshEngine();
     await testChecklistWrites();

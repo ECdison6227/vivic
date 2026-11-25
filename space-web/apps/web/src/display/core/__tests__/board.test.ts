@@ -28,7 +28,10 @@ describe("Display card projection", () => {
     expect(toDisplayCard(raw("panel:manual", { readonlyChecklist: true }))?.readonlyChecklist).toBe(true);
     expect(toDisplayCard(raw("panel:daily", { refresh: { rhythm: "daily" } }))?.readonlyChecklist).toBe(true);
     expect(toDisplayCard(raw("panel:plan"))?.readonlyChecklist).toBeFalsy();
-    expect(toDisplayCard(raw("todo", { type: "TodoCard", data: { record: {} } }))?.readonlyChecklist).toBeFalsy();
+    expect(toDisplayCard(raw("todo", {
+      type: "TodoCard", data: { record: { displayProps: { items: [] } } },
+      blocks: [{ type: "list", items: [], empty: "暂无待办" }],
+    }))?.readonlyChecklist).toBeFalsy();
   });
 
   it("preserves absolute deadlines and renders both old and ID-bearing Core list items", () => {

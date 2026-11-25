@@ -14,7 +14,7 @@ export function registerSpaceGateway(api, clock, refreshHost = createRefreshHost
         async start(ctx) {
             space = await createSpace({
                 stores: pluginStores(api.runtime.state), logger: ctx.logger, clock,
-                panelHost: refreshHost(api, ctx),
+                panelHost: refreshHost(api),
                 staticRoot: api.rootDir && join(api.rootDir, 'space'),
                 onCardChange(row) {
                     if (isMainCard(row))
