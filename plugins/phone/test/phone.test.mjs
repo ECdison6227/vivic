@@ -6,14 +6,16 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { TabletActivation, activationVersion } from '../lib/activation.js';
 import { Phone, PhoneError } from '../lib/control.js';
+import { Enrollment } from '../lib/enrollment.js';
 import { projectFrame } from '../lib/screen.js';
 import { handleLocal } from '../lib/transport.js';
-import { beforeTool, filterMobileResult } from '../lib/mobile.js';
+import { mobileHooks } from '../lib/mobile.js';
 import '../../voice/scripts/local-sdk.mjs';
 
 const { registerGateway } = await import('../lib/gateway.js');
 const entry = (await import('../index.js')).default;
-const ctx = { sessionKey: 'agent:main:main', sessionId: randomUUID(), runId: randomUUID() };
+const ctx = { sessionKey: 'agent:main:main', sessionId: randomUUID(), runId: randomUUID(),
+  senderIsOwner: true, requester: { senderIsOwner: true } };
 const dedicated = 'a'.repeat(64), other = 'b'.repeat(64);
 const snapshot = (text = '设置', app = 'com.android.settings', snapshotId = randomUUID()) => ({
   package: app, windowTitle: app, snapshotId, nodes: [{ ref: 'n1', text, role: 'Button', bounds: [0,0,100,100],
@@ -33,7 +35,7 @@ function fixture(t, activation = { confirmed: true }) {
   const { taskId } = phone.begin(ctx, { intent: '查看设置', plan: ['打开设置', '核实结果'] });
   const task = p => phone.taskAction(ctx, { taskId, ...p });
   const call = b => handleLocal(phone, b, () => {});
-  const pre = beforeTool(call), post = filterMobileResult(call);
+  const hooks = mobileHooks(call), { before: pre, result: post } = hooks;
   const before = (params, toolCallId = 'call', identity = ctx) => pre({ toolName: 'mobile_ui', params, toolCallId }, identity);
   const result = async (details, toolCallId = 'call', raw = 'raw', identity = ctx) =>
     (await post({ toolName: 'mobile_ui', toolCallId, result: { details, content: [{ type: 'text', text: raw }] } }, identity)).result;
@@ -41,7 +43,7 @@ function fixture(t, activation = { confirmed: true }) {
     assert.equal((await before({ action: 'observe', node })).params.node, node || dedicated);
     return result(s);
   };
-  return { phone, device, events, log, taskId, task, before, result, observe };
+  return { phone, device, events, log, taskId, task, before, result, observe, hooks };
 }
 function gatewayFixture(f, handler) {
   const methods = {}, calls = [], pushes = [], backgroundCalls = [], service = new AbortController(), authority = new AbortController(), clientLife = new AbortController();
@@ -280,7 +282,7 @@ test('回答卡已受理但尚未派发时接管，后台丢弃旧动作', async
 });
 
 test('拦截 exec 工具中的 adb、emulator、交互命令和原始节点调用，普通命令可用', async () => {
-  const pre = beforeTool(() => { throw Error('unexpected'); });
+  const pre = mobileHooks(() => { throw Error('unexpected'); }).before;
   for (const [toolName, params] of [['exec',{ command: '/sdk/platform-tools/adb devices' }],
     ['exec',{command: 'env', env: { ADB_SERVER_SOCKET: 'tcp:localhost:5041' }}],
     ['exec',{command: 'sh -c "emulator -list-avds"'}], ['process',{ data:'adb shell' }],
@@ -364,6 +366,171 @@ test('启动失败后事件、状态及原对话均可见原因；同一任务�
   assert.equal(f.phone.status().phase, 'running');
 });
 
+test('后台唤醒只批准本任务签发的运行，写权限轮次可查任务并 observe/act', async t => {
+  const f = fixture(t, { confirmed: false, confirm() { this.confirmed = true; } });
+  f.device.enrollment = { async enroll() {} };
+  const ack = Promise.withResolvers(), sent = Promise.withResolvers();
+  const g = gatewayFixture(f, async (method, p) => {
+    assert.equal(method, 'chat.send');
+    sent.resolve(p);
+    return ack.promise;
+  });
+  await g.rpc('confirmActivation', { version: activationVersion, accepted: true });
+  const { idempotencyKey } = await sent.promise;
+  const wake = { ...ctx, runId: idempotencyKey, senderIsOwner: false, requester: { senderIsOwner: false } };
+  assert.equal(f.phone.taskAction(wake, { action: 'status' }).taskId, f.taskId);
+  const direct = (p, c = wake) => f.before(p, randomUUID(), c);
+  for (const id of [{ ...wake, sessionKey: 'agent:other:main' }, { ...wake, sessionId: 'replacement' },
+    { ...wake, runId: ctx.runId }, { ...wake, runId: randomUUID(), requester: undefined }]) {
+    assert.equal((await direct({ action: 'observe' }, id)).block, true);
+    assert.throws(() => f.phone.taskAction(id, { action: 'status' }), /所有者/);
+  }
+  assert.throws(() => f.phone.taskAction(wake, { action: 'begin', intent: '其他任务', plan: ['开始'] }), /所有者/);
+  assert.throws(() => f.phone.taskAction(wake, { action: 'status', taskId: 'unrelated' }), /所有者/);
+  assert.equal((await f.before({ action: 'observe' }, 'wake-observe', wake)).params.node, dedicated);
+  const snap = snapshot();
+  assert.deepEqual((await f.result(snap, 'wake-observe', 'raw', wake)).details, snap);
+  assert.equal((await f.before({ action: 'act', mobileAction: { type: 'global_action', name: 'home' },
+    confirmed: true, snapshotId: snap.snapshotId }, 'wake-act', { ...wake, requester: undefined })).params.node, dedicated);
+  await f.result({ outcome: { code: 'completed' }, snapshot: snap }, 'wake-act', 'raw', wake);
+  // A dispatch acknowledgement naming another run must never delegate the tablet to it.
+  const otherRun = randomUUID();
+  ack.resolve({ ok: true, payload: { runId: otherRun } });
+  await f.phone.task.startup.work;
+  assert.equal((await direct({ action: 'observe' }, { ...wake, runId: otherRun })).block, true);
+  await f.hooks.end({ runId: wake.runId }, wake);
+  assert.equal((await direct({ action: 'observe' })).block, true);
+});
+
+test('缺失身份、目录内嵌调用及被拒的预检不占用平板', async t => {
+  const f = fixture(t);
+  for (const [id, callId, reason] of [
+    [{ ...ctx, sessionId: undefined }, 'c', /会话身份/],
+    [{ ...ctx, runId: undefined }, 'c', /运行或工具调用/],
+    [ctx, '', /运行或工具调用/], [ctx, 'tool_call:parent:mobile_ui:1', /直接调用/],
+    [{ ...ctx, requester: {} }, 'c', /所有者/],
+  ]) {
+    assert.match((await f.before({ action: 'observe' }, callId, id)).blockReason, reason);
+    assert.equal(f.phone.busy, undefined);
+  }
+  f.device.frameSignature = async () => { throw new PhoneError('截图失败'); };
+  assert.match((await f.before({ action: 'observe' })).blockReason, /截图失败/);
+  assert.equal(f.phone.busy, undefined);
+});
+
+test('确认者撤权后唤醒轮次失效，在途结果隐藏，下一步不会沿用旧占用', async t => {
+  for (const revokeDuringPreflight of [true, false]) {
+    const f = fixture(t), g = gatewayFixture(f);
+    await g.rpc('takeover');
+    await g.rpc('release', { safeToResume: true });
+    await f.phone.task.resume.work;
+    const wake = { ...ctx, runId: f.phone.task.resume.key, requester: { senderIsOwner: false } };
+    if (revokeDuringPreflight) f.device.frameSignature = async () => { g.authority.abort(); return 'initial'; };
+    const response = await f.before({ action: 'observe' }, 'in-flight', wake);
+    if (revokeDuringPreflight) assert.equal(response.block, true);
+    else {
+      assert.ok(response.params);
+      g.authority.abort();
+      const result = await f.result(snapshot('不能外发'), 'in-flight', '', wake);
+      assert.doesNotMatch(JSON.stringify(result), /不能外发|frame-data/);
+    }
+    assert.equal(f.phone.busy, undefined);
+    assert.equal((await f.before({ action: 'observe' }, 'next', wake)).block, true);
+  }
+});
+
+test('启动、配对或 quietUpdates 失败不占用平板，同一任务重试后可观察', async t => {
+  const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const f = fixture(t, new TabletActivation(dir));
+  const node = { nodeId: dedicated, connected: true, platform: 'android', caps: ['mobileUI'],
+    commands: ['mobile.ui.act', 'mobile.ui.observe'] };
+  let fail;
+  const stage = name => { assert.equal(f.phone.busy, undefined); if (fail === name) throw new PhoneError(name); };
+  f.device.start = async () => stage('启动');
+  f.device.life = new AbortController();
+  f.device.enrollment = new Enrollment(dir);
+  f.device.enrollment.save({ nodeId: dedicated });
+  f.device.enableControl = async () => {};
+  f.device.quietUpdates = async () => stage('quietUpdates');
+  const g = gatewayFixture(f, async method => {
+    if (method === 'node.pair.list') { stage('配对'); return { ok: true, payload: { paired: [node] } }; }
+    return { ok: true, payload: method === 'node.list' ? { nodes: [node] } : {} };
+  });
+  for (fail of ['启动', '配对', 'quietUpdates', undefined]) {
+    await g.rpc('confirmActivation', { accepted: true, version: activationVersion });
+    await f.phone.task.startup.work;
+    assert.equal(f.phone.status().failureReason, fail);
+    assert.equal(f.phone.busy, undefined);
+  }
+  await f.observe();
+});
+
+test('面板正在刷新时，助手等待该帧收尾再观察；刷新失败同样释放独占', async t => {
+  const f = fixture(t), started = Promise.withResolvers(), frame = Promise.withResolvers();
+  const g = gatewayFixture(f, async () => { started.resolve(); return frame.promise; });
+  const read = g.rpc('frame');
+  await started.promise;
+  const observe = f.before({ action: 'observe' }, 'agent');
+  frame.reject(new PhoneError('刷新超时'));
+  assert.match((await read).error, /刷新超时/);
+  assert.equal((await observe).params.node, dedicated);
+  await f.result(snapshot(), 'agent');
+  assert.equal(f.phone.busy, undefined);
+});
+
+test('宿主抛错、取消或结束轮次而没有结果中间件时释放占用，迟到回调不影响新调用', async t => {
+  const f = fixture(t), c = new AbortController();
+  const after = (toolCallId, id = ctx) => f.hooks.after({ toolName: 'mobile_ui', toolCallId, error: '执行失败' }, id);
+  await f.before({ action: 'observe' }, 'first');
+  await after('first', { ...ctx, sessionId: 'other' });
+  await after('unrelated');
+  assert.ok(f.phone.busy);
+  await after('first');
+  assert.equal(f.phone.busy, undefined);
+  await f.before({ action: 'observe' }, 'second', { ...ctx, abortSignal: c.signal });
+  const done = f.phone.busy;
+  c.abort();
+  await done;
+  assert.equal(f.phone.busy, undefined);
+  await f.before({ action: 'observe' }, 'third');
+  await after('first');
+  await f.result(snapshot('过期内容'), 'second');
+  assert.ok(f.phone.busy);
+  await f.hooks.end({ runId: ctx.runId }, { ...ctx, sessionKey: 'agent:other:main' });
+  assert.ok(f.phone.busy);
+  await f.hooks.end({ runId: ctx.runId }, ctx);
+  assert.equal(f.phone.busy, undefined);
+  await f.observe();
+});
+
+test('结果传输或截图失败时隐藏内容并释放占用；回执丢失也能回收预检', async t => {
+  const f = fixture(t);
+  for (const method of ['beforeMobile', 'mobileResult']) {
+    const hooks = mobileHooks(async b => {
+      if (method === 'mobileResult' && b.method === method) throw new PhoneError('传输失败');
+      const v = await handleLocal(f.phone, b, () => {});
+      if (b.method === method) throw new PhoneError('回执丢失');
+      return v;
+    });
+    const e = { toolName: 'mobile_ui', toolCallId: randomUUID(), params: { action: 'observe' } };
+    const res = await hooks.before(e, ctx);
+    if (method === 'beforeMobile') assert.equal(res.block, true);
+    else {
+      assert.ok(f.phone.busy);
+      const output = await hooks.result({ ...e, result: { details: snapshot('敏感内容') } }, ctx);
+      assert.doesNotMatch(JSON.stringify(output), /敏感内容/);
+    }
+    assert.equal(f.phone.busy, undefined);
+  }
+  await f.before({ action: 'observe' });
+  f.device.privateScreenshot = async () => { throw new PhoneError('设备截图中断'); };
+  assert.equal((await f.result(snapshot())).details.status, 'blocked');
+  assert.equal(f.phone.busy, undefined);
+  await assert.rejects(f.phone.exclusive(async () => { throw new PhoneError('独占步骤失败'); }), /独占步骤失败/);
+  assert.equal(f.phone.busy, undefined);
+});
+
 test('就绪通知未送达时保留面板结果，重试复用同一唤醒标识且不重启设备', async t => {
   const activation = { confirmed: false, confirm() { this.confirmed = true; } };
   const f = fixture(t, activation);
@@ -412,6 +579,8 @@ test('插件声明三种模型运行时的结果过滤器并注册内置工具�
   assert.ok(methods.includes('vivic.phone.confirmActivation'));
   assert.ok(methods.includes('vivic.phone.allowNode'));
   assert.ok(hooks.includes('before_tool_call'));
+  assert.ok(hooks.includes('after_tool_call'));
+  assert.ok(hooks.includes('agent_end'));
   assert.deepEqual(middleware.matcher, ['mobile_ui']);
   const image = await projectFrame(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAIAAABRUclSAAAADElEQVR4nGNgoA8AAABoAAGwgnEqAAAAAElFTkSuQmCC','base64'));
   assert.deepEqual([image.width,image.height,image.format],[4,8,'jpeg']);

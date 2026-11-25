@@ -42,6 +42,15 @@ export async function scheduleAccepted(scheduler, lifetime, authority, dispatch,
   const done = Promise.withResolvers();
   let handle, running = false;
   const check = () => { signal.throwIfAborted(); lease.assertCurrent(); };
+  // The chat turn may start before chat.send acknowledges it, and outlive the
+  // scheduling callback. Keep its original actor/session grant until that turn ends.
+  let holders = 1;
+  const release = () => { if (--holders === 0) lease.release(); };
+  const retainForWake = () => {
+    check();
+    holders++;
+    return { check, signal, release };
+  };
   const abort = () => {
     if (!running) {
       handle?.cancel();
@@ -61,12 +70,12 @@ export async function scheduleAccepted(scheduler, lifetime, authority, dispatch,
           check();
           return result;
         };
-        done.resolve(await work(rpc, check, signal));
+        done.resolve(await work(rpc, check, signal, retainForWake));
       } catch (e) { done.reject(e); }
     } });
   } catch (e) { done.reject(e); }
   return done.promise.finally(() => {
     signal.removeEventListener('abort', abort);
-    lease.release();
+    release();
   });
 }

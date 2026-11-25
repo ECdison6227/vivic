@@ -7,7 +7,7 @@ import { TabletActivation } from './lib/activation.js';
 import { AndroidDevice } from './lib/device.js';
 import { backgroundRpc } from './lib/background.js';
 import { registerGateway } from './lib/gateway.js';
-import { beforeTool, filterMobileResult } from './lib/mobile.js';
+import { mobileHooks } from './lib/mobile.js';
 import { Enrollment } from './lib/enrollment.js';
 import { handleLocal, listen, localCall } from './lib/transport.js';
 
@@ -35,8 +35,11 @@ export default definePluginEntry({
     const socket = () => join(directory(), 'control.sock');
     const call = (b, signal) => localCall(socket(), b, signal);
     let phone, closeSocket;
-    api.on('before_tool_call', beforeTool(call));
-    api.registerAgentToolResultMiddleware(filterMobileResult(call), { matcher: ['mobile_ui'] });
+    const mobile = mobileHooks(call);
+    api.on('before_tool_call', mobile.before);
+    api.on('after_tool_call', mobile.after, { matcher: ['mobile_ui'] });
+    api.on('agent_end', mobile.end);
+    api.registerAgentToolResultMiddleware(mobile.result, { matcher: ['mobile_ui'] });
     const gateway = registerGateway(api, () => phone);
     api.on('session_end', event => {
       const t = phone?.task;
@@ -75,8 +78,11 @@ export default definePluginEntry({
       },
     });
     api.registerTool(ctx => {
-      if (!ctx.sessionKey || !ctx.sessionId || ctx.sandboxed || ctx.senderIsOwner !== true) return null;
-      const identity = { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId };
+      if (!ctx.sessionKey || !ctx.sessionId || ctx.sandboxed) return null;
+      if (ctx.senderIsOwner !== true && (!ctx.runId || (phone && !phone.isWake(ctx)))) return null;
+      // Only the service knows the current wake run in every plugin loader.
+      // Recheck owner or the exact existing task at execution; only owners can begin.
+      const identity = { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId, senderIsOwner: ctx.senderIsOwner === true };
       return {
         name: 'vivic_phone_task', label: '虚拟平板任务', description, parameters,
         async execute(_callId, params, signal) {

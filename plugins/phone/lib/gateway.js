@@ -78,12 +78,13 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     requirePhone(p.taskId === t.id && t === phone.task && t.phase === 'running', '任务入口已失效');
   };
   method('status', (phone, t) => phone.status(t));
-  async function notify(phone, t, notice, message, rpc, guard) {
+  async function notify(phone, t, notice, message, rpc, guard, retain) {
     // Retrying a transport failure may repeat an acknowledgement, never the device action or the turn.
     for (let attempt = 0; attempt < 2; attempt++) {
       guard();
+      if (notice.epoch !== phone.epoch) return;
       try {
-        await wake(t, notice, message, rpc);
+        await wake(phone, t, notice, message, rpc, retain);
         if (t.notificationError) {
           delete t.notificationError;
           phone.event('progress');
@@ -106,7 +107,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     const revoked = () => {
       if (t.startup === startup) phone.failActivation(t, '启用授权已撤销或服务已停止');
     };
-    startup.work = scheduleAccepted(scheduler, t.life.signal, c.auth, serviceRpc, true, async (rpc, check, signal) => {
+    startup.work = scheduleAccepted(scheduler, t.life.signal, c.auth, serviceRpc, true, async (rpc, check, signal, retain) => {
       const guard = () => {
         check();
         requirePhone(phone.task === t && t.startup === startup, '启用请求已失效');
@@ -122,7 +123,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
         const message = t.failureReason
           ? '虚拟平板启动失败。请告诉用户原因：' + t.failureReason + '。可回到原任务面板重试。'
           : '虚拟平板已就绪。请查询原任务并用 mobile_ui.observe 获取新画面，继续执行。';
-        await notify(phone, t, startup, message + ' 任务 ' + t.id, rpc, guard);
+        await notify(phone, t, startup, message + ' 任务 ' + t.id, rpc, guard, retain);
       } finally { signal.removeEventListener('abort', revoked); }
     }).catch(revoked).finally(() => { delete startup.work; });
     return phone.status(t);
@@ -163,16 +164,23 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     return { ...phone.status(), token, privatePath: '/vivic-phone/private', ...(phone.busy && { controlPending: true }) };
   });
 
-  async function wake(t, notice, message, rpc) {
+  async function wake(phone, t, notice, message, rpc, retain) {
     if (notice.sent) return;
     t.retiredRuns.add(notice.key);
-    const response = await rpc('chat.send', { sessionKey: t.sessionKey, sessionId: t.sessionId, idempotencyKey: notice.key, message });
-    requirePhone(response.ok, '原对话通知未送达');
-    notice.sent = true;
-    if (typeof response.payload?.runId === 'string') {
-      t.runId = response.payload.runId;
-      t.retiredRuns.add(t.runId);
+    // chat.send uses idempotencyKey as clientRunId. Reserve our own fresh key
+    // before dispatch: the turn can begin before the acknowledgement returns.
+    const wakeGrant = phone.authorizeWake(t, notice, retain);
+    try {
+      const response = await rpc('chat.send', { sessionKey: t.sessionKey, sessionId: t.sessionId, idempotencyKey: notice.key, message });
+      requirePhone(response.ok, '原对话通知未送达');
+    } catch (error) {
+      phone.revokeWake(wakeGrant);
+      throw error;
     }
+    notice.sent = true;
+    // The acknowledgement can describe an already active run. Only our own
+    // dispatch belongs to this task, including when collecting runs for Stop.
+    t.runId = notice.key;
   }
   function resume(phone, t, p, c, intervention) {
     active(phone, t, p);
@@ -186,10 +194,10 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     const receipt = t.resume;
     if (!receipt.sent && !receipt.work) {
       const current = () => phone.task === t && t.resume === receipt && phone.epoch === receipt.epoch;
-      receipt.work = scheduleAccepted(scheduler, t.life.signal, c.auth, serviceRpc, false, (rpc, check) =>
+      receipt.work = scheduleAccepted(scheduler, t.life.signal, c.auth, serviceRpc, false, (rpc, check, _signal, retain) =>
         notify(phone, t, receipt, '用户已交还虚拟平板。请查询任务 ' + t.id + '，先观察再继续。', rpc, () => {
           check(); requirePhone(current(), '交还入口已失效');
-        })).catch(() => {
+        }, retain)).catch(() => {
           if (current()) {
             t.notificationError = '交还已生效，原对话通知未送达，可重试交还请求';
             phone.event('notification_failed');
@@ -220,7 +228,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
       t.current = '节点未证实操作成功，旧卡已失效，请重新观察，勿自动重放';
       phone.event('confirmation_failed');
     };
-    receipt.pendingWork = scheduleAccepted(scheduler, t.life.signal, c.auth, serviceRpc, false, async (rpc, check) => {
+    receipt.pendingWork = scheduleAccepted(scheduler, t.life.signal, c.auth, serviceRpc, false, async (rpc, check, _signal, retain) => {
       const guard = () => { check(); requirePhone(current(), '确认卡已失效'); };
       guard();
       if (!repeat) {
@@ -231,7 +239,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
         } catch { guard(); failed(); }
       }
       const message = receipt.status === 'approved' ? '用户确认的动作已派发，请重新观察核实。' : '节点未证实操作成功，请重新观察，勿自动重放。';
-      await notify(phone, t, receipt, message + ' 任务 ' + t.id, rpc, guard);
+      await notify(phone, t, receipt, message + ' 任务 ' + t.id, rpc, guard, retain);
     }).catch(failed).finally(() => { delete receipt.pendingWork; });
     return { ok: receipt.status !== 'failed', status: receipt.status };
   });

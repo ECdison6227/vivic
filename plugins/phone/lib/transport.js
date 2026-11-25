@@ -81,6 +81,8 @@ export function handleLocal(phone, b, check) {
     case 'task': return phone.taskAction(ctx, params, check);
     case 'beforeMobile': return phone.beforeMobile(ctx, params, check);
     case 'mobileResult': return phone.mobileResult(ctx, b.value, check);
+    case 'abandonMobile': return phone.abandonMobile(ctx);
+    case 'endRun': return phone.endRun(ctx);
     default: throw new PhoneError('虚拟平板请求无效');
   }
 }

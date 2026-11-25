@@ -69,6 +69,9 @@ export class Phone {
   get hasOpenTask() {
     return ['running', 'starting', 'awaiting_activation'].includes(this.task?.phase);
   }
+  get busy() {
+    return this.mobileFlight?.done.promise ?? this.deviceWork;
+  }
   touch() {
     clearTimeout(this.timer);
     if (this.closed) return;
@@ -85,6 +88,7 @@ export class Phone {
   }
   resetAccess() {
     this.epoch = randomUUID();
+    this.revokeWake();
     this.observation = undefined;
     this.frame = undefined;
     this.approval = undefined;
@@ -118,6 +122,27 @@ export class Phone {
       t.phase === 'awaiting_activation' ? '平板等待用户首次启用确认：把 activation.notice 告诉用户并结束本轮，等用户确认'
         : '这个平板任务已结束：如需继续，重新调用 vivic_phone_task begin');
     return t;
+  }
+  isWake(ctx) {
+    const t = this.task, wake = this.wake;
+    if (!wake || !this.hasOpenTask || ctx.sessionKey !== t.sessionKey || ctx.sessionId !== t.sessionId ||
+        ctx.runId !== wake.notice.key) return false;
+    try { wake.grant.check(); return true; }
+    catch { this.revokeWake(); return false; }
+  }
+  authorizeWake(t, notice, retain) {
+    requirePhone(t === this.task && this.hasOpenTask && this.epoch === notice.epoch, '任务的唤醒授权已失效');
+    this.revokeWake();
+    const grant = retain();
+    const wake = this.wake = { notice, grant, revoked: () => this.revokeWake(wake) };
+    grant.signal.addEventListener('abort', wake.revoked, { once: true });
+    return wake;
+  }
+  revokeWake(wake = this.wake) {
+    if (!wake || this.wake !== wake) return;
+    this.wake = undefined;
+    wake.grant.signal.removeEventListener('abort', wake.revoked);
+    wake.grant.release();
   }
   latestStatus(ctx) {
     const t = [...this.history.values()].reverse().find(t => t.sessionKey === ctx.sessionKey && t.sessionId === ctx.sessionId);
@@ -164,7 +189,8 @@ export class Phone {
     t.current = '正在启动虚拟平板并配对';
     delete t.failureReason;
     delete t.notificationError;
-    t.startup = { key: randomUUID() };
+    this.revokeWake();
+    t.startup = { key: randomUUID(), epoch: this.epoch };
     this.event('started');
     return true;
   }
@@ -219,15 +245,26 @@ export class Phone {
       guard();
       return value;
     }).finally(() => {
-      this.busy = undefined;
+      this.deviceWork = undefined;
       if (this.task?.phase === 'running') this.touch();
     });
-    this.busy = promise;
+    this.deviceWork = promise;
     return promise;
   }
   async beforeMobile(ctx, p, check) {
     const t = this.find(ctx);
     this.lockAgent();
+    requirePhone(ctx.senderIsOwner === true || this.isWake(ctx), '只允许所有者或本任务已授权的唤醒轮次使用 mobile_ui');
+    // A polling client can be refreshing the current frame at every model call.
+    // Let that read finish, then recheck the original task and control generation.
+    if (this.panelRead) {
+      const epoch = this.epoch;
+      await this.panelRead.catch(() => {});
+      check();
+      requirePhone(this.task === t && this.epoch === epoch, '控制权已改变，请重新观察');
+      this.lockAgent();
+      requirePhone(ctx.senderIsOwner === true || this.isWake(ctx), '唤醒轮次已失效');
+    }
     requirePhone(this.device.state === 'ready', '请等虚拟平板就绪后再观察');
     requirePhone(ctx.sessionId === t.sessionId && t.retiredRuns.has(ctx.runId) && ctx.toolCallId, '请在原任务中先查询状态');
     const node = p.node ?? this.device.nodeId;
@@ -254,19 +291,21 @@ export class Phone {
     this.observation = undefined;
     this.frame = undefined;
     const done = Promise.withResolvers();
-    const flight = { node, runId: ctx.runId, id: ctx.toolCallId, epoch: this.epoch, done };
+    const flight = { node, sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId,
+      id: ctx.toolCallId, attempt: ctx.attempt, delegated: ctx.senderIsOwner !== true, epoch: this.epoch, done };
     this.mobileFlight = flight;
-    this.busy = done.promise;
-    // If a runner loses its result, retire the task instead of granting an overlapping lease.
+    // A lost observation is safe to discard. If an action has no terminal signal
+    // its physical outcome is unknown; retire the task before granting access again.
     flight.timer = setTimeout(() => {
-      if (this.task === t && t.phase === 'running') this.end('stopped');
+      if (p.action === 'act' && this.mobileFlight === flight && this.task === t && t.phase === 'running') this.end('stopped');
       this.clearFlight(flight);
     }, 125000).unref();
     try {
       if (p.action === 'observe' && node === this.device.nodeId)
         flight.before = await this.device.frameSignature(check);
       check();
-      requirePhone(flight.epoch === this.epoch, '操作已中断');
+      requirePhone(this.mobileFlight === flight && flight.epoch === this.epoch, '操作已中断');
+      requirePhone(!flight.delegated || this.isWake(ctx), '本任务的唤醒授权已失效');
       this.touch();
       return { node };
     } catch (e) { this.clearFlight(flight); throw e; }
@@ -275,18 +314,37 @@ export class Phone {
     if (this.mobileFlight !== f) return;
     clearTimeout(f.timer);
     this.mobileFlight = undefined;
-    this.busy = undefined;
     f.done.resolve();
   }
-  async mobileResult(ctx, value, check) {
+  flightFor(ctx) {
     const f = this.mobileFlight;
-    requirePhone(f && f.id === ctx.toolCallId && f.runId === ctx.runId,
+    if (f && f.sessionKey === ctx.sessionKey && f.sessionId === ctx.sessionId && f.runId === ctx.runId &&
+        f.id === ctx.toolCallId && (!ctx.attempt || ctx.attempt === f.attempt)) return f;
+  }
+  abandonMobile(ctx) {
+    const f = this.flightFor(ctx);
+    if (f) this.clearFlight(f);
+    return {};
+  }
+  endRun(ctx) {
+    if (this.isWake(ctx)) {
+      this.wake.notice.sent = true; // The host already ran it even if the transport lost its ack.
+      this.revokeWake();
+    }
+    const f = this.mobileFlight;
+    if (f && f.runId === ctx.runId && f.sessionId === ctx.sessionId && f.sessionKey === ctx.sessionKey) this.clearFlight(f);
+    return {};
+  }
+  async mobileResult(ctx, value, check) {
+    const f = this.flightFor(ctx);
+    requirePhone(f,
       this.approval ? '请查询 status 中的 confirmationRequired，然后生成确认卡，等待用户' :
         this.task?.owner === 'waiting_user' ? '请等待用户完成介入' : '过期的工具结果已丢弃');
     const guard = () => {
       check();
       this.find(ctx);
       this.lockAgent();
+      requirePhone(!f.delegated || this.isWake(ctx), '本任务的唤醒授权已失效');
       requirePhone(this.mobileFlight === f && f.epoch === this.epoch, '控制权已改变，结果已丢弃');
     };
     try {
@@ -335,6 +393,10 @@ export class Phone {
   }
   taskAction(ctx, p, guard = () => {}) {
     guard();
+    if (ctx.senderIsOwner !== true) {
+      requirePhone(this.isWake(ctx) && p.action !== 'begin' && (!p.taskId || p.taskId === this.task.id),
+        '只允许所有者发起任务；唤醒轮次只能继续原任务');
+    }
     if (p.action === 'begin') {
       const state = this.begin(ctx, p);
       return state.phase === 'awaiting_activation' ? state : this.startTask(this.task, guard);
@@ -450,7 +512,7 @@ export class Phone {
   }
   watch(check, rpc) {
     this.lockAgent();
-    return this.exclusive(async guard => {
+    const read = this.exclusive(async guard => {
       const before = await this.device.frameSignature(guard);
       guard();
       if (this.frame?.signature === before) return publicFrame(this.frame);
@@ -460,7 +522,7 @@ export class Phone {
       this.observation = undefined;
       this.frame = undefined;
       const r = await rpc('node.invoke', { nodeId: this.device.nodeId, command: 'mobile.ui.observe', timeoutMs: 4000,
-        params: {}, idempotencyKey: randomUUID() });
+        params: {}, idempotencyKey: randomUUID() }, { timeoutMs: 5000 });
       guard();
       requirePhone(r.ok, '节点暂时无法观察');
       const s = inspectSnapshot(r.payload?.payload ?? JSON.parse(r.payload?.payloadJSON || 'null'));
@@ -474,6 +536,8 @@ export class Phone {
       this.frame = { ...after, displayFrameId: randomUUID() };
       return publicFrame(this.frame);
     }, check);
+    this.panelRead = read;
+    return read.finally(() => { if (this.panelRead === read) this.panelRead = undefined; });
   }
   approve(id, check, rpc) {
     this.lockAgent();
@@ -504,6 +568,7 @@ export class Phone {
   }
   end(phase) {
     this.resetAccess();
+    if (this.mobileFlight) this.clearFlight(this.mobileFlight);
     delete this.task.otherNode;
     delete this.task.intervention;
     this.task.phase = phase;
