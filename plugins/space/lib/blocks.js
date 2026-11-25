@@ -1,5 +1,6 @@
 // Card components follow vivic-core/panels.js.
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { posix } from 'node:path';
 import { SpaceError } from './errors.js';
 
@@ -340,6 +341,56 @@ export function checkRich(type, data) {
         throw new PanelError('data 超过 256KB', 413);
     return { type, data: JSON.parse(text) };
 }
+
+// Main stored the phone's checkbox in the list and the full text and other
+// details in the rich record. Match by ID before trying unique display titles.
+export function migrateLegacyTodoCard(card) {
+    if (card.type !== 'TodoCard' || !Array.isArray(card.blocks)) return card;
+    const checklist = block => block.type === 'list' && !block.ordered;
+    const lists = card.blocks.filter(checklist);
+    if (!lists.length) return card;
+    const record = card.data?.record;
+    const { items, blocks: copy, ...props } = record?.displayProps ?? {};
+    if (!Array.isArray(items)) throw new PanelError('旧待办缺少完整详情');
+    const extras = card.blocks.filter(block => !checklist(block));
+    if (copy !== undefined && (!Array.isArray(copy) || copy.some(b => !checklist(b) && !extras.some(block => isDeepStrictEqual(b, block)))))
+        throw new PanelError('旧待办的两份正文无法核对');
+    const rows = lists.flatMap(block => list(block.items, 12, '旧待办清单', true));
+    const byId = new Map();
+    for (const row of rows) {
+        if (row.id === undefined) continue;
+        if (byId.has(row.id)) throw new PanelError('旧待办清单里有重复编号');
+        byId.set(row.id, row);
+    }
+    const matches = new Map();
+    const used = new Set();
+    for (const item of items) {
+        const row = byId.get(item.id);
+        if (!row) continue;
+        if (used.has(row)) throw new PanelError('旧待办详情里有重复编号');
+        matches.set(item, row);
+        used.add(row);
+    }
+    const byTitle = Map.groupBy(items.filter(item => !matches.has(item)),
+        item => str(item.text ?? item.title, 40, '旧待办全文'));
+    for (const row of rows) {
+        if (used.has(row)) continue;
+        const candidates = byTitle.get(row.title);
+        if (candidates?.length !== 1 || matches.has(candidates[0])) throw new PanelError('旧待办清单无法与详情一一对应');
+        matches.set(candidates[0], row);
+    }
+    const merged = items.map(item => {
+        const { id, title, done, ...displayFields } = matches.get(item) ?? {};
+        const detailId = typeof item.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(item.id) ? item.id : id;
+        return { ...displayFields, ...item, id: detailId, text: item.text ?? item.title ?? title, done: done ?? item.done ?? false };
+    });
+    const data = { ...card.data, record: { ...record, displayProps: { ...props, items: merged } } };
+    const migrated = { ...card, data, blocks: extras };
+    checkRich(card.type, data);
+    cardBlocks(migrated.blocks, card.kind, migrated);
+    return migrated;
+}
+
 // A TodoCard stores complete items in its rich record. Only the wire projection uses list titles.
 export function todoBlocks(data, zone) {
     const props = data?.record?.displayProps;

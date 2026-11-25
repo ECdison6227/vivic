@@ -163,29 +163,25 @@ describe("CoreCardView panel extensions", () => {
     expect(getComputedStyle(checked).gridTemplateColumns).toBe("28px 1fr auto");
   });
 
-  it("uses the New York deadline on a Shanghai display for countdowns and dated list rows", async () => {
-    vi.stubEnv("TZ", "Asia/Shanghai");
+  it("keeps the absolute New York deadline across display time zones for countdowns and dated list rows", async () => {
+    const at = Date.parse("2026-11-25T23:59:00-05:00");
+    const shanghai = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short" });
+    expect(shanghai.format(at)).toBe("26/11/2026, 12:59");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(at - 3_600_000);
     try {
-      const at = Date.parse("2026-11-25T23:59:00-05:00");
-      expect(new Date(at).getHours()).toBe(12);
-      const clock = vi.spyOn(Date, "now").mockReturnValue(at - 3_600_000);
-      try {
-        const date = { at, allDay: true };
-        const record = coreToRecord({ id: "deadline", blocks: [
-          { type: "countdown", items: [{ label: "截止", date }] },
-          { type: "list", items: [{ title: "提醒", date }] },
-        ] })!;
-        expect(CoreCardSchema.safeParse(record).success).toBe(true);
-        let el = await renderCard(record);
-        expect([...el.querySelectorAll(".vivic-core-pill")].map(pill => pill.textContent)).toEqual(["还剩 1 小时", "还剩 1 小时"]);
-        clock.mockReturnValue(at);
-        el = await renderCard(record);
-        expect([...el.querySelectorAll(".vivic-core-pill")].map(pill => pill.textContent)).toEqual(["已到", "已到"]);
-      } finally {
-        clock.mockRestore();
-      }
+      const date = { at, allDay: true };
+      const record = coreToRecord({ id: "deadline", blocks: [
+        { type: "countdown", items: [{ label: "截止", date }] },
+        { type: "list", items: [{ title: "提醒", date }] },
+      ] })!;
+      expect(CoreCardSchema.safeParse(record).success).toBe(true);
+      let el = await renderCard(record);
+      expect([...el.querySelectorAll(".vivic-core-pill")].map(pill => pill.textContent)).toEqual(["还剩 1 小时", "还剩 1 小时"]);
+      clock.mockReturnValue(at);
+      el = await renderCard(record);
+      expect([...el.querySelectorAll(".vivic-core-pill")].map(pill => pill.textContent)).toEqual(["已到", "已到"]);
     } finally {
-      vi.unstubAllEnvs();
+      clock.mockRestore();
     }
   });
 

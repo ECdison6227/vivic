@@ -5,6 +5,7 @@ import http from 'node:http';
 import { join } from 'node:path';
 import { duplexPair } from 'node:stream';
 import { runInNewContext } from 'node:vm';
+import { migrateLegacyTodoCard } from '../lib/cards.js';
 import { registerSpaceGateway } from '../lib/gateway.js';
 import { createRefreshHost } from '../lib/refresh-host.js';
 import { registerSpaceTools } from '../lib/tools.js';
@@ -874,6 +875,99 @@ async function testInvalidStoredCards() {
     assert.deepEqual(await replay('ready'), { version: archived.version });
 }
 
+async function testNumberedTodoRefresh() {
+    const a = { id: '1', text: '准备旧材料', done: false };
+    const b = { id: '2', text: '联系财务', done: true };
+    const details = [{ ...a, note: '附旧合同', assignee: '小张', due: '2027-03-01' }, { ...b, note: '带原件' }];
+    const config = { ...refresh, rhythm: 'none', source: { type: 'url', ref: 'https://example.org/old' } };
+    const { card } = await rpc('create', { kind: 'pinned', title: '交接', type: 'TodoCard',
+        data: { record: { displayProps: { items: details } } }, refresh: config }, owner);
+    const { id } = card;
+    const stored = () => stores.cards.entries().find(row => row.key === id).value;
+    let calls = 0;
+    const run = (source, items, title) => {
+        onRead = () => Buffer.from(JSON.stringify(source));
+        onComplete = () => { calls++; return modelText(JSON.stringify({ items, title })); };
+        at += 1_000;
+        return useTool('vivic_panel_refresh', { id });
+    };
+    const reject = async (source, items) => {
+        const before = stored();
+        const result = await run(source, items, '不应保存');
+        assert.equal(result.refreshStatus, 'failed');
+        assert.equal(result.updated, false);
+        const after = stored();
+        assert.equal(after.refreshStatus, 'failed');
+        for (const key of ['title', 'data', 'blocks', 'refreshHash', 'refreshTodoIds', 'refreshedAt', 'updatedAt'])
+            assert.deepEqual(after[key], before[key], key);
+    };
+    await reject([a, b], []); // No bindings yet.
+    assert.equal((await run([a, b], [a, b])).refreshStatus, 'ok');
+    const checked = [{ ...a, done: true }, b];
+    await reject(checked, checked.slice(0, 1));
+    await reject([a, { id: b.id, title: b.text }], [a]);
+    await reject([a, { text: a.text }, b], [{ ...a, id: 'unnumbered' }, b]);
+    await reject(checked, [checked[0], { ...b, id: 'extra', text: '捏造的条目' }]);
+    for (const field of ['note', 'assignee', 'due', 'unexpected'])
+        await reject(checked, [{ ...checked[0], [field]: '模型写入' }, b]);
+    const beforeRetry = calls;
+    assert.equal((await run(checked, checked)).refreshStatus, 'ok');
+    assert.equal(calls, beforeRetry + 1);
+    assert.deepEqual(stored().data.record.displayProps.items, [{ ...details[0], done: true }, details[1]]);
+
+    const sameTitles = [b, { ...checked[0], text: b.text }];
+    assert.equal((await run(sameTitles, sameTitles)).refreshStatus, 'ok');
+    assert.deepEqual(stored().data.record.displayProps.items, [details[1], { ...details[0], done: true, text: b.text }]);
+
+    const next = { ...config, source: { type: 'url', ref: 'https://example.org/new' } };
+    await rpc('patch', { id, refresh: next }, owner);
+    await stop();
+    await start();
+    const replacements = [{ ...a, text: '核对新发票' }, b]; // Even an identical ID and title belong to the new source.
+    await reject(replacements, [b]);
+    assert.equal((await run(replacements, replacements)).refreshStatus, 'ok');
+    assert.deepEqual(stored().data.record.displayProps.items, replacements);
+    await rpc('delete', { id });
+}
+
+async function testLegacyTodoMigration() {
+    const text = '需要保存到详情里的完整说明'.repeat(5);
+    const extra = [{ type: 'text', text: '交接说明' }, { type: 'list', ordered: true, items: [{ title: '第一步' }] }];
+    const { card } = await rpc('create', { kind: 'doc', title: '主线待办', blocks: extra });
+    const lists = [
+        { type: 'list', items: [{ id: 'b', title: '乙', tag: '今天', done: false }] },
+        { type: 'list', items: [{ id: 'check_main', title: text.slice(0, 39) + '…', done: true }] },
+    ];
+    const original = [{ text, assignee: '小张', note: '完整备注' }, { id: 'b', text: '乙', done: true }];
+    const blocks = [lists[0], extra[0], lists[1], extra[1]];
+    const cached = [{ type: 'list', items: [{ id: 'b', title: '乙', done: true }] }, extra[0], lists[1], extra[1]];
+    const record = { layout: { width: 400 }, displayProps: { title: '完整详情', items: original, blocks: cached } };
+    const legacy = { ...card, type: 'TodoCard', data: { record, status: 'running' }, blocks };
+    const expected = [{ ...original[0], id: 'check_main', done: true }, { ...original[1], tag: '今天', done: false }];
+    const migrated = migrateLegacyTodoCard(legacy);
+    assert.deepEqual(migrated.data, { ...legacy.data, record: { ...record, displayProps: { title: '完整详情', items: expected } } });
+    assert.deepEqual(migrated.blocks, extra);
+    assert.equal(migrateLegacyTodoCard(migrated), migrated);
+    assert.equal(legacy.blocks.length, 4);
+    assert.ok(!Object.hasOwn(original[0], 'id'));
+    stores.cards.register(card.id, legacy);
+    await stop();
+    await start();
+    const read = async () => (await rpc('list')).cards.find(row => row.id === card.id);
+    const stored = () => stores.cards.entries().find(row => row.key === card.id).value;
+    const persisted = stored();
+    assert.ok(persisted.version > legacy.version);
+    assert.deepEqual(persisted, { ...migrated, version: persisted.version });
+    const visible = await read();
+    assert.deepEqual(visible.blocks.slice(1), extra);
+    assert.deepEqual(visible.blocks[0].items.map(({ id, done }) => [id, done]), [['check_main', true], ['b', false]]);
+    assert.deepEqual((await rpc('list', { since: legacy.version })).cards.find(row => row.id === card.id), visible);
+    await stop();
+    await start();
+    assert.deepEqual(stored(), persisted);
+    assert.deepEqual(await read(), visible);
+}
+
 async function testHourlyWeek() {
     at = Date.parse('2027-03-10T00:00:00Z');
     const source = { type: 'url', ref: 'https://example.org/feed' };
@@ -1351,6 +1445,8 @@ try {
     await testRefreshEngine();
     await testChecklistWrites();
     await testTodoRefreshIdentity();
+    await testNumberedTodoRefresh();
+    await testLegacyTodoMigration();
     await testHourlyWeek();
     await testInvalidStoredCards();
     assert.deepEqual(history, []);

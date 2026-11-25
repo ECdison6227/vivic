@@ -1,8 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { cardBlocks, checkRich, panelFields, sourceBadgeText, todoBlocks } from './blocks.js';
+import { cardBlocks, checkRich, migrateLegacyTodoCard, panelFields, sourceBadgeText, todoBlocks } from './blocks.js';
 import { writeQueue } from './storage.js';
 import { SpaceError, TodoIdentityError } from './errors.js';
+
+export { migrateLegacyTodoCard };
 
 const day = 86_400_000;
 const maxVersion = 999_999_999_999_999;
@@ -24,6 +26,12 @@ function sourceAgent(input, previous, agentId) {
 function sameSource(previous, refresh, agentId) {
     const old = previous?.refresh?.source;
     return old?.type === refresh?.source?.type && old?.ref === refresh?.source?.ref && previous?.refreshAgentId === agentId;
+}
+
+function todoBindings(previous, refresh, agentId) {
+    // null keeps the old body readable until the first successful refresh of
+    // the new source, without using that body to identify the new items.
+    return previous?.refresh && !sameSource(previous, refresh, agentId) ? null : previous?.refreshTodoIds;
 }
 
 function titleOf(value) {
@@ -151,43 +159,51 @@ function checkPanelBodyWrite(card, { type, data, blocks }, restoring = false) {
 // simultaneous removals/additions. A model-generated ID alone cannot do that.
 function numberedSource(source) {
     let body;
-    try { body = JSON.parse(source); } catch { return new Map(); }
+    try { body = JSON.parse(source); } catch { return; }
     const items = Array.isArray(body) ? body : body?.items;
+    if (!Array.isArray(items)) return;
     const ids = new Map();
-    if (Array.isArray(items)) {
-        for (const item of items) {
-            if (typeof item?.id !== 'string' || !item.id.trim() || typeof item.text !== 'string' || ids.has(item.id)) return new Map();
-            ids.set(item.id, item.text.trim());
-        }
+    for (const item of items) {
+        if (typeof item?.id !== 'string' || !item.id.trim()) continue;
+        if (ids.has(item.id)) throw new TodoIdentityError();
+        ids.set(item.id, typeof item.text === 'string' ? item.text.trim() : undefined);
     }
-    return ids;
+    const byText = Map.groupBy(items.filter(item => typeof item?.text === 'string'), item => item.text.trim());
+    return { ids, byText, allNumbered: ids.size === items.length };
 }
 
 function matchTodoItems(card, items, source) {
     todoBlocks({ record: { displayProps: { items } } }, card.refresh.timezone);
-    const previous = card.data.record.displayProps.items;
+    const previous = card.refreshTodoIds === null ? [] : card.data.record.displayProps.items;
     const byId = new Map(previous.map(item => [item.id, item]));
     const byText = Map.groupBy(previous, item => item.text.trim());
     const incoming = Map.groupBy(items, item => item.text.trim());
-    const numbered = numberedSource(source);
-    const sourceByText = Map.groupBy(numbered, ([, text]) => text);
+    const sourceList = numberedSource(source);
+    const numbered = sourceList?.ids ?? new Map();
     const known = new Map(card.refreshTodoIds);
     const previousSources = new Map([...known].map(([sourceId, id]) => [id, sourceId]));
     const bindings = new Map(), retained = new Set(), added = [];
     const merged = items.map(item => {
+        if (Object.keys(item).some(key => !['id', 'text', 'done'].includes(key)))
+            throw new SpaceError(400, '待办刷新条目只允许 id、text 和 done');
         const text = item.text.trim();
-        const sourceMatches = sourceByText.get(text);
-        const sourceId = numbered.get(item.id) === text ? item.id
-            : sourceMatches?.length === 1 ? sourceMatches[0][0] : undefined;
-        const sameId = byId.get(known.get(sourceId) ?? sourceId ?? item.id);
-        const sameText = byText.get(text) ?? [];
-        if (sourceMatches?.length > 1 && !sourceId) throw new TodoIdentityError();
-        if (sameId && sameText.length && !sameText.includes(sameId)) throw new TodoIdentityError();
-        if (sameText.length && (sameText.length > 1 || incoming.get(text).length > 1) && !(sourceId && sameId))
-            throw new TodoIdentityError();
-        const old = sameId ?? sameText[0];
+        const sourceText = numbered.get(item.id);
+        if (sourceText !== undefined && sourceText !== text) throw new TodoIdentityError();
+        const sourceMatches = sourceList?.byText.get(text);
+        const candidateId = sourceMatches?.length === 1 ? sourceMatches[0].id : undefined;
+        const sourceId = numbered.has(item.id) ? item.id : numbered.has(candidateId) ? candidateId : undefined;
+        if (!sourceId && (sourceList?.allNumbered || sourceMatches?.length > 1)) throw new TodoIdentityError();
+        let old = byId.get(known.get(sourceId));
+        if (!old) {
+            const sameId = byId.get(sourceId ?? item.id);
+            const sameText = byText.get(text) ?? [];
+            if (sameId && !sameText.includes(sameId)) throw new TodoIdentityError();
+            if (sameText.length && (sameText.length > 1 || incoming.get(text).length > 1) && !(sourceId && sameId))
+                throw new TodoIdentityError();
+            old = sameId ?? sameText[0];
+        }
         if (old) {
-            if (retained.has(old.id) || (!sameText.length && !sourceId)) throw new TodoIdentityError();
+            if (retained.has(old.id)) throw new TodoIdentityError();
             if (sourceId && previousSources.has(old.id) && previousSources.get(old.id) !== sourceId) throw new TodoIdentityError();
             retained.add(old.id);
         } else {
@@ -198,8 +214,9 @@ function matchTodoItems(card, items, source) {
             if (bindings.has(sourceId)) throw new TodoIdentityError();
             bindings.set(sourceId, id);
         }
-        return { ...old, ...item, id };
+        return { ...old, id, text: item.text, done: item.done };
     });
+    if (bindings.size !== numbered.size) throw new TodoIdentityError();
     if (added.length && retained.size < previous.length) {
         // A replacement and a rename look identical when both ID and text
         // change. Accept a replacement only when both sources identify it.
@@ -230,6 +247,7 @@ function validateStoredCard(key, card) {
 export async function openCards(store, publish, now, panelHost, logger = console) {
     // Purged rows keep their ID, version and conversation scope for delta replay.
     const rows = new Map();
+    const migrations = [];
     let version = 0, mainVersion = 0;
     for (const { key, value } of await store.entries()) {
         try {
@@ -237,8 +255,15 @@ export async function openCards(store, publish, now, panelHost, logger = console
             // Keep issued versions reserved even when the body is unreadable.
             version = Math.max(version, value.version);
             if (isMainCard(value)) mainVersion = Math.max(mainVersion, value.version);
-            validateStoredCard(key, value);
-            rows.set(key, value);
+            if (value.status === 'deleted') {
+                // A broken legacy body must not suppress an otherwise valid deletion in the delta feed.
+                validateStoredCard(key, value);
+                rows.set(key, value);
+            }
+            const card = migrateLegacyTodoCard(value);
+            validateStoredCard(key, card);
+            rows.set(key, card);
+            if (card !== value) migrations.push(card);
         } catch {
             logger.warn(`跳过格式无效的卡片 ${key}`);
         }
@@ -258,6 +283,10 @@ export async function openCards(store, publish, now, panelHost, logger = console
         return row;
     }
 
+    // Assign versions after reading every old cursor so offline clients also
+    // receive the converted details and checklist on their next delta.
+    for (const card of migrations) await commit(card);
+
     function make(input, app, agentId, previous, isOwner) {
         const kind = input.kind;
         if (!kinds.includes(kind)) throw new SpaceError(400, 'kind 只能是 reply / task / pinned / doc');
@@ -276,6 +305,7 @@ export async function openCards(store, publish, now, panelHost, logger = console
             id: previous?.id ?? 'c_' + randomBytes(9).toString('base64url'), projectId: null, kind,
             title: titleOf(input.title), icon, type, pinned, saved, data, blocks,
             sources, buttons, refresh, refreshAgentId,
+            refreshTodoIds: type === 'TodoCard' ? todoBindings(previous, refresh, refreshAgentId) : undefined,
             refreshSince: refresh ? at : undefined,
             stale: null, status: 'active', origin: { app, ref: ref ?? null },
             createdAt: previous?.createdAt ?? at, updatedAt: at,
@@ -316,7 +346,7 @@ export async function openCards(store, publish, now, panelHost, logger = console
             patch.refreshSince = at;
             const sourceChanged = !sameSource(card, patch.refresh, refreshAgentId);
             if (sourceChanged || card.refresh?.use !== patch.refresh?.use) {
-                patch.refreshTodoIds = undefined;
+                if (next.type === 'TodoCard') patch.refreshTodoIds = todoBindings(card, patch.refresh, refreshAgentId);
                 patch.refreshHash = patch.refreshStatus = patch.refreshError = undefined;
                 if (!patch.refresh) patch.refreshedAt = patch.refreshCheckedAt = undefined;
             }
