@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { TabletActivation, activationVersion } from '../lib/activation.js';
-import { Phone } from '../lib/control.js';
+import { Phone, PhoneError } from '../lib/control.js';
 import { projectFrame } from '../lib/screen.js';
 import { handleLocal } from '../lib/transport.js';
 import { beforeTool, filterMobileResult } from '../lib/mobile.js';
@@ -44,28 +44,42 @@ function fixture(t, activation = { confirmed: true }) {
   return { phone, device, events, log, taskId, task, before, result, observe };
 }
 function gatewayFixture(f, handler) {
-  const methods = {}, calls = [], pushes = [], authority = new AbortController(), clientLife = new AbortController();
+  const methods = {}, calls = [], pushes = [], backgroundCalls = [], service = new AbortController(), authority = new AbortController(), clientLife = new AbortController();
   let privateRoute;
   const auth = { target: ctx, assertCurrent() { authority.signal.throwIfAborted(); },
     retain() { return { assertCurrent: this.assertCurrent, signal: authority.signal, release() {} }; } };
-  const client = { connId: 'client-A', connect: { role: 'operator' }, connectionSignal: clientLife.signal,
+  const client = { connId: 'client-A', connect: { role: 'operator', scopes: ['operator.admin', 'operator.write'] }, connectionSignal: clientLife.signal,
     internal: { authenticatedOperator: true, operatorDeviceTokenIdentity: {} } };
   const gateway = registerGateway({ registerGatewayMethod(name, handler, options) {
     assert.equal(options.sessionAccess.requiredTool, 'vivic_phone_task');
+    assert.equal(options.scope, 'operator.write');
     methods[name] = handler;
   }, registerHttpRoute(route) { privateRoute = route; } }, () => f.phone, async (method, params) => {
     calls.push({ method, params });
     if (handler) return handler(method, params);
     return { ok: true, payload: { runId: params.idempotencyKey } };
   });
+  gateway.start({ signal: service.signal, schedule({ run }) {
+    const timer = setImmediate(run);
+    return { cancel: () => clearImmediate(timer) };
+  } }, async (method, params, signal) => {
+    signal.throwIfAborted();
+    backgroundCalls.push(method);
+    calls.push({ method, params });
+    return handler ? handler(method, params) : { ok: true, payload: { runId: params.idempotencyKey } };
+  });
   const emit = f.phone.emit;
   f.phone.emit = event => { emit(event); gateway.progress(f.phone, event); };
   async function rpc(name, params = {}, as = client) {
     let result;
-    await methods['vivic.phone.' + name]({ client: as, sessionAccessAuthority: auth,
+    const request = new AbortController();
+    const invocation = { target: auth.target, assertCurrent() { request.signal.throwIfAborted(); auth.assertCurrent(); },
+      retain() { this.assertCurrent(); return auth.retain(); } };
+    await methods['vivic.phone.' + name]({ client: as, sessionAccessAuthority: invocation, signal: request.signal,
+      hasCurrentClientAuthority: () => !request.signal.aborted,
       context: { broadcastToConnIds(name, payload, ids) { pushes.push({ name, payload, ids: [...ids] }); } },
       params: { sessionKey: ctx.sessionKey, taskId: f.taskId, ...params },
-      respond(ok, data, error) { result = ok ? data : { error: error.message }; } });
+      respond(ok, data, error) { result = ok ? data : { error: error.message }; request.abort(); } });
     return result;
   }
   async function privateRequest(token, data) {
@@ -77,7 +91,7 @@ function gatewayFixture(f, handler) {
     await privateRoute.handler(req, { writeHead() {}, end(body) { result = JSON.parse(body); } });
     return result;
   }
-  return { rpc, calls, pushes, clientLife, authority, privateRequest, client };
+  return { rpc, calls, pushes, clientLife, authority, privateRequest, client, backgroundCalls, service };
 }
 
 test('真实网关处理器独占输入、显式恢复与叫停只作用于原对话的运行', async t => {
@@ -95,9 +109,11 @@ test('真实网关处理器独占输入、显式恢复与叫停只作用于原�
   const args = { safeToResume: true, interventionId };
   assert.equal((await g.rpc('completeIntervention', args)).owner, 'agent');
   await g.rpc('completeIntervention', args);
+  await f.phone.task.resume.work;
   assert.equal(g.calls.filter(c => c.method === 'chat.send').length, 1);
   assert.ok((await g.privateRequest(token, { action: 'frame' })).error);
   assert.equal((await g.rpc('stop')).phase, 'stopped');
+  await f.phone.task.abortWork;
   assert.ok(g.calls.some(c => c.method === 'chat.abort' && c.params.runId === ctx.runId));
   assert.doesNotMatch(JSON.stringify(g.calls), /private-string/);
 });
@@ -113,6 +129,25 @@ test('网关取消后无法再接管、完成、看屏；连接撤权使私有�
   assert.equal((await g.rpc('cancel', { challenge }, next)).phase, 'cancelled');
   for (const name of ['takeover', 'completeIntervention', 'frame']) assert.ok((await g.rpc(name, {}, next)).error);
   assert.ok((await g.privateRequest(token, { action: 'frame' })).error);
+});
+
+test('交还和叫停立即回执，网关通知延迟及客户端断开不阻塞它们', { timeout: 3000 }, async t => {
+  const f = fixture(t), sent = Promise.withResolvers(), aborted = Promise.withResolvers();
+  const g = gatewayFixture(f, (method) => method === 'chat.send' ? sent.promise : aborted.promise);
+  const { token } = await g.rpc('takeover');
+  assert.equal((await g.rpc('release', { safeToResume: true })).owner, 'agent');
+  assert.ok((await g.privateRequest(token, { action: 'frame' })).error);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(g.backgroundCalls, ['chat.send']);
+  const notice = f.phone.task.resume.work;
+  assert.equal((await g.rpc('stop')).phase, 'stopped');
+  const stopping = f.phone.task.abortWork;
+  g.clientLife.abort();
+  sent.resolve({ ok: true });
+  aborted.resolve({ ok: true });
+  await Promise.all([notice, stopping]);
+  assert.deepEqual(g.calls.filter(c => c.method === 'chat.abort').map(c => c.params.runId),
+    [ctx.runId, f.phone.task.resume.key]);
 });
 test('父进程控制通道断开时清理真实子进程组', async t => {
   const { AndroidDevice } = await import('../lib/device.js');
@@ -172,16 +207,17 @@ test('只有真人显式指定其他节点才能访问，其他节点的观察�
   assert.equal((await f.before({ action: 'observe', node: other })).block, true);
 });
 
-test('接管丢弃在途观察，等待介入时所有模型及旁观通道停看，交还必须重新 observe', async t => {
+test('接管丢弃在途观察，等待介入时所有模型及旁观通道停看，交还必须重新 observe', { timeout: 3000 }, async t => {
   const f = fixture(t), g = gatewayFixture(f);
   const s = snapshot();
   await f.observe(s);
   await f.before({ action: 'observe' });
-  const take = g.rpc('takeover');
+  const { token, controlPending } = await g.rpc('takeover');
+  assert.equal(controlPending, true);
+  assert.match((await g.privateRequest(token, { action: 'frame' })).error, /正在完成上一步/);
   const lost = await f.result(snapshot('秘密'), 'call', '秘密');
   assert.doesNotMatch(JSON.stringify(lost), /秘密|frame-data/);
-  const { token } = await take;
-  assert.ok(token);
+  assert.ok((await g.privateRequest(token, { action: 'frame' })).base64);
   assert.ok((await g.rpc('frame')).error);
   assert.equal((await f.before({ action: 'observe' })).block, true);
   await g.rpc('release', { safeToResume: true });
@@ -221,13 +257,26 @@ test('原对话回答卡绑定付款和发送的一步、节点及快照，过�
     assert.ok((await g.rpc('confirm', { confirmationId: 'wrong' })).error);
     assert.equal(g.calls.length, 0);
     const r = await g.rpc('confirm', { confirmationId: card.id });
-    if (code === 'completed') assert.equal(r.ok, true);
-    else assert.ok(r.error);
+    assert.deepEqual(r, { ok: true, status: 'pending' });
+    assert.deepEqual(await g.rpc('confirm', { confirmationId: card.id }), r);
+    await f.phone.task.approved.pendingWork;
+    assert.equal(f.phone.status().confirmationOutcome.status, code === 'completed' ? 'approved' : 'failed');
     await g.rpc('confirm', { confirmationId: card.id });
     assert.deepEqual(g.calls.filter(c => c.method === 'node.invoke').map(c => c.params), [
       { nodeId: dedicated, command: 'mobile.ui.act', params: { snapshotId: s.snapshotId, action }, idempotencyKey: card.id }]);
     assert.equal(f.phone.observation, undefined);
   }
+});
+
+test('回答卡已受理但尚未派发时接管，后台丢弃旧动作', async t => {
+  const f = fixture(t), g = gatewayFixture(f), s = snapshot('发送', 'example.app');
+  await f.observe(s);
+  await f.before({ action: 'act', snapshotId: s.snapshotId, mobileAction: { type: 'activate', ref: 'n1' }, confirmed: true });
+  const { confirmation } = f.task({ action: 'confirm', kind: 'send', recipient: '示例对象', description: '发送问候' });
+  assert.equal((await g.rpc('confirm', { confirmationId: confirmation.id })).status, 'pending');
+  assert.equal((await g.rpc('takeover')).owner, 'user');
+  await f.phone.task.approved.pendingWork;
+  assert.deepEqual(g.backgroundCalls, []);
 });
 
 test('拦截 exec 工具中的 adb、emulator、交互命令和原始节点调用，普通命令可用', async () => {
@@ -254,24 +303,104 @@ test('正常画面按像素读回，变化后拒绝旧帧；完成摘要和最�
   assert.equal(g.pushes.at(-1).payload.finalSnapshot.base64, 'frame-data');
 });
 
-test('首启确认成功配对后才持久启用；取消和撤权拒绝迟到请求', async t => {
+test('首次确认立即返回，冷启动及配对跨请求与连接断开继续，发一次 ready 并唤醒原会话', { timeout: 3000 }, async t => {
   const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const f = fixture(t, new TabletActivation(dir)), g = gatewayFixture(f);
   const params = { accepted: true, version: activationVersion };
-  const ready = Promise.withResolvers();
-  let enrollments = 0;
-  f.device.enrollment = { async enroll(_d, _rpc, guard) { enrollments++; await ready.promise; guard(); } };
+  const boot = Promise.withResolvers(), enroll = Promise.withResolvers(), pairing = Promise.withResolvers();
+  f.device.start = async () => { f.device.starts++; await boot.promise; };
+  f.device.enrollment = { async enroll(_d, rpc, guard) {
+    guard(); await rpc('node.list', {}); pairing.resolve(); await enroll.promise; guard();
+  } };
   assert.equal((await g.rpc('status')).phase, 'awaiting_activation');
   assert.match(f.phone.status().activation.notice, /无障碍.*封号/);
   assert.ok((await g.rpc('confirmActivation', { ...params, version: 1 })).error);
   assert.equal(f.device.starts, 0);
-  const submissions = [g.rpc('confirmActivation', params), g.rpc('confirmActivation', params)];
+  for (const state of await Promise.all([g.rpc('confirmActivation', params), g.rpc('confirmActivation', params)])) {
+    assert.deepEqual([state.phase,state.device,state.activation.status], ['starting','starting','starting']);
+  }
+  assert.equal((await f.before({ action: 'observe' })).block, true);
+  // The user closes the confirming socket. A second authorized viewer can still receive readiness.
+  g.clientLife.abort();
+  const second = { ...g.client, connId: 'client-B', connectionSignal: new AbortController().signal };
+  await g.rpc('status', { subscribe: true }, second);
+  boot.resolve();
+  await pairing.promise;
   assert.equal(new TabletActivation(dir).confirmed, false);
-  ready.resolve();
-  for (const r of await Promise.all(submissions)) assert.equal(r.phase, 'running');
-  assert.equal(enrollments, 1);
+  assert.equal((await g.rpc('status', {}, second)).device, 'starting');
+  enroll.resolve();
+  await f.phone.task.startup.work;
+  assert.equal(f.device.starts, 1);
   assert.equal(new TabletActivation(dir).confirmed, true);
+  assert.equal((await g.rpc('confirmActivation', params, second)).phase, 'running');
+  assert.equal(g.pushes.filter(p => p.payload.kind === 'ready').length, 1);
+  assert.deepEqual(g.backgroundCalls, ['node.list','chat.send']);
+  const sent = g.calls.at(-1).params;
+  assert.deepEqual([sent.sessionKey,sent.sessionId], [ctx.sessionKey,ctx.sessionId]);
+  assert.match(sent.message, /已就绪.*继续执行/);
+});
+
+test('启动失败后事件、状态及原对话均可见原因；同一任务可重试，旧确认不持久化', async t => {
+  const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const f = fixture(t, new TabletActivation(dir)), g = gatewayFixture(f);
+  await g.rpc('status', { subscribe: true });
+  f.device.start = async () => { throw new PhoneError('专用设备端口 5041 已被占用'); };
+  const params = { accepted: true, version: activationVersion };
+  assert.equal((await g.rpc('confirmActivation', params)).phase, 'starting');
+  await f.phone.task.startup.work;
+  const failed = (await g.rpc('status'));
+  assert.equal(failed.phase, 'awaiting_activation');
+  assert.match(failed.failureReason, /5041 已被占用/);
+  assert.equal(new TabletActivation(dir).confirmed, false);
+  assert.equal(g.pushes.find(x => x.payload.kind === 'startup_failed').payload.failureReason, failed.failureReason);
+  assert.match(g.calls.at(-1).params.message, /告诉用户原因.*5041 已被占用/);
+  f.device.start = async () => {};
+  f.device.enrollment = { async enroll() {} };
+  await g.rpc('confirmActivation', params);
+  await f.phone.task.startup.work;
+  assert.equal(f.phone.status().failureReason, undefined);
+  assert.equal(f.phone.status().phase, 'running');
+});
+
+test('就绪通知未送达时保留面板结果，重试复用同一唤醒标识且不重启设备', async t => {
+  const activation = { confirmed: false, confirm() { this.confirmed = true; } };
+  const f = fixture(t, activation);
+  let online = false;
+  const g = gatewayFixture(f, async () => ({ ok: online }));
+  await g.rpc('status', { subscribe: true });
+  const params = { accepted: true, version: activationVersion };
+  f.device.enrollment = { async enroll() {} };
+  await g.rpc('confirmActivation', params);
+  await f.phone.task.startup.work;
+  assert.equal(f.phone.status().phase, 'running');
+  assert.match(f.phone.status().notificationError, /通知未送达/);
+  assert.ok(g.pushes.some(p => p.payload.kind === 'notification_failed'));
+  online = true;
+  await g.rpc('confirmActivation', params);
+  await f.phone.task.startup.work;
+  assert.equal(f.phone.status().notificationError, undefined);
+  assert.equal(f.device.starts, 1);
+  assert.equal(g.calls.length, 3);
+  assert.equal(new Set(g.calls.map(c => c.params.idempotencyKey)).size, 1);
+});
+
+test('后台授权被撤销或服务停止时收回正在启动的设备，不向已失权的会话发送通知', async t => {
+  for (const source of ['authority', 'service']) {
+    const activation = { confirmed: false, confirm() { assert.fail('unexpected activation'); } };
+    const f = fixture(t, activation), g = gatewayFixture(f);
+    const boot = Promise.withResolvers(), entered = Promise.withResolvers();
+    f.device.start = async () => { entered.resolve(); await boot.promise; };
+    await g.rpc('confirmActivation', { accepted: true, version: activationVersion });
+    await entered.promise;
+    g[source].abort();
+    boot.resolve();
+    await f.phone.task.startup.work;
+    assert.equal(f.phone.status().phase, 'awaiting_activation');
+    assert.ok(f.device.stops);
+    assert.equal(g.calls.length, 0);
+  }
 });
 
 test('插件声明三种模型运行时的结果过滤器并注册内置工具的前置钩子', async () => {
@@ -322,7 +451,8 @@ test('首启期间叫停后迟到的配对结果不能持久启用或唤醒助�
   await started.promise;
   assert.equal((await g.rpc('stop')).phase, 'stopped');
   finish.resolve();
-  assert.ok((await request).error);
+  assert.equal((await request).phase, 'starting');
+  await f.phone.task.startup.work;
   assert.equal(new TabletActivation(dir).confirmed, false);
   assert.ok(!g.calls.some(c => c.method === 'chat.send'));
 });

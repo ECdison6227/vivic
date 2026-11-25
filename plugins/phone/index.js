@@ -5,6 +5,7 @@ import manifest from './openclaw.plugin.json' with { type: 'json' };
 import { Phone } from './lib/control.js';
 import { TabletActivation } from './lib/activation.js';
 import { AndroidDevice } from './lib/device.js';
+import { backgroundRpc } from './lib/background.js';
 import { registerGateway } from './lib/gateway.js';
 import { beforeTool, filterMobileResult } from './lib/mobile.js';
 import { Enrollment } from './lib/enrollment.js';
@@ -45,7 +46,7 @@ export default definePluginEntry({
       }
     });
     api.registerService({
-      id: manifest.id,
+      id: manifest.id, apiVersion: 2,
       async start(ctx) {
         const tls = api.config?.gateway?.tls;
         const cert = tls?.certPath?.trim();
@@ -61,6 +62,7 @@ export default definePluginEntry({
           ctx.gatewayEvents?.emit('progress', event, { scope: 'operator.write' });
         }, activation, api.pluginConfig?.idleMinutes);
         closeSocket = await listen(socket(), (b, guard) => handleLocal(service, b, guard));
+        gateway.start(ctx.scheduler, backgroundRpc(device.gatewayPort, device.tls));
         phone = service;
       },
       async stop() {

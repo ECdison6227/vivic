@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { dispatchGatewayMethod } from 'openclaw/plugin-sdk/gateway-method-runtime';
 import { eligible, validId } from './enrollment.js';
-import { requirePhone } from './control.js';
+import { scheduleAccepted } from './background.js';
+import { PhoneError, requirePhone } from './control.js';
 import { readJson, safeError, sendJson } from './transport.js';
 
 export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod) {
-  let lease;
+  let lease, scheduler, serviceRpc;
   const watchers = new Map();
   function subscribe(req, enabled) {
     const { client, context, sessionAccessAuthority: authority } = req;
@@ -51,6 +52,10 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
             !client.internal.syntheticClient && !client.internal.agentToolCaller && !client.internal.operatorRunAuthority &&
             (client.internal.operatorDeviceTokenIdentity || client.internal.operatorRoleActor?.kind === 'system') &&
             !client.connectionSignal?.aborted && req.hasCurrentClientAuthority?.() !== false, '需要原对话的已认证用户连接');
+          if (name === 'confirmActivation') {
+            const scopes = client.connect?.scopes;
+            requirePhone(Array.isArray(scopes) && scopes.includes('operator.admin'), '首次启用虚拟平板需要管理员权限');
+          }
           auth.assertCurrent();
         };
         check();
@@ -73,9 +78,53 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     requirePhone(p.taskId === t.id && t === phone.task && t.phase === 'running', '任务入口已失效');
   };
   method('status', (phone, t) => phone.status(t));
-  method('confirmActivation', async (phone, t, p, c) => {
-    const notice = await phone.confirmActivation(t, p.accepted, p.version, dispatch, c.check);
-    await wake(t, notice, '用户已阅读第三方账号风险提醒并启用虚拟平板。请查询原任务 ' + t.id + ' 的状态，设备就绪后获取新截图继续。');
+  async function notify(phone, t, notice, message, rpc, guard) {
+    // Retrying a transport failure may repeat an acknowledgement, never the device action or the turn.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      guard();
+      try {
+        await wake(t, notice, message, rpc);
+        if (t.notificationError) {
+          delete t.notificationError;
+          phone.event('progress');
+        }
+        return;
+      } catch {
+        guard();
+        if (attempt === 1) {
+          t.notificationError = '原对话通知未送达，请在任务面板查看结果';
+          phone.event('notification_failed');
+        }
+      }
+    }
+  }
+  method('confirmActivation', (phone, t, p, c) => {
+    requirePhone(scheduler && serviceRpc, '虚拟平板后台服务未就绪');
+    const begin = phone.acceptActivation(t, p.accepted, p.version);
+    const startup = t.startup;
+    if (!begin && (t.phase !== 'running' || startup.sent || startup.work)) return phone.status(t);
+    const revoked = () => {
+      if (t.startup === startup) phone.failActivation(t, '启用授权已撤销或服务已停止');
+    };
+    startup.work = scheduleAccepted(scheduler, t.life.signal, c.auth, serviceRpc, true, async (rpc, check, signal) => {
+      const guard = () => {
+        check();
+        requirePhone(phone.task === t && t.startup === startup, '启用请求已失效');
+      };
+      signal.addEventListener('abort', revoked, { once: true });
+      try {
+        try { if (begin) await phone.activate(t, rpc, guard); }
+        catch (e) {
+          guard();
+          phone.failActivation(t, e instanceof PhoneError ? e.message :
+            (e?.cause ?? e)?.name === 'TimeoutError' ? '等待专用节点配对或连接超时' : '专用平板配对未完成，请检查节点连接和配对设置');
+        }
+        const message = t.failureReason
+          ? '虚拟平板启动失败。请告诉用户原因：' + t.failureReason + '。可回到原任务面板重试。'
+          : '虚拟平板已就绪。请查询原任务并用 mobile_ui.observe 获取新画面，继续执行。';
+        await notify(phone, t, startup, message + ' 任务 ' + t.id, rpc, guard);
+      } finally { signal.removeEventListener('abort', revoked); }
+    }).catch(revoked).finally(() => { delete startup.work; });
     return phone.status(t);
   });
   method('allowNode', async (phone, t, p, c) => {
@@ -92,7 +141,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     active(phone, t, p);
     return phone.watch(c.check, dispatch);
   });
-  method('takeover', async (phone, t, p, c) => {
+  method('takeover', (phone, t, p, c) => {
     active(phone, t, p);
     const auth = c.auth.retain();
     let token;
@@ -108,31 +157,24 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     l.drop = () => drop(l);
     auth.signal.addEventListener('abort', l.drop, { once: true });
     c.connection?.addEventListener('abort', l.drop, { once: true });
-    try {
-      await phone.busy?.catch(() => {});
-      auth.assertCurrent();
-      c.check();
-      phone.checkController(token);
-    } catch (e) { drop(l); throw e; }
-    return { ...phone.status(), token, privatePath: '/vivic-phone/private' };
+    // The lease revokes agent access immediately. Private frame/input retain the
+    // same exclusive gate and will report busy until the already-dispatched step settles.
+    phone.checkController(token);
+    return { ...phone.status(), token, privatePath: '/vivic-phone/private', ...(phone.busy && { controlPending: true }) };
   });
 
-  async function wake(t, notice, message) {
+  async function wake(t, notice, message, rpc) {
     if (notice.sent) return;
-    if (notice.pending) return notice.pending;
     t.retiredRuns.add(notice.key);
-    notice.pending = (async () => {
-      const response = await dispatch('chat.send', { sessionKey: t.sessionKey, idempotencyKey: notice.key, message });
-      requirePhone(response.ok, '操作已生效，通知原对话失败，可重试原请求');
-      notice.sent = true;
-      if (typeof response.payload?.runId === 'string') {
-        t.runId = response.payload.runId;
-        t.retiredRuns.add(t.runId);
-      }
-    })();
-    try { await notice.pending; } finally { delete notice.pending; }
+    const response = await rpc('chat.send', { sessionKey: t.sessionKey, sessionId: t.sessionId, idempotencyKey: notice.key, message });
+    requirePhone(response.ok, '原对话通知未送达');
+    notice.sent = true;
+    if (typeof response.payload?.runId === 'string') {
+      t.runId = response.payload.runId;
+      t.retiredRuns.add(t.runId);
+    }
   }
-  async function resume(phone, t, p, c, intervention) {
+  function resume(phone, t, p, c, intervention) {
     active(phone, t, p);
     if (!(t.resume?.conn === c.conn && t.resume.id === p.interventionId && t.resume.intervention === intervention &&
         t.resume.epoch === phone.epoch)) {
@@ -141,21 +183,59 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
       drop();
       t.resume = { conn: c.conn, id: p.interventionId, intervention, epoch: phone.epoch, key: randomUUID() };
     }
-    await wake(t, t.resume, '用户已交还虚拟平板。请查询虚拟平板任务 ' + t.id + '，重新调用 mobile_ui.observe 获取平板状态，再继续。');
+    const receipt = t.resume;
+    if (!receipt.sent && !receipt.work) {
+      const current = () => phone.task === t && t.resume === receipt && phone.epoch === receipt.epoch;
+      receipt.work = scheduleAccepted(scheduler, t.life.signal, c.auth, serviceRpc, false, (rpc, check) =>
+        notify(phone, t, receipt, '用户已交还虚拟平板。请查询任务 ' + t.id + '，先观察再继续。', rpc, () => {
+          check(); requirePhone(current(), '交还入口已失效');
+        })).catch(() => {
+          if (current()) {
+            t.notificationError = '交还已生效，原对话通知未送达，可重试交还请求';
+            phone.event('notification_failed');
+          }
+        }).finally(() => { delete receipt.work; });
+    }
     return phone.status(t);
   }
   method('release', (phone, t, p, c) => resume(phone, t, p, c, false));
   method('completeIntervention', (phone, t, p, c) => resume(phone, t, p, c, true));
-  method('confirm', async (phone, t, p, c) => {
+  method('confirm', (phone, t, p, c) => {
     active(phone, t, p);
-    if (!t.approved || t.approved.id !== p.confirmationId || t.approved.epoch !== phone.epoch) {
-      await phone.approve(p.confirmationId, c.check, dispatch);
-      t.approved = { id: p.confirmationId, epoch: phone.epoch, key: randomUUID() };
+    let receipt = t.approved;
+    const repeat = receipt && receipt.id === p.confirmationId && receipt.epoch === phone.epoch;
+    if (repeat && (receipt.sent || receipt.pendingWork)) return { ok: receipt.status !== 'failed', status: receipt.status };
+    if (!repeat) {
+      requirePhone(phone.approval?.card && phone.approval.id === p.confirmationId, '确认卡已失效');
+      requirePhone(!phone.busy && scheduler && serviceRpc, '虚拟平板忙，请稍后确认');
+      receipt = t.approved = { id: p.confirmationId, epoch: phone.epoch, key: randomUUID(), status: 'pending' };
+      t.current = '正在执行已确认的操作';
+      phone.event('progress');
     }
-    await wake(t, t.approved, '用户已确认，虚拟平板已执行核对的动作。请查询任务 ' + t.id + '，用 mobile_ui.observe 核实结果。');
-    return { ok: true };
+    const current = () => phone.task === t && t.phase === 'running' && t.approved === receipt && phone.epoch === receipt.epoch;
+    const failed = () => {
+      if (!current() || receipt.status !== 'pending') return;
+      phone.approval = undefined;
+      receipt.status = 'failed';
+      t.current = '节点未证实操作成功，旧卡已失效，请重新观察，勿自动重放';
+      phone.event('confirmation_failed');
+    };
+    receipt.pendingWork = scheduleAccepted(scheduler, t.life.signal, c.auth, serviceRpc, false, async (rpc, check) => {
+      const guard = () => { check(); requirePhone(current(), '确认卡已失效'); };
+      guard();
+      if (!repeat) {
+        try {
+          await phone.approve(receipt.id, guard, rpc);
+          receipt.status = 'approved';
+          phone.event('approved');
+        } catch { guard(); failed(); }
+      }
+      const message = receipt.status === 'approved' ? '用户确认的动作已派发，请重新观察核实。' : '节点未证实操作成功，请重新观察，勿自动重放。';
+      await notify(phone, t, receipt, message + ' 任务 ' + t.id, rpc, guard);
+    }).catch(failed).finally(() => { delete receipt.pendingWork; });
+    return { ok: receipt.status !== 'failed', status: receipt.status };
   });
-  async function terminate(phone, t, p, c, cancel) {
+  function terminate(phone, t, p, c, cancel) {
     requirePhone(p.taskId === t.id);
     const phase = cancel ? 'cancelled' : 'stopped';
     if (t.phase !== phase) {
@@ -167,12 +247,21 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
       t.abortRequested = true;
       drop();
     }
-    if (t.abortRequested) {
-      for (const runId of t.retiredRuns) {
-        const response = await dispatch('chat.abort', { sessionKey: t.sessionKey, runId });
-        requirePhone(response.ok, '虚拟平板已停止，原对话的中断通知失败，可重试');
-      }
-      t.abortRequested = false;
+    if (t.abortRequested && !t.abortWork) {
+      // Device cancellation already retired the task. Abort only its recorded runs, even
+      // if the user starts a new task before the gateway acknowledges these requests.
+      const runs = [...t.retiredRuns];
+      t.abortWork = scheduleAccepted(scheduler, scheduler.signal, c.auth, serviceRpc, false, async rpc => {
+        for (const runId of runs) {
+          const r = await rpc('chat.abort', { sessionKey: t.sessionKey, runId });
+          requirePhone(r.ok);
+        }
+        t.abortRequested = false;
+        delete t.notificationError;
+      }).catch(() => {
+        t.notificationError = '平板已停止，原对话中断通知未送达，可重试原请求';
+        if (phone.task === t) phone.event('notification_failed');
+      }).finally(() => { delete t.abortWork; });
     }
     return phone.status(t);
   }
@@ -208,6 +297,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
       return true;
     } });
   return {
+    start(s, rpc) { scheduler = s; serviceRpc = rpc; },
     releaseViewer: () => drop(),
     progress(phone, event) {
       const t = phone.task, status = phone.status(t);
@@ -216,6 +306,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
       }
     },
     close() {
+      scheduler = serviceRpc = undefined;
       drop();
       for (const watch of watchers.values()) watch.close();
     },

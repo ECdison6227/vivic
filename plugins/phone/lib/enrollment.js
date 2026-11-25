@@ -14,7 +14,7 @@ export class Enrollment {
     this.file = join(directory, 'tablet-node.json');
     try { this.record = JSON.parse(readFileSync(this.file, 'utf8')); }
     catch (e) { if (e.code !== 'ENOENT') throw e; this.record = {}; }
-    if (this.record.nodeId && !validId(this.record.nodeId)) throw Error('专用节点绑定无效');
+    if (this.record.nodeId && !validId(this.record.nodeId)) throw new PhoneError('专用节点绑定无效');
   }
   save(record) {
     const tmp = this.file + '.' + randomUUID();
@@ -42,7 +42,7 @@ export class Enrollment {
         const setup = await call('device.pair.setupCode', { publicUrl: url, includeQr: false, bootstrapProfile: 'limited' });
         const ticket = JSON.parse(Buffer.from(setup.setupCode, 'base64url').toString());
         if (!setup.setupId || !(setup.expiresAtMs > Date.now()) || ticket.url !== url ||
-            typeof ticket.bootstrapToken !== 'string' || !/^[\w.-]+$/.test(ticket.bootstrapToken)) throw Error('网关返回的设置码无效');
+            typeof ticket.bootstrapToken !== 'string' || !/^[\w.-]+$/.test(ticket.bootstrapToken)) throw new PhoneError('网关返回的设置码无效');
         this.save({ setupId: setup.setupId, expiresAtMs: setup.expiresAtMs });
         await device.connectApp(ticket.bootstrapToken, ticket.tlsFingerprint);
       }
@@ -51,11 +51,12 @@ export class Enrollment {
         if (completion?.setupId === this.record.setupId && validId(completion.deviceId)) {
           this.save({ nodeId: completion.deviceId }); break;
         }
-        if (Date.now() >= this.record.expiresAtMs) throw Error('设置码已过期，请重试启用');
+        if (Date.now() >= this.record.expiresAtMs) throw new PhoneError('设置码已过期，请重试启用');
         await wait();
       }
     }
     const id = this.record.nodeId;
+    check(); signal.throwIfAborted();
     device.nodeId = id;
     await device.enableControl();
     for (;;) {

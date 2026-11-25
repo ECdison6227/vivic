@@ -1,3 +1,4 @@
+import { PhoneError } from './control.js';
 import { setTimeout as pause } from 'node:timers/promises';
 export const timeZone = 'Asia/Shanghai';
 export const hasSimplifiedChineseLocale = config => /\b(?:zh(?:-rCN|-CN|-Hans-CN|_CN)|b\+zh\+(?:Hans\+)?CN)\b/i.test(config);
@@ -20,12 +21,12 @@ export async function prepareGuest(shell) {
     await shell([...args, 'put', namespace, key, value]);
     const actual = await shell([...args, 'get', namespace, key]);
     if (!actual || !Number.isFinite(Number(actual)) || Number(actual) !== Number(value))
-      throw Error('专用虚拟平板系统设置未生效：' + key);
+      throw new PhoneError('专用虚拟平板系统设置未生效：' + key);
   }
 
   // Existing PINs are never cleared. A protected guest cannot silently become ready.
   await shell(['locksettings', 'set-disabled', '--user', '0', 'true']);
-  if (await shell(['locksettings', 'get-disabled', '--user', '0']) !== 'true') throw Error('虚拟平板锁屏仍启用');
+  if (await shell(['locksettings', 'get-disabled', '--user', '0']) !== 'true') throw new PhoneError('虚拟平板锁屏仍启用');
   await shell(['input', 'keyevent', 'KEYCODE_WAKEUP']);
   await shell(['wm', 'dismiss-keyguard']);
 
@@ -36,11 +37,11 @@ export async function prepareGuest(shell) {
   }
   await shell(['cmd', 'notification', 'set_dnd', 'none']);
   for (let attempt = 0; await shell(['settings', 'get', 'global', 'zen_mode']) !== '2'; attempt++) {
-    if (attempt === 19) throw Error('勿扰模式未生效');
+    if (attempt === 19) throw new PhoneError('勿扰模式未生效');
     await pause(100);
   }
-  if (await shell(['getprop', 'persist.sys.timezone']) !== timeZone) throw Error('北京时间未生效');
-  if (!hasSimplifiedChineseLocale(await shell(['am', 'get-config']))) throw Error('简体中文未生效');
+  if (await shell(['getprop', 'persist.sys.timezone']) !== timeZone) throw new PhoneError('北京时间未生效');
+  if (!hasSimplifiedChineseLocale(await shell(['am', 'get-config']))) throw new PhoneError('简体中文未生效');
 }
 
 const notificationOwners = new Set(['android', 'com.android.settings', 'com.android.systemui',
@@ -70,7 +71,7 @@ export function updateChannels(inventory) {
       channels.push({ pkg, id, blocked: Number(importance[1]) === 0 });
     }
   }
-  if (!recognizedRegistry) throw Error('无法读取系统通知类别');
+  if (!recognizedRegistry) throw new PhoneError('无法读取系统通知类别');
   return channels;
 }
 
@@ -83,19 +84,19 @@ export async function quietUpdateChannels(shell, invoke) {
     const opened = await shell(['am','start','-W','--user','0','-a','android.settings.CHANNEL_NOTIFICATION_SETTINGS',
       '-p','com.android.settings','--es','android.provider.extra.APP_PACKAGE',pkg,'--es','android.provider.extra.CHANNEL_ID',id]);
     if (!/Status: ok\b/.test(opened) || !/Activity: com\.android\.settings\/\S*ChannelNotificationSettingsActivity\b/.test(opened))
-      throw Error('系统更新通知设置未打开');
+      throw new PhoneError('系统更新通知设置未打开');
     try {
       const snap = await invoke('mobile.ui.observe', {});
       if (snap?.package !== 'com.android.settings' || !snap.snapshotId || !Array.isArray(snap.nodes))
-        throw Error('系统设置界面已改变');
+        throw new PhoneError('系统设置界面已改变');
       const targets = snap.nodes.filter(n => /^com\.android\.settings:id\/(?:main_switch_bar|settingslib_main_switch_bar|switch_bar)$/.test(n.viewId) &&
         n.flags?.enabled && n.actions?.includes('activate'));
       if (targets.length !== 1) continue; // Fixed-importance channels still respect device-wide DND.
       if (!(await inventory()).some(c => c.pkg === pkg && c.id === id && !c.blocked)) continue;
       const outcome = await invoke('mobile.ui.act', { snapshotId: snap.snapshotId, action: { type: 'activate', ref: targets[0].ref } });
-      if (!['completed','accepted_but_unverified'].includes(outcome?.code)) throw Error('系统更新通知开关已失效');
+      if (!['completed','accepted_but_unverified'].includes(outcome?.code)) throw new PhoneError('系统更新通知开关已失效');
       for (let i = 0; !(await inventory()).some(c => c.pkg === pkg && c.id === id && c.blocked); i++) {
-        if (i === 9) throw Error('系统更新通知开关未生效');
+        if (i === 9) throw new PhoneError('系统更新通知开关未生效');
         await pause(150);
       }
     } finally {

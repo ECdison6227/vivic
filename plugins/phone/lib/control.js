@@ -67,7 +67,7 @@ export class Phone {
     this.history = new Map();
   }
   get hasOpenTask() {
-    return this.task?.phase === 'running' || this.task?.phase === 'awaiting_activation';
+    return ['running', 'starting', 'awaiting_activation'].includes(this.task?.phase);
   }
   touch() {
     clearTimeout(this.timer);
@@ -98,8 +98,9 @@ export class Phone {
     requirePhone(Array.isArray(p.plan) && p.plan.length >= 1 && p.plan.length <= 24);
     const intent = line(p.intent), plan = p.plan.map(x => line(x));
     this.resetAccess();
+    clearTimeout(this.timer);
     const enabled = this.activation.confirmed;
-    this.task = { id: randomUUID(), sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId, originRunId: ctx.runId,
+    this.task = { id: randomUUID(), life: new AbortController(), sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId, originRunId: ctx.runId,
       retiredRuns: new Set([ctx.runId]), intent, plan, completed: 0, current: enabled ? '正在准备虚拟平板' : '等待用户确认首次启用',
       phase: enabled ? 'running' : 'awaiting_activation', owner: enabled ? 'agent' : 'waiting_user', revision: 0 };
     this.history.set(this.task.id, this.task);
@@ -113,6 +114,7 @@ export class Phone {
     requirePhone(t && t.sessionKey === ctx.sessionKey && (!ctx.sessionId || t.sessionId === ctx.sessionId),
       '本对话还没有平板任务：先调用 vivic_phone_task，action=begin，写明 intent 和 plan');
     requirePhone(!active || t === this.task && t.phase === 'running',
+      t.phase === 'starting' ? '虚拟平板正在启动和配对，请等待原对话的就绪通知' :
       t.phase === 'awaiting_activation' ? '平板等待用户首次启用确认：把 activation.notice 告诉用户并结束本轮，等用户确认'
         : '这个平板任务已结束：如需继续，重新调用 vivic_phone_task begin');
     return t;
@@ -122,13 +124,16 @@ export class Phone {
     return this.status(t ?? null);
   }
   status(t = this.task) {
-    const activation = this.activation.confirmed ? { status: 'confirmed', version: activationVersion } :
-      { status: 'required', version: activationVersion, notice: activationNotice };
+    const status = t?.phase === 'starting' ? 'starting' : this.activation.confirmed ? 'confirmed' : 'required';
+    const activation = { status, version: activationVersion, ...(status === 'required' && { notice: activationNotice }) };
     if (!t) return { phase: 'idle', activation };
     const { id: taskId, originRunId, intent, plan, completed, current, phase, owner, revision, intervention, summary, finalFrame } = t;
     return { taskId, originRunId, intent, plan, completed, current, phase, owner, revision, activation,
       ...(phase === 'running' && { nodeId: this.device.nodeId }),
-      ...(t === this.task && this.device.state && { device: this.device.state }), ...(t.app && { app: t.app }),
+      ...(t === this.task && this.device.state && { device: phase === 'starting' ? 'starting' : this.device.state }),
+      ...(t.failureReason && { failureReason: t.failureReason }),
+      ...(t.notificationError && { notificationError: t.notificationError }), ...(t.app && { app: t.app }),
+      ...(t.approved && t.approved.epoch === this.epoch && { confirmationOutcome: { id: t.approved.id, status: t.approved.status } }),
       ...(intervention && { intervention }), ...(t.otherNode && { explicitlyAllowedNode: t.otherNode }),
       ...(t === this.task && this.approval && { confirmationRequired: this.approval.kind }), ...(summary && { summary }), ...(finalFrame && { finalFrame: true }),
       ...(t === this.task && this.approval?.card && { confirmation: { id: this.approval.id, card: this.approval.card } }) };
@@ -150,37 +155,41 @@ export class Phone {
       throw error;
     }
   }
-  async confirmActivation(t, accepted, version, rpc, check) {
+  acceptActivation(t, accepted, version) {
     requirePhone(accepted === true && version === activationVersion, '请阅读当前风险提醒并明确确认启用');
-    requirePhone(t === this.task && (t.phase === 'awaiting_activation' || t.phase === 'running' && t.activationWake), '首次启用入口已失效');
-    if (t.phase === 'awaiting_activation') {
-      if (!t.enrolling) {
-        const guard = () => {
-          check();
-          requirePhone(t === this.task && t.phase === 'awaiting_activation', '启用请求已失效');
-        };
-        t.enrolling = (async () => {
-          await this.device.start();
-          guard();
-          await this.device.enrollment.enroll(this.device, rpc, guard);
-          guard();
-          this.activation.confirm();
-          this.device.enrolled = true;
-        })().finally(() => { delete t.enrolling; });
-      }
-      try { await t.enrolling; }
-      catch (error) { if (this.task === t && t.phase === 'awaiting_activation') await this.device.stop(); throw error; }
-      check();
-      if (t.activationWake) return t.activationWake;
-      t.activationWake = { key: randomUUID() };
-      t.phase = 'running';
-      t.owner = 'agent';
-      t.current = '正在准备虚拟平板';
-      this.touch();
-      this.event('started');
-      void this.startTask(t).catch(() => {});
-    }
-    return t.activationWake;
+    requirePhone(t === this.task && (['awaiting_activation','starting'].includes(t.phase) ||
+      t.phase === 'running' && t.startup), '首次启用入口已失效');
+    if (t.phase !== 'awaiting_activation') return false;
+    t.phase = 'starting';
+    t.current = '正在启动虚拟平板并配对';
+    delete t.failureReason;
+    delete t.notificationError;
+    t.startup = { key: randomUUID() };
+    this.event('started');
+    return true;
+  }
+  async activate(t, rpc, guard) {
+    guard();
+    await this.device.start();
+    guard();
+    await this.device.enrollment.enroll(this.device, rpc, guard);
+    guard();
+    try { this.activation.confirm(); }
+    catch { throw new PhoneError('设备已配对，但无法保存本机启用记录，请检查状态目录权限和剩余空间'); }
+    this.device.enrolled = true;
+    t.phase = 'running';
+    t.owner = 'agent';
+    t.current = '虚拟平板已就绪';
+    this.touch();
+    this.event('ready');
+  }
+  failActivation(t, reason) {
+    if (t !== this.task || t.phase !== 'starting') return;
+    void this.device.stop();
+    t.phase = 'awaiting_activation';
+    t.failureReason = reason;
+    t.current = '启动失败：' + reason;
+    this.event('startup_failed');
   }
   lockAgent() { requirePhone(this.task?.phase === 'running' && this.task.owner === 'agent', '虚拟平板已暂停助手访问'); }
   protect(app, reason, node = this.observation?.node || this.device.nodeId) {
@@ -205,8 +214,7 @@ export class Phone {
     this.touch();
     const promise = Promise.resolve().then(async () => {
       guard();
-      await this.device.start();
-      guard();
+      requirePhone(this.device.state === 'ready', '设备尚未就绪，请等待就绪事件或重新开始任务');
       const value = await work(guard);
       guard();
       return value;
@@ -451,7 +459,7 @@ export class Phone {
       // and retire the old model references before requesting a new generation.
       this.observation = undefined;
       this.frame = undefined;
-      const r = await rpc('node.invoke', { nodeId: this.device.nodeId, command: 'mobile.ui.observe',
+      const r = await rpc('node.invoke', { nodeId: this.device.nodeId, command: 'mobile.ui.observe', timeoutMs: 4000,
         params: {}, idempotencyKey: randomUUID() });
       guard();
       requirePhone(r.ok, '节点暂时无法观察');
@@ -482,7 +490,6 @@ export class Phone {
       const code = (r.payload?.payload ?? JSON.parse(r.payload?.payloadJSON || 'null'))?.code;
       requirePhone(r.ok && ['completed', 'accepted_but_unverified'].includes(code),
         '节点未证实动作成功，旧卡已失效。请重新观察，勿自动重放');
-      this.event('approved');
       return { ok: true };
     }, check);
   }
@@ -500,6 +507,7 @@ export class Phone {
     delete this.task.otherNode;
     delete this.task.intervention;
     this.task.phase = phase;
+    this.task.life.abort();
     this.task.current = { stopped: '已叫停', cancelled: '已取消', completed: '已完成' }[phase];
     this.event(phase);
     if (phase !== 'completed') void this.device.stop();

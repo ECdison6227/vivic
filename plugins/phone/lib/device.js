@@ -8,6 +8,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
 import { setTimeout as pause } from 'node:timers/promises';
+import { PhoneError } from './control.js';
 import { digest, projectFrame } from './screen.js';
 import { timeZone, hasSimplifiedChineseLocale, prepareGuest, quietUpdateChannels } from './android-profile.js';
 
@@ -19,10 +20,23 @@ const service = appPackage + '/ai.openclaw.app.accessibility.OpenClawAccessibili
 
 const keys = { back: 4, home: 3, enter: 66, recent: 187 };
 
+// execFile errors can include the command and its arguments. Only expose our own
+// diagnostics, standard error categories and numeric exit codes to the client.
+function describeDeviceError(error, signal) {
+  const cause = signal?.reason ?? error.cause ?? error;
+  if (cause instanceof PhoneError) return cause.message;
+  if (cause.name === 'TimeoutError' || error.killed) return '等待超时';
+  if (error.code === 'ENOENT') return '所需文件或可执行程序不存在';
+  if (['EACCES', 'EPERM'].includes(error.code)) return '操作系统拒绝访问';
+  if (error.name === 'AbortError') return '操作已中断';
+  if (Number.isInteger(error.code)) return '本机命令退出，退出码 ' + error.code;
+  return '本机设备操作失败';
+}
+
 async function requireFree(port) {
   await new Promise((resolve, reject) => {
     const socket = createServer();
-    socket.once('error', () => reject(Error('专用设备端口不可用')));
+    socket.once('error', e => reject(new PhoneError('专用设备端口 ' + port + (e.code === 'EADDRINUSE' ? ' 已被占用' : ' 无法监听'))));
     socket.listen(port, '127.0.0.1', () => socket.close(resolve));
   });
 }
@@ -58,7 +72,7 @@ export class AndroidDevice {
     await mkdir(this.avds, { recursive: true, mode: 0o700 });
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const expected = join(await realpath(this.avds), name + '.avd');
-    if (await realpath(directory) !== expected) throw Error('专用虚拟平板路径不匹配');
+    if (await realpath(directory) !== expected) throw new PhoneError('专用虚拟平板路径不匹配');
     // Published Android SDK Pixel Tablet hardware profile, with no host-specific paths.
     try { await copyFile(new URL('./pixel-tablet.ini', import.meta.url), config, constants.COPYFILE_EXCL); }
     catch (e) { if (e.code !== 'EEXIST') throw e; }
@@ -71,7 +85,7 @@ export class AndroidDevice {
     if (!target || await realpath(target) !== expected || await realpath(directory) !== expected ||
         !/^hw\.device\.name\s*=\s*pixel_tablet\s*$/m.test(ini) ||
         !/^image\.sysdir\.1\s*=\s*system-images\/android-35\/google_apis_playstore_tablet\/arm64-v8a\/?\s*$/m.test(ini))
-      throw Error('专用虚拟平板配置不匹配');
+      throw new PhoneError('专用虚拟平板配置不匹配');
   }
 
   child(file, args) {
@@ -80,9 +94,11 @@ export class AndroidDevice {
     const exited = new Promise(resolve => { p.once('exit', resolve); p.once('error', resolve); });
     const child = { p, exited };
     this.children.add(child);
-    exited.then(() => {
+    const life = this.life;
+    exited.then(code => {
       this.children.delete(child);
-      this.life?.abort();
+      const component = file === this.adb ? '专用 adb 服务' : '安卓模拟器';
+      life?.abort(new PhoneError(component + '已退出' + (Number.isInteger(code) ? '（退出码 ' + code + '）' : '')));
       // A failed component retires its sibling.
       for (const other of this.children) if (other.p.connected) other.p.disconnect();
     });
@@ -91,11 +107,13 @@ export class AndroidDevice {
 
   async boot() {
     const life = this.life = new AbortController();
+    this.bootStage = '检查专用 AVD 和端口';
     await this.provision();
     // Refuse occupied endpoints instead of attaching to another emulator or server.
     for (const port of [5041, 5660, 5661, 8556]) await requireFree(port);
     life.signal.throwIfAborted();
     const bootSignal = AbortSignal.any([life.signal, AbortSignal.timeout(180000)]);
+    this.bootStage = '启动专用 adb 服务';
     this.child(this.adb, ['-L', 'tcp:127.0.0.1:5041', 'nodaemon', 'server']);
     const adbRead = async (args, timeout = 4000) => (await exec(this.adb, ['-P', '5041', ...args],
       { env: this.env, timeout, signal: bootSignal, maxBuffer: 1024 * 1024 })).stdout.trim();
@@ -107,6 +125,7 @@ export class AndroidDevice {
       s.once('error', () => resolve(false));
     });
     while (!(await portReady(5041))) await pause(200, undefined, { signal: bootSignal });
+    this.bootStage = '等待模拟器开机和 adb 就绪';
     this.child(join(this.sdk, 'emulator/emulator'), ['-avd', name, '-ports', '5660,5661', '-no-window',
       '-no-audio', '-no-boot-anim', '-no-snapshot', '-timezone', timeZone, '-change-locale', 'zh-CN', '-grpc', '8556', '-grpc-use-jwt']);
     // With an explicit port pair outside normal discovery, attach only our own daemon and transport.
@@ -119,11 +138,13 @@ export class AndroidDevice {
       await pause(500, undefined, { signal: bootSignal });
     }
     if (await adbRead(['-s', serial, 'shell', 'getprop', 'ro.boot.qemu.avd_name']) !== name || !(await portReady(8556)))
-      throw Error('专用虚拟平板身份或控制端口未就绪');
+      throw new PhoneError('专用虚拟平板身份或控制端口未就绪');
     const shell = args => adbRead(['-s', serial, 'shell', ...args], 20000);
     const smallestWidth = /\bsw(\d+)dp\b/.exec(await shell(['am', 'get-config']));
-    if (!smallestWidth || Number(smallestWidth[1]) < 600) throw Error('安卓未报告平板尺寸');
+    if (!smallestWidth || Number(smallestWidth[1]) < 600) throw new PhoneError('安卓未报告平板尺寸');
+    this.bootStage = '初始化安卓系统设置';
     await prepareGuest(shell);
+    this.bootStage = '校验并安装 Vivic APK';
     const hash = createHash('sha256');
     for await (const chunk of createReadStream(this.apk)) hash.update(chunk);
     const expectedHash = hash.digest('hex');
@@ -136,8 +157,9 @@ export class AndroidDevice {
     if (await installedHash() !== expectedHash) {
       await exec(this.adb, ['-P', '5041', '-s', serial, 'install', '-r', '-t', this.apk],
         { env: this.env, timeout: 90000, signal: bootSignal });
-      if (await installedHash() !== expectedHash) throw Error('Vivic APK 校验失败');
+      if (await installedHash() !== expectedHash) throw new PhoneError('Vivic APK 校验失败');
     }
+    this.bootStage = '建立专用节点与网关的连接';
     await adbRead(['-s', serial, 'reverse', 'tcp:' + this.gatewayPort, 'tcp:' + this.gatewayPort]);
     if (this.enrolled) {
       await this.connectApp();
@@ -148,10 +170,10 @@ export class AndroidDevice {
         const receipt = await shell(read);
         if (receipt) {
           const r = JSON.parse(receipt);
-          if (r.mode !== 'connect' || r.connected !== true || r.ok !== true) throw Error('专用节点重连失败');
+          if (r.mode !== 'connect' || r.connected !== true || r.ok !== true) throw new PhoneError('专用节点重连失败');
           break;
         }
-        if (i === 65) throw Error('专用节点重连超时');
+        if (i === 65) throw new PhoneError('专用节点重连超时');
         await pause(500, undefined, { signal: bootSignal });
       }
     }
@@ -163,7 +185,7 @@ export class AndroidDevice {
     if (token && this.tls) {
       const pin = fingerprint || new X509Certificate(await readFile(this.certPath)).fingerprint256;
       const hex = pin.replace(/^sha256:/i, '').replaceAll(':', '').toLowerCase();
-      if (!/^[0-9a-f]{64}$/.test(hex)) throw Error('网关证书指纹无效');
+      if (!/^[0-9a-f]{64}$/.test(hex)) throw new PhoneError('网关证书指纹无效');
       await adb(['am', 'force-stop', '--user', '0', appPackage]);
       await this.writePreference('gateway.tls.manual|127.0.0.1|' + this.gatewayPort, 'string', hex);
     }
@@ -181,7 +203,7 @@ export class AndroidDevice {
       child.stdin.on('error', () => {});
       child.stdin.end((token || '') + '\n');
       child.once('error', reject);
-      child.once('exit', code => code === 0 ? resolve() : reject(Error('节点连接请求失败')));
+      child.once('exit', code => code === 0 ? resolve() : reject(new PhoneError('Vivic 安卓 App 未接受节点连接请求')));
     });
   }
 
@@ -189,7 +211,7 @@ export class AndroidDevice {
   async writePreference(key, type, value) {
     if (!(key === 'mobileUi.accessibilityControl.enabled' && type === 'boolean' && value === 'true' ||
         key === 'gateway.tls.manual|127.0.0.1|' + this.gatewayPort && type === 'string' && /^[0-9a-f]{64}$/.test(value)))
-      throw Error('无效的应用设置');
+      throw new PhoneError('无效的应用设置');
     const name = key.replaceAll('.', '[.]');
     const element = type === 'boolean' ? '<boolean name="' + key + '" value="true" />' : '<string name="' + key + '">' + value + '</string>';
     const old = type === 'boolean' ? ' value="[^"]*"[[:space:]]*/>' : '>[^<]*</string>';
@@ -210,7 +232,7 @@ export class AndroidDevice {
     await shell(['pm', 'enable', '--user', '0', service]);
     const current = await shell(['settings', '--user', '0', 'get', 'secure', 'enabled_accessibility_services']);
     const components = current === 'null' || !current ? [] : current.split(':');
-    if (!components.every(s => /^[a-zA-Z0-9_.$/]+$/.test(s))) throw Error('无障碍服务清单格式无效');
+    if (!components.every(s => /^[a-zA-Z0-9_.$/]+$/.test(s))) throw new PhoneError('无障碍服务清单格式无效');
     if (!components.includes(service)) await shell(['settings', '--user', '0', 'put', 'secure',
       'enabled_accessibility_services', [...components, service].join(':')]);
     await shell(['settings', '--user', '0', 'put', 'secure', 'accessibility_enabled', '1']);
@@ -224,9 +246,14 @@ export class AndroidDevice {
     if (!this.starting) {
       this.starting = (async () => {
         await this.shutdown();
-        if (this.stopping) throw Error('虚拟平板启动已中断');
+        if (this.stopping) throw new PhoneError('虚拟平板启动已中断');
         try { await this.boot(); }
-        catch (e) { console.warn('[vivic-phone] 启动失败原因：' + (e?.message ?? e)); await this.shutdown(); throw Error('虚拟平板启动失败，请检查本地设备、权限和专用端口'); }
+        catch (e) {
+          const reason = (this.bootStage || '启动虚拟平板') + '失败：' + describeDeviceError(e, this.life?.signal);
+          console.warn('[vivic-phone] 启动失败原因：' + reason);
+          await this.shutdown();
+          throw new PhoneError(reason);
+        }
       })().finally(() => { this.starting = undefined; });
     }
     await this.starting;
@@ -267,10 +294,11 @@ export class AndroidDevice {
         env: this.env, encoding: 'buffer', maxBuffer: 16 * 1024 * 1024, timeout: 12000, signal: this.life.signal,
       });
       return result.stdout;
-    } catch {
-      this.life?.abort();
+    } catch (error) {
+      const reason = new PhoneError('专用 adb 操作失败：' + describeDeviceError(error, this.life?.signal));
+      this.life?.abort(reason);
       void this.shutdown();
-      throw Error('虚拟平板设备操作已中断');
+      throw reason;
     }
   }
   async privateScreenshot(guard) {
@@ -284,7 +312,7 @@ export class AndroidDevice {
     if (a.kind === 'tap') args = ['tap', a.x, a.y];
     else if (a.kind === 'swipe') args = ['swipe', a.x, a.y, a.toX, a.toY, a.duration];
     else if (a.kind === 'key') args = ['keyevent', keys[a.key]];
-    else throw Error('独占会话仅接受触控与系统按键');
+    else throw new PhoneError('独占会话仅接受触控与系统按键');
     await this.privateAdb(['shell', 'input', ...args.map(String)], guard);
   }
 }

@@ -14,7 +14,15 @@
 }
 ```
 
-在原任务展示服务端返回的完整 `activation.notice`。用户点「我已了解风险，启用虚拟平板」才调用 `vivic.phone.confirmActivation`，传原 `sessionKey`、`taskId`、展示的 `version` 和 `accepted:true`。返回任务状态，`activation` 变为 `{"status":"confirmed","version":2}`。该方法还依赖确认者的网关管理及配对权限。该请求涵盖冷启动、安装 APK、连接网关以及指定节点的无障碍能力批准。客户端应显示正在启用并允许冷启动所需时间。请求成功时节点已通过网关核验；客户端可等 `ready` 事件或刷新状态。连接超时后从原任务查询状态，需要时重试同一确认。原对话会收到继续执行的通知。
+在原任务展示服务端返回的完整 `activation.notice`。用户点「我已了解风险，启用虚拟平板」才调用 `vivic.phone.confirmActivation`，传原 `sessionKey`、`taskId`、展示的 `version` 和 `accepted:true`。确认者须有 `operator.admin` 及原会话写权限。服务受理后立即返回下列字段，客户端显示「正在启动虚拟平板并配对」，停用确认按钮，等待进度事件或重查状态。
+
+```json
+{"phase":"starting","owner":"waiting_user","device":"starting","activation":{"status":"starting","version":2}}
+```
+
+冷启动、APK 安装和指定节点的配对在后台执行。确认请求超时或客户端断开后，用同一会话和任务标识重查状态。启动中重复确认共用同一后台任务。完成后发布 `ready`，状态变为 `running`、`agent`、`ready`，`activation.status` 变为 `confirmed`。原对话收到继续执行的通知，助手先观察再操作。
+
+启动或配对失败时发布 `startup_failed` 并回到 `awaiting_activation`，面板展示可读的 `failureReason`，原对话收到同一原因并提示用户。明确重试时再提交同一版本的确认。原对话按发起时的会话标识和会话实例定位，同一次通知重试使用同一幂等键。若通知投递失败，面板收到 `notification_failed`，重连后也可读取 `notificationError` 和设备实际状态。设备已就绪时再次确认可补发通知。叫停、取消、用户权限撤销或插件服务停止会中断后台工作。
 
 用户关闭提醒时保留待确认任务，可重新打开，也可叫停或按既有流程二次确认取消。取消后旧按钮失效。首次启用确认与登录介入、支付和发送确认分别处理。启用记录属于本机这一台专用虚拟平板，跨对话、服务重启有效。后续任务直接启动。
 
@@ -30,7 +38,7 @@
 {"taskId":"<任务标识>","revision":4,"kind":"action_required"}
 ```
 
-`kind` 可能为 `activation_required`、`started`、`ready`、`progress`、`action_required`、`control`、`resumed`、`confirmation`、`approved`、`completed`、`cancelled`、`stopped`。同一任务的 `revision` 单调递增。收到轻量通知后，客户端以原会话权限读取状态；首次连接、重连或漏序也这样处理。其他会话查询该标识会被拒绝。广播不携带任务正文或图像。处于其他会话的客户端可以只在回到原对话时补查。
+`kind` 可能为 `activation_required`、`started`、`ready`、`startup_failed`、`progress`、`action_required`、`control`、`resumed`、`confirmation`、`approved`、`confirmation_failed`、`notification_failed`、`completed`、`cancelled`、`stopped`。同一任务的 `revision` 单调递增。收到轻量通知后，客户端以原会话权限读取状态；首次连接、重连或漏序也这样处理。其他会话查询该标识会被拒绝。广播不携带任务正文或图像。处于其他会话的客户端可以只在回到原对话时补查。
 
 ```json
 {
@@ -46,11 +54,13 @@
 | --- | --- |
 | `device`、`app` | 当前设备可能为 `starting`、`ready`、`stopping`、`off`。已有正常观察时，`app` 标识最近观察的应用。 |
 | `nodeId`、`explicitlyAllowedNode` | 前者为专用平板的完整配对 ID，后者仅在用户明确授权另一节点时出现。省略目标的模型调用始终使用专用平板。 |
-| `activation` | `required` 时展示当前版本提醒，`confirmed` 表示用户已接受该版本。待启用阶段没有节点 ID 或介入令牌。 |
+| `activation` | `required` 时展示当前版本提醒，`starting` 表示已受理确认，`confirmed` 表示该版本启用记录已保存。待启用阶段没有节点 ID 或介入令牌。 |
 | `owner` | `agent`、`user`、`waiting_user`。终态以 `phase` 为准。 |
-| `phase` | `idle` 表示这个会话没有任务。`awaiting_activation` 表示本任务等待首次启用确认。其余为 `running`、`completed`、`cancelled`、`stopped`。 |
+| `phase` | `idle` 表示这个会话没有任务。`awaiting_activation` 表示等待确认或重试，`starting` 表示首次启动和配对进行中。其余为 `running`、`completed`、`cancelled`、`stopped`。 |
+| `failureReason`、`notificationError` | 分别为启动失败原因、原对话通知投递失败的提示，可直接显示。在状态仍有失败原因时保留重试入口。 |
 | `intervention` | 仅等待登录等人工介入期间有 `{id,app,reason,nodeId}`。原因有 `login`、`password`、`verification_code`、`captcha`。显示「需要采取行动」、具体站点或应用和原因。 |
 | `confirmationRequired`、`confirmation` | 被拦动作的核对类别为 `payment`、`send` 或 `review`。有待确认回答卡时返回 `{id,card}`。按原对话的回答卡规范渲染，点明确的确认按钮才调用 `confirm`。 |
+| `confirmationOutcome` | 本次核对的 `{id,status}`。`pending` 表示已受理，`approved` 表示节点已接受操作，业务结果仍须重新观察。`failed` 表示节点执行未获证实，旧卡失效。 |
 | `summary`、`finalFrame` | 仅成功完结提供摘要和 `finalFrame:true`。以同一标识调用 `frame` 取得最后截图，用该静态图替代动画。结果文字和表格仍由原对话交付。 |
 
 服务在内存中保留最近 16 项任务和它们的完成截图。过期或服务重启后，入口失效。普通模型观察可包含图片；面板的独占帧通过私有接口传输。客户端可将正常完成摘要保留在原消息，敏感画面禁止缓存。
@@ -62,15 +72,15 @@
 | 方法 | 额外参数 | 成功结果 |
 | --- | --- | --- |
 | `vivic.phone.status` | 可省略 `taskId` 查询此会话最近任务，可传 `subscribe:true/false` 开关定向进度 | 任务状态，或带 `activation` 的 `idle` 状态 |
-| `vivic.phone.confirmActivation` | `accepted:true`、`version` | 原任务状态。仅原任务的已认证真人连接可确认。按版本确认并完成绑定设备的配对，重复请求共用同一进行中的启用流程。 |
+| `vivic.phone.confirmActivation` | `accepted:true`、`version` | 首次受理立即返回启动中状态。仅原任务的已认证真人连接可确认。重复请求返回当前状态，最终结果见 `ready` 或 `startup_failed`。 |
 | `vivic.phone.allowNode` | 用户选定的完整 `nodeId`、`confirmed:true` | 先通过 `node.describe` 核验是在线且支持 mobile_ui 的安卓节点，再返回含 `explicitlyAllowedNode` 的状态。授权限当前任务，接管、介入及终态会撤销。 |
 | `vivic.phone.frame` | 无 | 助手控制时的一帧；已完成时为最后截图。其他状态拒绝普通旁观。 |
-| `vivic.phone.takeover` | 等待介入时必须带 `interventionId` | 状态、`token` 和 `privatePath`。停止接受助手动作，等已派发步骤结束后开放独占入口。 |
-| `vivic.phone.release` | `safeToResume:true` | 普通接管者确认画面安全后交还。状态变为 `agent`，通知原对话先执行新的 `mobile_ui.observe` 再继续。 |
+| `vivic.phone.takeover` | 等待介入时必须带 `interventionId` | 立即返回状态、`token` 和 `privatePath`，同步撤回助手控制权。如有 `controlPending:true`，已派发步骤仍在收尾；使用同一令牌重试独占取帧，取得新帧后才允许输入。 |
+| `vivic.phone.release` | `safeToResume:true` | 普通接管者确认画面安全后交还。立即返回 `owner:"agent"`，后台通知原对话先执行新的 `mobile_ui.observe` 再继续。 |
 | `vivic.phone.completeIntervention` | `interventionId`、`safeToResume:true` | 独占连接确认已离开含凭据画面后恢复。原介入入口失效。 |
-| `vivic.phone.stop` | 无 | 立即叫停，撤销入口并中断设备，将停止通知发给这个任务的对话运行。 |
+| `vivic.phone.stop` | 无 | 立即叫停并撤销入口，返回 `stopped`。后台中断这个任务已记录的对话运行。二次确认取消同样在进入终态后执行中断。 |
 | `vivic.phone.cancel` | 第一次不带 `challenge`。第二次带返回的 `challenge` | 第一次返回 `{confirmationRequired:true,challenge}`。显示「取消任务？」和「继续」「取消任务」。同一连接须在 60 秒内提交第二次请求，才进入 `cancelled`。 |
-| `vivic.phone.confirm` | `confirmationId` | `{ok:true}`。只执行卡片绑定的一个设备动作，通知助手截图核实执行结果。 |
+| `vivic.phone.confirm` | `confirmationId` | 首次返回 `{ok:true,status:"pending"}`。仅派发卡片绑定的一个动作。等待 `approved` 或 `confirmation_failed`，断线后查 `confirmationOutcome`。同一卡片重复确认返回已知结果。 |
 
 `intervention.nodeId` 如与专用 `nodeId` 不同，客户端应显示目标设备，让用户直接在那台设备输入，再用原介入编号完成交还；此时私有平板帧不可用。
 
