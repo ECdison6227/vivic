@@ -140,3 +140,71 @@ test('取消启动会中断在途目录查询，无需等满就绪超时', async
   task.abort(Error('任务已叫停'));
   await assert.rejects(work, /任务已叫停/);
 });
+
+test('已启用节点在等待中恢复被关掉的系统、服务或应用开关，每次等待只重启一次', async t => {
+  t.mock.method(console, 'info', () => {});
+  const ready = { ...upgrade, connected: true, approvalState: 'approved' };
+  for (const status of ['安卓系统无障碍未开启', 'Vivic 无障碍服务未启用', 'Vivic 应用内的 Control other apps 未开启']) {
+    const calls = [];
+    const device = { life: new AbortController(), nodeId, enrolled: true,
+      async accessibilityStatus(guard, signal) { guard(); signal.throwIfAborted(); calls.push('status'); return status; },
+      async enableControl(guard, signal) { guard(); signal.throwIfAborted(); calls.push('repair'); } };
+    let reads = 0;
+    await waitForMobileCommands(device, async method => {
+      calls.push(method);
+      return { ok: true, payload: { nodes: [++reads === 3 ? ready : { ...ready, commands: [] }] } };
+    }, () => {}, { intervalMs: 1 });
+    assert.deepEqual(calls, ['node.list','status','repair','node.list','node.list']);
+  }
+});
+
+test('缺启用记录、开关正常或读数不明都不触发恢复，健康后变为关闭仍能被发现', async t => {
+  t.mock.method(console, 'info', () => {});
+  let now = 10000;
+  t.mock.method(Date, 'now', () => now);
+  for (const [enrolled, statuses, expected] of [
+    [false, ['安卓系统无障碍未开启'], 0],
+    [true, ['系统无障碍和应用控制开关均已开启', '无法读取安卓系统无障碍开关'], 0],
+    [true, ['系统无障碍和应用控制开关均已开启', 'Vivic 无障碍服务未启用'], 1],
+  ]) {
+    let reads = 0, checks = 0, repaired = 0;
+    const device = { life: new AbortController(), nodeId, enrolled,
+      async accessibilityStatus() { return statuses[checks++]; }, async enableControl() { repaired++; } };
+    await waitForMobileCommands(device, async method => {
+      assert.equal(method, 'node.list');
+      now += 5100;
+      return { ok: true, payload: { nodes: [{ ...upgrade, connected: true, approvalState: 'approved',
+        commands: ++reads === 3 ? mobile : [] }] } };
+    }, () => {}, { intervalMs: 1 });
+    assert.equal(checks, enrolled ? 2 : 0);
+    assert.equal(repaired, expected);
+  }
+});
+
+test('诊断和恢复均受当前授权、任务取消和原就绪期限约束', async t => {
+  t.mock.method(console, 'info', () => {});
+  t.mock.method(console, 'warn', () => {});
+  for (const failure of ['revoked', 'cancelled', 'timeout']) {
+    const task = new AbortController();
+    let repairs = 0;
+    const device = { life: new AbortController(), nodeId, enrolled: true,
+      async accessibilityStatus() {
+        if (failure === 'revoked') this.enrolled = false;
+        return '安卓系统无障碍未开启';
+      },
+      async enableControl(guard, signal) {
+        guard(); repairs++;
+        if (failure === 'cancelled') task.abort(Error('已叫停'));
+        signal.throwIfAborted();
+        await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+      } };
+    const rpc = async () => ({ ok: true, payload: { nodes: [] } });
+    // AbortSignal.timeout alone does not retain the Node event loop.
+    const pending = setTimeout(() => {}, 2000);
+    try {
+      await assert.rejects(waitForMobileCommands(device, rpc, () => {}, { signal: task.signal, intervalMs: 2, timeoutMs: 50 }),
+        failure === 'revoked' ? /授权或节点已改变/ : failure === 'cancelled' ? /已叫停/ : /等待专用节点移动命令超时.*安卓系统无障碍未开启/);
+      assert.equal(repairs, failure === 'revoked' ? 0 : 1);
+    } finally { clearTimeout(pending); }
+  }
+});

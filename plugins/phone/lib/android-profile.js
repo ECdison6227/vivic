@@ -1,7 +1,12 @@
-import { PhoneError } from './control.js';
+import { PhoneError } from './errors.js';
 import { setTimeout as pause } from 'node:timers/promises';
 export const timeZone = 'Asia/Shanghai';
 export const hasSimplifiedChineseLocale = config => /\b(?:zh(?:-rCN|-CN|-Hans-CN|_CN)|b\+zh\+(?:Hans\+)?CN)\b/i.test(config);
+export const disabledControl = Object.freeze({
+  system: '安卓系统无障碍未开启',
+  service: 'Vivic 无障碍服务未启用',
+  app: 'Vivic 应用内的 Control other apps 未开启',
+});
 const settings = [
   ['global', 'window_animation_scale', '0'],
   ['global', 'transition_animation_scale', '0'],

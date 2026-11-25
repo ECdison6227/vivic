@@ -1,19 +1,20 @@
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { mkdir, mkdtemp, readFile, realpath, copyFile, writeFile, rm, chmod } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, copyFile, writeFile, chmod } from 'node:fs/promises';
 import { constants, createReadStream } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { connect, createServer } from 'node:net';
 import { setTimeout as pause } from 'node:timers/promises';
+import { markAdbOwner, reapAdbServers } from './adb-server.js';
 import { PhoneError } from './control.js';
 import { isHome, resetDesktop } from './desktop.js';
 import { startNodeLink } from './node-link.js';
 import { tabletName } from './node-policy.js';
 import { digest, projectFrame } from './screen.js';
-import { timeZone, hasSimplifiedChineseLocale, prepareGuest, quietUpdateChannels } from './android-profile.js';
+import { timeZone, disabledControl, prepareGuest, quietUpdateChannels } from './android-profile.js';
 
 const exec = promisify(execFile);
 const name = 'vivic-tablet-agent';
@@ -111,9 +112,12 @@ export class AndroidDevice {
   }
 
   async startAdbServer() {
+    await reapAdbServers(this.directory, this.adb, this.env);
+    this.life?.signal.throwIfAborted();
     this.socketDir = await mkdtemp(join(this.directory, 'adb-'));
     await chmod(this.socketDir, 0o700);
     this.socketDir = await realpath(this.socketDir);
+    await markAdbOwner(this.socketDir);
     this.socketPath = join(this.socketDir, 's');
     if (Buffer.byteLength(this.socketPath) >= 104) throw new PhoneError('状态目录路径过长，无法创建专用 adb 套接字');
     this.env.ADB_SERVER_SOCKET = 'localfilesystem:' + this.socketPath;
@@ -197,8 +201,8 @@ export class AndroidDevice {
     this.session = true;
   }
 
-  async connectApp(token) {
-    const adb = args => this.privateAdb(['shell', ...args], () => {});
+  async connectApp(token, guard = () => {}, signal = this.life?.signal) {
+    const adb = args => this.privateAdb(['shell', ...args], guard, signal);
     await adb(['run-as', appPackage, 'rm', '-f', 'cache/voice_e2e_result.json']);
     await adb(['am', 'start', '-W', '-n', appPackage + '/ai.openclaw.app.MainActivity']);
     // Same-UID, signature-protected connect mode of the supplied debug APK.
@@ -207,9 +211,11 @@ export class AndroidDevice {
       '.RUN_VOICE_E2E -n ' + appPackage + '/ai.openclaw.app.VoiceE2eReceiver --es mode connect ' +
       '--es host 127.0.0.1 --ei port ' + this.gatewayPort + ' --ez tls false' +
       (token ? ' --es bootstrapToken "$bootstrap"' : '');
+    guard();
+    signal.throwIfAborted();
     await new Promise((resolve, reject) => {
       const child = spawn(this.adb, ['-s', serial, 'shell', '-T', cmd],
-        { env: this.env, signal: this.life.signal, timeout: 15000, stdio: ['pipe', 'ignore', 'ignore'] });
+        { env: this.env, signal, timeout: 15000, stdio: ['pipe', 'ignore', 'ignore'] });
       child.stdin.on('error', () => {});
       child.stdin.end((token || '') + '\n');
       child.once('error', reject);
@@ -218,7 +224,7 @@ export class AndroidDevice {
   }
 
   // Only write the two known settings while the Android app is stopped.
-  async writePreference(key, type, value) {
+  async writePreference(key, type, value, guard = () => {}, signal = this.life?.signal) {
     if (!(key === 'node.displayName' && type === 'string' && value === tabletName ||
         key === 'mobileUi.accessibilityControl.enabled' && type === 'boolean' && value === 'true'))
       throw new PhoneError('无效的应用设置');
@@ -230,30 +236,36 @@ export class AndroidDevice {
       "sed 's@<map[[:space:]]*/>@<map></map>@; s@<" + type + ' name="' + name + '"' + old + '@@; s@</map>@' +
       element + "</map>@' \"$f\" > \"$f.new\"; grep -Fq '" + element + "' \"$f.new\" && mv \"$f.new\" \"$f\"";
     const quoted = "'" + edit.replaceAll("'", "'\\''") + "'";
-    await this.privateAdb(['shell', 'run-as ' + appPackage + ' sh -c ' + quoted], () => {});
+    await this.privateAdb(['shell', 'run-as ' + appPackage + ' sh -c ' + quoted], guard, signal);
   }
 
-  async accessibilityStatus(guard) {
-    const setting = async key => (await this.privateAdb(['shell', 'settings', '--user', '0', 'get', 'secure', key], guard)).toString().trim();
-    if (await setting('accessibility_enabled') !== '1') return '安卓系统无障碍未开启';
-    if (!(await setting('enabled_accessibility_services')).split(':').includes(service)) return 'Vivic 无障碍服务未启用';
+  async accessibilityStatus(guard, signal = this.life?.signal) {
+    const read = async args => (await this.privateAdb(['shell', ...args], guard, signal, { diagnostic: true })).toString().trim();
+    const setting = key => read(['settings', '--user', '0', 'get', 'secure', key]);
+    const system = await setting('accessibility_enabled');
+    if (system === '0' || system === 'null') return disabledControl.system;
+    if (system !== '1') return '无法读取安卓系统无障碍开关';
+    const enabledServices = await setting('enabled_accessibility_services');
+    if (enabledServices && enabledServices !== 'null' && !enabledServices.split(':').every(s => /^[a-zA-Z0-9_.$]+\/[a-zA-Z0-9_.$]+$/.test(s)))
+      return '无法读取安卓无障碍服务清单';
+    if (!enabledServices.split(':').includes(service)) return disabledControl.service;
     // Read one boolean on the guest. Other preferences may contain pairing credentials.
     const testPref = 'run-as ' + appPackage + ' grep -Fq \'<boolean name="mobileUi.accessibilityControl.enabled" value="true"\' shared_prefs/openclaw.node.xml';
-    const enabled = (await this.privateAdb(['shell', testPref + '; echo $?'], guard)).toString().trim();
-    if (enabled === '1') return 'Vivic 应用内的 Control other apps 未开启';
+    const enabled = await read([testPref + '; echo $?']);
+    if (enabled === '1') return disabledControl.app;
     if (enabled !== '0') return '系统无障碍已开启，无法读取应用内的 Control other apps 开关';
     return '系统无障碍和应用控制开关均已开启';
   }
 
-  async enableControl() {
-    const shell = async args => (await this.privateAdb(['shell', ...args], () => {})).toString().trim();
+  async enableControl(guard = () => {}, signal = this.life.signal) {
+    const shell = async args => (await this.privateAdb(['shell', ...args], guard, signal)).toString().trim();
     await shell(['am', 'force-stop', '--user', '0', appPackage]);
     // Change only the same boolean used by Settings > Control other apps, while the app is stopped.
-    await this.writePreference('mobileUi.accessibilityControl.enabled', 'boolean', 'true');
+    await this.writePreference('mobileUi.accessibilityControl.enabled', 'boolean', 'true', guard, signal);
     await shell(['cmd', 'appops', 'set', appPackage, 'ACCESS_RESTRICTED_SETTINGS', 'allow']);
     // Launch the app so it enables its own AccessibilityService component (Android 15 blocks shell pm enable).
     await shell(['am', 'start', '-W', '-n', appPackage + '/ai.openclaw.app.MainActivity']);
-    await pause(1200, undefined, { signal: this.life.signal });
+    await pause(1200, undefined, { signal });
     const current = await shell(['settings', '--user', '0', 'get', 'secure', 'enabled_accessibility_services']);
     const components = current === 'null' || !current ? [] : current.split(':');
     if (!components.every(s => /^[a-zA-Z0-9_.$/]+$/.test(s))) throw new PhoneError('无障碍服务清单格式无效');
@@ -261,8 +273,8 @@ export class AndroidDevice {
       'enabled_accessibility_services', [...components, service].join(':')]);
     await shell(['settings', '--user', '0', 'put', 'secure', 'accessibility_enabled', '0']);
     await shell(['settings', '--user', '0', 'put', 'secure', 'accessibility_enabled', '1']);
-    await pause(1500, undefined, { signal: this.life.signal });
-    await this.connectApp();
+    await pause(1500, undefined, { signal });
+    await this.connectApp(undefined, guard, signal);
   }
 
   async start() {
@@ -304,7 +316,7 @@ export class AndroidDevice {
     if (this.socketDir) {
       const dir = this.socketDir;
       this.socketDir = undefined;
-      await rm(dir, { recursive: true, force: true });
+      await reapAdbServers(this.directory, this.adb, this.env, dir);
     }
   }
 
@@ -320,17 +332,21 @@ export class AndroidDevice {
     await this.stopping;
   }
 
-  async privateAdb(args, guard) {
+  async privateAdb(args, guard, signal = this.life.signal, { diagnostic = false } = {}) {
     guard();
+    signal.throwIfAborted();
     try {
       const result = await exec(this.adb, ['-s', serial, ...args], {
-        env: this.env, encoding: 'buffer', maxBuffer: 16 * 1024 * 1024, timeout: 12000, signal: this.life.signal,
+        env: this.env, encoding: 'buffer', maxBuffer: 16 * 1024 * 1024, timeout: 12000, signal,
       });
       return result.stdout;
     } catch (error) {
+      signal.throwIfAborted();
       const reason = new PhoneError('专用 adb 操作失败：' + describeDeviceError(error, this.life?.signal));
-      this.life?.abort(reason);
-      void this.shutdown();
+      if (!diagnostic) {
+        this.life?.abort(reason);
+        void this.shutdown();
+      }
       throw reason;
     }
   }

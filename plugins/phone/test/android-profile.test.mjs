@@ -202,3 +202,41 @@ test('从 Android 获取短信处理应用和可见通知窗，无法辨认窗�
     assert.equal(await device.privateScreenSource('example.app', () => {}), expected);
   }
 });
+
+test('恢复沿用首次启用的设置、保留原服务，并用原任务信号重连已配对 App', async () => {
+  const device = new AndroidDevice(import.meta.dirname);
+  device.life = new AbortController();
+  const guard = () => device.life.signal.throwIfAborted();
+  const signal = device.life.signal;
+  const shell = [];
+  device.privateAdb = async (args, current, scope) => {
+    assert.equal(current, guard);
+    assert.equal(scope, signal);
+    current();
+    shell.push(args);
+    return Buffer.from(args.includes('get') ? 'other/.Service' : '');
+  };
+  let last;
+  device.connectApp = async (token, current, scope) => {
+    assert.equal(token, undefined);
+    current();
+    assert.equal(scope, signal);
+    last = shell.at(-1);
+  };
+  await device.enableControl(guard, signal);
+  assert.ok(shell.some(args => args.includes('force-stop')));
+  assert.ok(shell.some(args => args.some(v => v.includes('mobileUi.accessibilityControl.enabled'))));
+  assert.ok(shell.some(args => args.includes('ACCESS_RESTRICTED_SETTINGS') && args.at(-1) === 'allow'));
+  assert.ok(shell.some(args => args.includes('enabled_accessibility_services') &&
+    args.at(-1) === 'other/.Service:top.edsionc.vivic.debug/ai.openclaw.app.accessibility.OpenClawAccessibilityService'));
+  assert.deepEqual(last.slice(-2), ['accessibility_enabled', '1']);
+});
+
+test('无障碍诊断遇到临时 adb 读取失败不会关闭设备', async () => {
+  const device = new AndroidDevice(import.meta.dirname);
+  device.life = new AbortController();
+  device.adb = '/usr/bin/false';
+  device.shutdown = assert.fail;
+  await assert.rejects(device.accessibilityStatus(() => {}), /专用 adb 操作失败/);
+  assert.equal(device.life.signal.aborted, false);
+});

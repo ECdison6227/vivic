@@ -2,6 +2,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as pause } from 'node:timers/promises';
+import { disabledControl } from './android-profile.js';
 import { tabletCommands } from './node-policy.js';
 import { PhoneError } from './errors.js';
 
@@ -29,16 +30,22 @@ export async function waitForMobileCommands(device, rpc, check, {
   const lifetime = AbortSignal.any([signal, device.life.signal]);
   const timeout = AbortSignal.timeout(timeoutMs);
   const poll = AbortSignal.any([lifetime, timeout]);
+  const current = () => { check(); poll.throwIfAborted(); };
   const lookup = async (method, params) => {
-    check(); poll.throwIfAborted();
+    current();
     const r = await rpc(method, params, poll);
-    check(); poll.throwIfAborted();
+    current();
     if (!r.ok) throw new PhoneError('无法读取 ' + method, { cause: r.error });
     return r.payload;
+  };
+  const readControl = async (guard, signal) => {
+    try { return await device.accessibilityStatus(guard, signal); }
+    catch { guard(); return '无法读取安卓无障碍开关'; }
   };
   const id = device.nodeId;
   if (!validId(id)) throw new PhoneError('缺少专用节点的完整配对 ID');
   let reason = '尚未取得网关命令清单', previous, lastLog = 0;
+  let repaired = false, nextControlCheck = 0;
   const start = Date.now();
   try {
     for (;;) {
@@ -59,6 +66,24 @@ export async function waitForMobileCommands(device, rpc, check, {
             (cause.gatewayCode ?? cause.code) !== 'UNAVAILABLE') throw error;
         reason = '网关暂时无法提供节点清单';
       }
+      if (device.enrolled === true && !repaired && Date.now() >= nextControlCheck) {
+        const guardRepair = () => {
+          current();
+          if (device.enrolled !== true || device.nodeId !== id) throw new PhoneError('专用平板的启用授权或节点已改变');
+        };
+        guardRepair();
+        const status = await readControl(guardRepair, poll);
+        guardRepair();
+        nextControlCheck = Date.now() + 5000;
+        if (Object.values(disabledControl).includes(status)) {
+          // enableControl relaunches the app. Repeating it while the service is
+          // binding would keep the node from ever publishing its commands.
+          repaired = true;
+          console.info('[vivic-phone] ' + status + '，正在按已确认授权恢复专用平板无障碍并重连');
+          await device.enableControl(guardRepair, poll);
+          guardRepair();
+        }
+      }
       if (reason !== previous || Date.now() - lastLog >= 15000) {
         console.info('[vivic-phone] 等待专用节点 ' + id + '：' + reason);
         previous = reason;
@@ -69,12 +94,10 @@ export async function waitForMobileCommands(device, rpc, check, {
   } catch (error) {
     check(); lifetime.throwIfAborted();
     if (!timeout.aborted) throw error;
-    let accessibility;
-    try { accessibility = await device.accessibilityStatus(check); }
-    catch { accessibility = '无法读取安卓无障碍开关'; }
+    const accessibility = await readControl(check, lifetime);
     check(); signal.throwIfAborted();
     const message = '等待专用节点移动命令超时（' + timeoutMs / 1000 + ' 秒）：' +
-      (reason ?? previous ?? '尚未取得网关命令清单') + '；' + accessibility;
+      (reason ?? previous ?? '尚未取得网关命令清单') + '；' + (repaired ? '已尝试恢复无障碍；' : '') + accessibility;
     console.warn('[vivic-phone] ' + message);
     throw new PhoneError(message);
   }
@@ -139,7 +162,7 @@ export class Enrollment {
     const id = this.record.nodeId;
     check(); taskSignal.throwIfAborted(); device.life.signal.throwIfAborted();
     device.nodeId = id;
-    await device.enableControl();
+    await device.enableControl(check, AbortSignal.any([taskSignal, device.life.signal]));
     const reconcile = async lookup => {
       const pairing = await lookup('node.pair.list', {});
       const pending = pairing.pending?.find(n => n.nodeId === id);

@@ -795,12 +795,17 @@ test('已启用平板重连，等待能力宣告期间不清屏、不观察，�
   f.phone.end('completed');
   f.phone.idleMs = 50;
   const events = [], entered = Promise.withResolvers(), owner = { ...ctx, runId: randomUUID() };
-  let lists = 0;
+  let lists = 0, repaired = false;
+  f.device.enrolled = f.phone.activation.confirmed;
+  f.device.accessibilityStatus = async () => '安卓系统无障碍未开启';
+  f.device.enableControl = async (guard, signal) => {
+    guard(); signal.throwIfAborted(); events.push('恢复无障碍'); repaired = true;
+  };
   f.phone.rpc = async (method, params) => {
     events.push(method);
     if (method === 'node.list') {
       entered.resolve();
-      const node = ++lists === 1 ? { ...readyNode, caps: [], commands: [] } : readyNode;
+      const node = ++lists === 1 || !repaired ? { ...readyNode, caps: [], commands: [] } : readyNode;
       return { ok: true, payload: { nodes: [node] } };
     }
     assert.equal(params.nodeId, dedicated);
@@ -814,7 +819,7 @@ test('已启用平板重连，等待能力宣告期间不清屏、不观察，�
   assert.throws(() => f.phone.take('early'), /尚未启用/);
   assert.deepEqual(events, ['node.list']);
   assert.equal((await begin).phase, 'running');
-  assert.deepEqual(events, ['node.list', 'node.list', '清理桌面', 'node.invoke']);
+  assert.deepEqual(events, ['node.list', '恢复无障碍', 'node.list', '清理桌面', 'node.invoke']);
   assert.equal(f.device.stops, 0);
 });
 
