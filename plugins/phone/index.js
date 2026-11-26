@@ -3,7 +3,7 @@ import { definePluginEntry, buildJsonPluginConfigSchema } from 'openclaw/plugin-
 import { resolveGatewayPort } from 'openclaw/plugin-sdk/gateway-config-runtime';
 import { CONFIG_DIR } from 'openclaw/plugin-sdk/setup-tools';
 import manifest from './openclaw.plugin.json' with { type: 'json' };
-import { isWakeRunId, Phone, PhoneError, reasons } from './lib/control.js';
+import { isWakeRunId, Phone, PhoneError, reasons, wakeHistoryNamespace } from './lib/control.js';
 import { gatewayOwner, TabletActivation, toolIdentity } from './lib/activation.js';
 import { privateHistory, recordWebTurn, recordTurnChat, toolChatContext } from './lib/chat.js';
 import { checkSessionPolicy, groupSharesHistory } from './lib/session-policy.js';
@@ -72,6 +72,52 @@ export function phoneTaskTool(ctx, call, phone) {
   };
 }
 
+export function registerPhoneTools(api, getPhone, currentConfig, dispatch) {
+  function historyOwner(ctx, taskId) {
+    if (!isWakeRunId(ctx?.runId)) return ctx;
+    if (ctx.chatType !== 'direct' || !ctx.sessionKey || !ctx.sessionId) return;
+    const phone = getPhone();
+    if (phone) {
+      if (phone.isWake(ctx) && (!taskId || taskId === phone.task.id)) return phone.task.historyOwner;
+      return;
+    }
+    const receipt = api.runContext?.getRunContext({ runId: ctx.runId, namespace: wakeHistoryNamespace });
+    if (receipt?.owner?.sessionKey === ctx.sessionKey && receipt.owner.sessionId === ctx.sessionId &&
+        (!taskId || receipt.taskId === taskId)) return receipt.owner;
+  }
+  const historyIsPrivate = owner => privateHistory(owner, currentConfig(), api.runtime?.agent?.session);
+  const checkToolPolicy = (b, owner = historyOwner(b.ctx, b.params?.taskId)) => {
+    checkSessionPolicy(currentConfig());
+    if ((b.method === 'task' || b.method === 'tablet') && !historyIsPrivate(owner))
+      throw new PhoneError('无法确认此会话的历史记录仅供私聊查看', { code: 'FORBIDDEN' });
+    return owner;
+  };
+  const call = async (b, signal) => {
+    if (b.method === 'endRun') return dispatch(b, signal);
+    const owner = checkToolPolicy(b);
+    const result = await dispatch(b, signal);
+    // These two successful transitions themselves retire the wake. Recheck the
+    // current audience for their status receipt; pixel reads still need the live grant.
+    const retiredByCall = b.method === 'task' && (b.params.action === 'finish' && result.phase === 'completed' ||
+      b.params.action === 'request_user' && result.owner === 'waiting_user');
+    checkToolPolicy(b, retiredByCall ? owner : undefined);
+    return result;
+  };
+  function turnContext(ctx) {
+    const config = ctx.getRuntimeConfig?.() ?? ctx.runtimeConfig ?? ctx.config;
+    const chat = groupSharesHistory(currentConfig()) || groupSharesHistory(config)
+      ? { chatType: 'unknown' } : toolChatContext(ctx, api.runContext);
+    const turn = { ...ctx, ...chat };
+    if (turn.chatType === 'direct' && !historyIsPrivate(historyOwner(turn))) turn.chatType = 'unknown';
+    return turn;
+  }
+  api.on('message_received', (event, ctx) => { recordWebTurn(event, ctx, api.runContext); });
+  api.on('reply_dispatch', event => { recordTurnChat(event, api.runContext); });
+  api.registerTool(ctx => tabletTool(turnContext(ctx), call), { name: 'vivic_tablet' });
+  api.registerTool(ctx => phoneTaskTool(turnContext(ctx), call, getPhone()), { name: 'vivic_phone_task' });
+  return { checkToolPolicy, call };
+}
+
 export default definePluginEntry({
   id: manifest.id, name: manifest.name, description: manifest.description,
   configSchema: () => buildJsonPluginConfigSchema(manifest.configSchema, { cacheKey: manifest.id }),
@@ -84,29 +130,8 @@ export default definePluginEntry({
     let serviceConfig;
     const currentConfig = () => api.runtime?.config?.current?.() ?? serviceConfig ?? api.config;
     const checkPolicy = () => checkSessionPolicy(currentConfig());
-    const historyIsPrivate = ctx => privateHistory(ctx, currentConfig(), api.runtime?.agent?.session);
-    const checkToolPolicy = b => {
-      checkPolicy();
-      if ((b.method === 'task' || b.method === 'tablet') && !historyIsPrivate(b.ctx))
-        throw new PhoneError('无法确认此会话的历史记录仅供私聊查看', { code: 'FORBIDDEN' });
-    };
-    const call = async (b, signal) => {
-      if (b.method !== 'endRun') checkToolPolicy(b);
-      const result = await localCall(socket(), b, signal);
-      if (b.method !== 'endRun') checkToolPolicy(b);
-      return result;
-    };
     let phone, closeSocket;
-    function turnContext(ctx) {
-      const config = ctx.getRuntimeConfig?.() ?? ctx.runtimeConfig ?? ctx.config;
-      const chat = groupSharesHistory(currentConfig()) || groupSharesHistory(config)
-        ? { chatType: 'unknown' } : toolChatContext(ctx, api.runContext);
-      const turn = { ...ctx, ...chat };
-      if (turn.chatType === 'direct' && !historyIsPrivate(turn)) turn.chatType = 'unknown';
-      return turn;
-    }
-    api.on('message_received', (event, ctx) => { recordWebTurn(event, ctx, api.runContext); });
-    api.on('reply_dispatch', event => { recordTurnChat(event, api.runContext); });
+    const { checkToolPolicy, call } = registerPhoneTools(api, () => phone, currentConfig, (b, signal) => localCall(socket(), b, signal));
     api.on('before_tool_call', (event, ctx) => beforeTool(event, ctx, binding));
     api.on('agent_end', async (event, ctx) => {
       const runId = ctx.runId ?? event.runId;
@@ -116,8 +141,7 @@ export default definePluginEntry({
     const policy = tabletNodePolicy(binding,
       params => phone ? phone.permits.consume(params) : call({ method: 'consumeNodePermit', params }, AbortSignal.timeout(1500)), checkPolicy);
     for (const command of policy.commands) api.registerNodeInvokePolicy({ commands: [command], handle: policy.handle });
-    api.registerTool(ctx => tabletTool(turnContext(ctx), call), { name: 'vivic_tablet' });
-    const gateway = registerGateway(api, () => phone, undefined, checkPolicy);
+    const gateway = registerGateway(api, () => phone, undefined, checkPolicy, currentConfig);
     api.on('session_end', event => {
       const t = phone?.task;
       if (phone?.hasOpenTask && t.sessionId === event.sessionId && event.reason !== 'compaction') {
@@ -163,6 +187,5 @@ export default definePluginEntry({
         await closing;
       },
     });
-    api.registerTool(ctx => phoneTaskTool(turnContext(ctx), call, phone), { name: 'vivic_phone_task' });
   },
 });

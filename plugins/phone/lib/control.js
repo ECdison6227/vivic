@@ -36,6 +36,7 @@ function frameHint(page) {
     '当前画面还有界面树未覆盖的窗口，本次隐藏截图，可通过已核验的界面树继续。';
 }
 const wakePrefix = 'vivic-phone-wake-';
+export const wakeHistoryNamespace = 'tablet-wake-history';
 export function newWakeRunId() { return wakePrefix + randomUUID(); }
 
 // A wake prefix can identify a candidate for the service to verify, never a grant.
@@ -141,8 +142,11 @@ export class Phone {
     for (const previous of this.history.values()) delete previous.finalFrame;
     clearTimeout(this.timer);
     const enabled = this.activation.confirmed;
+    // Retain only the original owner's history identity, never the message or its delivery route.
+    const historyOwner = { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, senderIsOwner: ctx.senderIsOwner === true,
+      requesterSenderId: ctx.requesterSenderId ?? null, messageChannel: ctx.messageChannel ?? null, agentAccountId: ctx.agentAccountId ?? null };
     this.task = { id: randomUUID(), ownerId, life: new AbortController(), sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId, originRunId: ctx.runId,
-      retiredRuns: new Set([ctx.runId]), intent, plan, completed: 0, current: enabled ? '正在准备虚拟平板' : '等待用户确认首次启用',
+      historyOwner, retiredRuns: new Set([ctx.runId]), intent, plan, completed: 0, current: enabled ? '正在准备虚拟平板' : '等待用户确认首次启用',
       phase: enabled ? 'starting' : 'awaiting_activation', owner: enabled ? 'agent' : 'waiting_user', revision: 0 };
     this.history.set(this.task.id, this.task);
     if (this.history.size > 16) this.history.delete(this.history.keys().next().value);
@@ -176,12 +180,16 @@ export class Phone {
     try { this.wake.grant.check(); return true; }
     catch { this.revokeWake(); return false; }
   }
-  authorizeWake(t, notice, retain) {
+  authorizeWake(t, notice, retain, runs) {
     requirePhone(t === this.task && this.hasOpenTask && this.epoch === notice.epoch, '任务的唤醒授权已失效');
     this.revokeWake();
     const grant = retain();
-    const wake = this.wake = { taskId: t.id, notice, grant, revoked: () => this.revokeWake(wake) };
+    const key = { runId: notice.key, namespace: wakeHistoryNamespace };
+    const wake = this.wake = { taskId: t.id, notice, grant, revoked: () => this.revokeWake(wake),
+      clearHistory: () => runs?.clearRunContext(key) };
     grant.signal.addEventListener('abort', wake.revoked, { once: true });
+    // The tool factory can run in a different plugin loader before chat.send acknowledges.
+    runs?.setRunContext({ ...key, value: { taskId: t.id, owner: t.historyOwner } });
     return wake;
   }
   revokeWake(wake = this.wake) {
@@ -189,6 +197,7 @@ export class Phone {
     this.wake = undefined;
     wake.grant.signal.removeEventListener('abort', wake.revoked);
     wake.grant.release();
+    wake.clearHistory();
   }
   latestStatus(ctx, sender = ctx) {
     const t = [...this.history.values()].reverse().find(t => t.sessionKey === ctx.sessionKey && t.sessionId === ctx.sessionId && resolveOwner(t.ownerId, sender));

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Enrollment, waitForMobileCommands } from '../lib/enrollment.js';
+import { AndroidDevice, appPackage } from '../lib/device.js';
 
 const nodeId = 'a'.repeat(64), unrelated = 'b'.repeat(64);
 const mobile = ['mobile.ui.observe', 'mobile.ui.act'];
@@ -243,4 +244,45 @@ test('旧绑定在 TLS 下离线超时会给出保留旧数据的修复步骤', 
   await assert.rejects(waitForMobileCommands(device, async () => ({ ok: true, payload: {
     nodes: [{ ...upgrade, connected: false, approvalState: 'approved' }] } }), () => {}, { timeoutMs: 15 }),
     /节点已批准，目前未连接.*核对网关证书和端口.*备份.*重新确认启用/);
+});
+
+test('配对和命令就绪超时从 App 本次连接结果提取错误，日志与面板同文并隐藏凭据', async t => {
+  const { dir, enrollment } = await setup(t);
+  const device = new AndroidDevice(dir, 18789, true);
+  device.life = new AbortController();
+  device.connectAttempt = device.life;
+  device.nodeId = nodeId;
+  device.link = { connection: { url: 'wss://127.0.0.1:18789' } };
+  device.accessibilityStatus = async () => '系统无障碍和应用控制开关均已开启';
+  const logs = t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'info', () => {});
+  let payload = JSON.stringify({ ok: false,
+    error: 'Gateway connection timed out after 20000 ms: gateway TLS fingerprint mismatch; bootstrapToken=secret-ticket\nother data',
+    unrelated: 'private text' });
+  device.privateAdb = async (args, guard, signal, options) => {
+    guard(); signal.throwIfAborted();
+    assert.deepEqual(args, ['shell', 'run-as', appPackage, 'head', '-c', '4097', 'cache/voice_e2e_result.json']);
+    assert.equal(options.diagnostic, true);
+    return Buffer.from(payload);
+  };
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', ms => timeout(ms === 100000 ? 20 : ms));
+  enrollment.save({ setupId: 'setup', expiresAtMs: Date.now() + 60000 });
+  const poll = async (_method, _params, signal) => new Promise((_, reject) =>
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  // Keep the event loop alive for the stand-in gateway RPC just like a pending real call.
+  const alive = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(alive));
+  const wait = () => waitForMobileCommands(device, poll, () => {}, { timeoutMs: 20 });
+  for (const job of [() => enrollment.bindIdentity(device, poll, () => {}, device.life.signal), wait]) {
+    await assert.rejects(job(), error => {
+      assert.match(error.message, /超时.*安卓 App 连接错误：Gateway connection timed out after 20000 ms: gateway TLS fingerprint mismatch/);
+      assert.doesNotMatch(error.message, /secret-ticket|other data|private text/);
+      assert.equal(logs.mock.calls.at(-1).arguments[0], '[vivic-phone] ' + error.message);
+      return true;
+    });
+  }
+  for (payload of ['{', '{"ok":true,"error":"old error"}', 'X'.repeat(4097)]) {
+    await assert.rejects(wait(), error => /等待专用节点移动命令超时/.test(error.message) && !error.message.includes('App 连接错误'));
+  }
 });

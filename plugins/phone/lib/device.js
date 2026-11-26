@@ -20,6 +20,7 @@ import { timeZone, disabledControl, prepareGuest, quietUpdateChannels } from './
 const exec = promisify(execFile);
 const name = 'vivic-tablet-agent';
 const serial = '127.0.0.1:5661';
+const connectResultFile = 'cache/voice_e2e_result.json';
 export const appPackage = 'top.edsionc.vivic.debug';
 const service = appPackage + '/ai.openclaw.app.accessibility.OpenClawAccessibilityService';
 
@@ -215,7 +216,8 @@ export class AndroidDevice {
 
   async connectApp(token, guard = () => {}, signal = this.life?.signal) {
     const adb = args => this.privateAdb(['shell', ...args], guard, signal);
-    await adb(['run-as', appPackage, 'rm', '-f', 'cache/voice_e2e_result.json']);
+    await adb(['run-as', appPackage, 'rm', '-f', connectResultFile]);
+    this.connectAttempt = this.life;
     await adb(['am', 'start', '-W', '-n', appPackage + '/ai.openclaw.app.MainActivity']);
     // Same-UID, signature-protected connect mode of the supplied debug APK.
     // The one-time bearer enters the guest on stdin, never a host argv or tool result.
@@ -233,6 +235,20 @@ export class AndroidDevice {
       child.once('error', reject);
       child.once('exit', code => code === 0 ? resolve() : reject(new PhoneError('Vivic 安卓 App 未接受节点连接请求')));
     });
+  }
+
+  async connectionError(guard, signal) {
+    if (!this.life || this.connectAttempt !== this.life) return;
+    const raw = await this.privateAdb(['shell', 'run-as', appPackage, 'head', '-c', '4097', connectResultFile], guard, signal, { diagnostic: true });
+    if (raw.length > 4096) return;
+    const result = JSON.parse(raw.toString());
+    if (result?.ok !== false || typeof result.error !== 'string') return;
+    const { redactSensitiveText } = await import('openclaw/plugin-sdk/logging-core');
+    // The receiver writes a free-form error. Omit URL credentials, tokens and multi-line payloads.
+    const line = result.error.trim().split(/[\r\n]/, 1)[0]
+      .replace(/\b(?:https?|wss?):\/\/[^\s]+/gi, '[地址已隐藏]')
+      .replace(/\b(?:bootstrapToken|deviceToken|token|password|authorization)\b["']?\s*[:=].*/i, '[凭据已隐藏]');
+    return redactSensitiveText(line, { mode: 'tools' }).replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0, 240);
   }
 
   // Write only app-owned settings for this dedicated endpoint while the app is stopped.

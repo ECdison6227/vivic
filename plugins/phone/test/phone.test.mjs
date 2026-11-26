@@ -16,7 +16,7 @@ import { beforeTool, tabletTool } from '../lib/mobile.js';
 import '../../voice/scripts/local-sdk.mjs';
 
 const { registerGateway } = await import('../lib/gateway.js');
-const { default: entry, phoneTaskTool } = await import('../index.js');
+const { default: entry, phoneTaskTool, registerPhoneTools } = await import('../index.js');
 const { toolChatContext } = await import('../lib/chat.js');
 const { checkSessionPolicy, sharedHistoryMessage } = await import('../lib/session-policy.js');
 const { hostExport, withGatewayScope, dist } = await import('../test-support/host-scope.mjs');
@@ -48,8 +48,8 @@ async function fixture(t, activation = { confirmed: true }, initial = ctx, debug
   t.after(() => phone.close());
   let deviceSnapshot;
   phone.rpc = async method => ({ ok: true, payload: method === 'node.list' ? { nodes: [readyNode] } : { payload: deviceSnapshot } });
-  const { taskId } = await handleLocal(phone, { method: 'task', ctx: toolIdentity(initial),
-    params: { action: 'begin', intent: '查看设置', plan: ['打开设置', '核实结果'] } }, () => {});
+  const taskId = initial && (await handleLocal(phone, { method: 'task', ctx: toolIdentity(initial),
+    params: { action: 'begin', intent: '查看设置', plan: ['打开设置', '核实结果'] } }, () => {})).taskId;
   const task = p => phone.taskAction(ctx, { taskId, ...p });
   const before = async (params, toolCallId = 'call', identity = ctx) => {
     try { return { params: await phone.beforeMobile({ ...identity, toolCallId }, params, () => {}) }; }
@@ -68,15 +68,16 @@ async function fixture(t, activation = { confirmed: true }, initial = ctx, debug
   };
   return { phone, device, events, log, taskId, task, before, result, observe, operate };
 }
-function gatewayFixture(f, handler, checkPolicy) {
+function gatewayFixture(f, handler, checkPolicy, api = {}) {
   const methods = {}, calls = [], pushes = [], backgroundCalls = [], service = new AbortController(), authority = new AbortController(), clientLife = new AbortController();
   const requests = new AsyncLocalStorage();
   let privateRoute;
   const auth = { target: ctx, assertCurrent() { authority.signal.throwIfAborted(); },
     retain() { return { assertCurrent: this.assertCurrent, signal: authority.signal, release() {} }; } };
   const client = { connId: 'client-A', authenticatedUserProfile: { profileId: 'owner-a' }, connect: { role: 'operator', scopes: ['operator.admin', 'operator.write'] }, connectionSignal: clientLife.signal,
+    webSocket: { _socket: { remoteAddress: '127.0.0.1' } },
     internal: { authenticatedOperator: true, operatorDeviceTokenIdentity: {}, isLocalClient: true } };
-  const gateway = registerGateway({ registerGatewayMethod(name, handler, options) {
+  const gateway = registerGateway({ ...api, registerGatewayMethod(name, handler, options) {
     if (name === 'vivic.phone.status') assert.deepEqual(options, { scope: 'operator.read' });
     else assert.deepEqual(options, { scope: 'operator.write', sessionAccess: { mode: 'write', requiredTool: 'vivic_phone_task' } });
     methods[name] = handler;
@@ -123,7 +124,7 @@ function gatewayFixture(f, handler, checkPolicy) {
       } }));
     return result;
   }
-  async function privateRequest(token, data, socket = { encrypted: true }, headers = {}) {
+  async function privateRequest(token, data, socket = { encrypted: true, remoteAddress: '192.0.2.2' }, headers = {}) {
     let result;
     const req = Readable.from([Buffer.from(JSON.stringify(data))]);
     req.socket = socket;
@@ -2111,11 +2112,13 @@ function turnCatalog(config = {}, getSessionEntry = () => ({
   const hooks = {}, tools = {}, values = new Map();
   const runs = {
     setRunContext({ runId, namespace, value }) { values.set(JSON.stringify([runId, namespace]), value); return true; },
+    clearRunContext({ runId, namespace }) { values.delete(JSON.stringify([runId, namespace])); },
     getRunContext({ runId, namespace }) { return values.get(JSON.stringify([runId, namespace])); },
   };
-  entry.register({ config, runContext: runs, runtime: { agent: { session: { getSessionEntry } } }, on(name, handler) { hooks[name] = handler; },
+  const api = { config, runContext: runs, runtime: { agent: { session: { getSessionEntry } } }, on(name, handler) { hooks[name] = handler; },
     registerTool(factory, { name }) { tools[name] = factory; },
-    registerService() {}, registerGatewayMethod() {}, registerNodeInvokePolicy() {}, registerHttpRoute() {} });
+    registerService() {}, registerGatewayMethod() {}, registerNodeInvokePolicy() {}, registerHttpRoute() {} };
+  entry.register(api);
   function receive(caller, type, runAllocated = true, sourceChannel = caller.messageChannel) {
     const msg = { SessionKey: caller.sessionKey, Provider: sourceChannel, ChatType: type,
       ChatId: caller.nativeChannelId, OriginatingTo: caller.deliveryContext?.to, AccountId: caller.agentAccountId,
@@ -2127,8 +2130,74 @@ function turnCatalog(config = {}, getSessionEntry = () => ({
         originatingChatType: type, originatingThreadId: route?.threadId }));
     caller.toolBindings = msg.GatewayRunToolBindings;
   }
-  return { receive, tools, runs, hooks };
+  return { receive, tools, runs, hooks, api };
 }
+
+test('安卓私聊启用和交还后，只有本任务登记的 CLI 唤醒能发现工具并读取平板', async t => {
+  const sessionKey = 'agent:main:node-0123456789ab';
+  const app = { ...ctx, sessionKey, requesterSenderId: 'openclaw-android', deliveryContext: { channel: 'webchat', to: sessionKey } };
+  const row = { sessionId: app.sessionId, chatType: 'direct', delivery: { kind: 'internal' },
+    participants: [{ identity: { type: 'profile', id: gatewayOwner } }] };
+  const catalog = turnCatalog({}, () => row);
+  const f = await fixture(t, { confirmed: false, confirm() { this.confirmed = true; } }, null);
+  const live = registerPhoneTools({ ...catalog.api, registerTool() {} }, () => f.phone, () => ({}), assert.fail);
+  // The host may build tools in a separate loader. Only the service owns the grant.
+  registerPhoneTools(catalog.api, () => undefined, () => ({}), b =>
+    handleLocal(f.phone, b, () => {}, () => live.checkToolPolicy(b)));
+  const g = gatewayFixture(f, undefined, undefined, { runContext: catalog.runs });
+  const client = tokenClient(g);
+  g.auth.target = app;
+  const about = snapshot('Android 版本');
+  f.device.enrollment = { async enroll() {} };
+  f.phone.rpc = async method => ({ ok: true, payload: method === 'node.list' ? { nodes: [readyNode] } : { payload: about } });
+  const { vivic_phone_task: task, vivic_tablet: tablet } = catalog.tools;
+  function webTurn(c) {
+    catalog.hooks.message_received({ messageId: c.runId, sessionKey: c.sessionKey,
+      metadata: { provider: 'webchat', surface: 'webchat', originatingChannel: 'webchat', originatingTo: c.sessionKey } }, { sessionKey: c.sessionKey });
+    return c;
+  }
+  const start = await task(webTurn(app)).execute('begin', beginTask);
+  assert.equal(start.details.phase, 'awaiting_activation');
+  f.taskId = start.details.taskId;
+  const rpc = (method, params) => g.rpc(method, { ...params, sessionKey }, client);
+  assert.equal((await rpc('confirmActivation', activationConsent)).phase, 'starting');
+  await f.phone.task.startup.work;
+  row.participants.push({ identity: { type: 'observation', senderKind: 'unknown', pluginId: 'webchat', id: 'cli' } });
+  const wake = () => webTurn({ ...app, runId: g.calls.findLast(c => c.method === 'chat.send').params.idempotencyKey,
+    requesterSenderId: 'cli', senderIsOwner: false, requester: undefined });
+  const first = wake();
+  async function observe(c) {
+    assert.equal((await task(c).execute('status', { action: 'status' })).details.taskId, f.taskId);
+    assert.equal((await tablet(c).execute('observe', { action: 'observe' })).details.snapshotId, about.snapshotId);
+  }
+  await observe(first);
+  for (const bad of [webTurn({ ...first, runId: 'vivic-phone-wake-' + randomUUID() }),
+    { ...first, sessionId: randomUUID() }, { ...first, sessionKey: 'agent:main:other' },
+    { ...first, deliveryContext: { channel: 'telegram', to: '-10042' } }]) {
+    assert.equal(task(bad), null);
+    assert.equal(tablet(bad), null);
+  }
+  assert.equal((await task(first).execute('wrong-task', { action: 'status', taskId: randomUUID() })).details.code, 'FORBIDDEN');
+  const handoff = (await task(first).execute('manual', { action: 'request_user', app: '设置', reason: 'login' })).details;
+  assert.equal(handoff.owner, 'waiting_user');
+  assert.equal(task(first), null);
+  const interventionId = handoff.intervention.id;
+  assert.ok((await rpc('takeover', { interventionId })).token);
+  assert.equal((await rpc('completeIntervention', { interventionId, safeToResume: true })).owner, 'agent');
+  await f.phone.task.resume.work;
+  const second = wake();
+  assert.notEqual(first.runId, second.runId);
+  assert.equal(tablet(first), null);
+  const discovered = tablet(second);
+  row.chatType = 'group';
+  assert.equal(tablet(second), null);
+  await assert.rejects(discovered.execute('changed-history', { action: 'observe' }), { code: 'FORBIDDEN' });
+  row.chatType = 'direct';
+  await observe(second);
+  assert.equal((await task(second).execute('progress', { action: 'progress', completed: 1, current: '已核实' })).details.completed, 1);
+  assert.equal((await task(second).execute('finish', { action: 'finish', summary: '已核实版本' })).details.phase, 'completed');
+  assert.equal(task(second), null);
+});
 
 test('来源为群聊或频道时两个工具均隐藏，服务拒绝读取同键的私聊任务与画面', async t => {
   const cfg = { session: { groupScope: 'main' } };
@@ -2463,7 +2532,7 @@ test('缓存帧和最后截图同样区分短信通知、未知覆盖窗口和�
 test('截图按实际连接区分，明文请求不取帧，订阅仍可接收完成摘要', async t => {
   const f = await fixture(t), g = gatewayFixture(f);
   const remote = { ...g.client, connId: 'remote', internal: { authenticatedOperator: true }, clientIp: '192.0.2.1' };
-  const tls = { ...remote, connId: 'tls', webSocket: { _socket: { encrypted: true } } };
+  const tls = { ...remote, connId: 'tls', webSocket: { _socket: { encrypted: true, remoteAddress: '::ffff:192.0.2.1' } } };
   const params = { tls: true, isLocalClient: true, tlsFingerprint: 'ab'.repeat(32) };
   await f.observe();
   const before = f.device.captures;
@@ -2511,6 +2580,52 @@ test('独占接口按 HTTP 连接单独检查 TLS 和回环，转发头不能证
   for (const peer of ['127.0.0.2', '::1', '::ffff:127.0.0.1'])
     assert.equal((await g.privateRequest(token, { action: 'frame' }, { remoteAddress: peer })).base64, 'frame-data');
   assert.equal((await g.privateRequest(token, { action: 'frame' }, { encrypted: true, remoteAddress: '192.0.2.7' })).base64, 'frame-data');
+});
+
+test('代理回源加密且入口明文或协议无法核实时，网关不发画面或接管令牌', async t => {
+  const config = { gateway: { trustedProxies: ['192.0.2.0/28', '::1'] } };
+  const f = await fixture(t), g = gatewayFixture(f, undefined, undefined, { config });
+  await f.observe();
+  const before = f.device.captures;
+  const clients = ['::ffff:192.0.2.8', '198.51.100.2', '::1'].map((peer, i) => ({
+    ...g.client, connId: 'proxy-' + i, clientIp: '203.0.113.4',
+    internal: { authenticatedOperator: true, isLocalClient: i === 2 }, webSocket: { _socket: { encrypted: true, remoteAddress: peer } },
+  }));
+  for (const client of clients) {
+    for (const method of ['frame', 'takeover'])
+      assert.equal((await g.rpc(method, { headers: { 'x-forwarded-proto': 'https' } }, client)).code, 'INSECURE_TRANSPORT');
+    await g.rpc('status', { subscribe: true }, client);
+  }
+  assert.equal(f.device.captures, before);
+  assert.equal(f.phone.task.owner, 'agent');
+  f.task({ action: 'progress', completed: 2, current: '已检查' });
+  await f.task({ action: 'finish', summary: '结束' });
+  for (const client of clients) {
+    const done = g.pushes.findLast(p => p.ids.includes(client.connId)).payload;
+    assert.equal(done.finalSnapshot, undefined);
+    assert.equal(done.finalSnapshotError.code, 'INSECURE_TRANSPORT');
+    assert.equal(done.summary, '结束');
+  }
+});
+
+test('独占接口复核代理地址、回源和入口协议，只接受可信代理的单一 HTTPS 证明', async t => {
+  const config = { gateway: { trustedProxies: ['192.0.2.0/28'] } };
+  const f = await fixture(t), g = gatewayFixture(f, undefined, undefined, { config });
+  const { token } = await g.rpc('takeover');
+  const socket = { encrypted: true, remoteAddress: '::ffff:192.0.2.7' };
+  const https = { 'x-forwarded-proto': 'https', 'x-forwarded-for': '203.0.113.1' };
+  for (const [peer, headers] of [
+    [socket, {}], [socket, { ...https, 'x-forwarded-proto': 'http' }],
+    [socket, { ...https, 'x-forwarded-proto': 'https, http' }], [socket, { ...https, forwarded: 'proto=http' }],
+    [{ ...socket, encrypted: false }, https], [{ ...socket, remoteAddress: '198.51.100.2' }, https],
+  ]) {
+    const denied = await g.privateRequest(token, { action: 'frame' }, peer, headers);
+    assert.equal(denied.code, 'INSECURE_TRANSPORT');
+    assert.equal(denied.base64, undefined);
+  }
+  assert.equal((await g.privateRequest(token, { action: 'frame' }, socket, https)).base64, 'frame-data');
+  config.gateway.trustedProxies = [];
+  assert.equal((await g.privateRequest(token, { action: 'frame' }, socket, https)).code, 'INSECURE_TRANSPORT');
 });
 
 test('重新连接后只重发交还或中断通知，两次查询均不重复设备操作', async t => {

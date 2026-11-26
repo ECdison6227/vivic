@@ -17,7 +17,7 @@
 
 在原任务展示服务端返回的完整 `activation.notice`。`activation.canConfirm` 表示当前连接是否具备确认权限。仅在 `status:"required"` 且 `canConfirm:true` 时提供启用按钮，其余等待启用的连接可提示请管理员确认。定向进度按各接收连接返回该值，助手工具没有真人连接，返回 `false`。用户点「我已了解风险，启用虚拟平板」才调用 `vivic.phone.confirmActivation`，传原 `sessionKey`、`taskId`、展示的 `version` 和 `accepted:true`。确认者须使用已认证的真人 operator 连接，具备 `operator.admin` 和原会话写权限。客户端无需提交所有者编号，服务端使用对话与连接的认证身份。首次受理时优先绑定发起人的个人身份，其次是确认者的个人身份，两端均无个人身份时绑定 `gateway-owner`。
 
-Vivic 部署使用 `gateway.tls.enabled: true` 和 `gateway.tls.autoGenerate: true`。第一台主人手机扫描指向 WSS 的默认 `openclaw qr` 完整权限码，核对网关证书指纹后配对。其他只需聊天权限的手机使用 `openclaw qr --limited`。确认启用以实际连接的 `operator.admin` 为准。专用虚拟平板另取 `limited` 设置码，仅以节点身份接入。
+Vivic 部署使用 `gateway.tls.enabled: true` 和 `gateway.tls.autoGenerate: true`。第一台主人手机扫描指向 WSS 的默认 `openclaw qr` 完整权限码，核对网关证书指纹后配对。其他只需聊天权限的手机使用 `openclaw qr --limited`。确认启用以实际连接的 `operator.admin` 为准。专用虚拟平板另取 `limited` 设置码，仅以节点身份接入。受限配对手机已有某会话的历史读取权限时，可与其他聊天内容一样读取该会话中的平板结果。
 
 专用节点启用和重连均采用网关的协议。TLS 开启时，安卓手动端点为 `wss://127.0.0.1:<网关端口>`，固定网关叶证书 SHA-256 指纹。显式回环地址的设置码可能省略 `tlsFingerprint`，插件从已核验的本机证书补齐。旧明文绑定优先沿用原节点身份、令牌和数据。
 
@@ -39,11 +39,11 @@ Vivic 部署使用 `gateway.tls.enabled: true` 和 `gateway.tls.autoGenerate: tr
 
 冷启动、APK 安装和指定节点的配对在后台执行。确认请求超时或客户端断开后，用同一会话和任务标识重查状态。启动中重复确认共用同一后台任务。完成后发布 `ready`，状态变为 `running`、`agent`、`ready`，`activation.status` 变为 `confirmed`。原对话收到继续执行的通知，助手先观察再操作。
 
-唤醒授权由插件绑定到原会话实例、当前任务及插件签发的运行标识，客户端无需提交身份或运行标识。权限限于继续原任务，用户接管或该轮结束后收回。后续所有者消息可通过查询原任务状态继续操作。
+首次启用和交还后的后台唤醒沿用原任务所有者的身份核验当前会话历史，并复核本轮来源、投递目标和确认或交还时保留的会话授权。授权绑定原 `sessionKey`、`sessionId`、`taskId` 和本次唤醒的 `runId`，客户端无需提交身份或运行标识。权限限于继续原任务，用户接管或该轮结束后收回。后续所有者消息可通过查询原任务状态继续操作。
 
 启动或配对失败时发布 `startup_failed` 并回到 `awaiting_activation`，面板展示可读的 `failureReason`，原对话收到同一原因并提示用户。明确重试时再提交同一版本的确认。原对话按发起时的会话标识和会话实例定位，同一次通知重试使用同一幂等键。若通知投递失败，面板收到 `notification_failed`，重连后也可读取 `notificationError` 和设备实际状态。设备已就绪时再次确认可补发通知。叫停、取消、用户权限撤销或插件服务停止会中断后台工作。
 
-用户关闭提醒时保留待确认任务，可重新打开，也可叫停或按既有流程二次确认取消。取消后旧按钮失效。首次启用须经管理员确认。登录与提交类动作使用任务内的人工介入入口。启用记录属于本机这一台专用虚拟平板，跨对话、服务重启有效。后续任务复用启用记录。节点重连后保持 `starting`，直至绑定节点获批、在线且网关同时列出 `mobileUI` 和 observe/act 两条命令。默认等待最多 90 秒。已确认启用的平板若在等待期间发现无障碍被关闭，会自动恢复一次并继续等待，期间仍为 `starting`，沿用原就绪期限。超时后，普通任务进入 `stopped`，`failureReason` 说明当前缺项及无障碍开关状态。每项新任务先按 HOME，已有应用和草稿编辑页保留在最近任务中。安卓前台与专用节点必须观察到同一桌面。首次返回桌面或核验失败时保持 `starting`，自动重试一次。两次都失败时，`failureReason` 包含最后失败的步骤、错误码及已取得的前台和节点包名。核验通过后才开放取帧和接管。
+用户关闭提醒时保留待确认任务，可重新打开，也可叫停或按既有流程二次确认取消。取消后旧按钮失效。首次启用须经管理员确认。登录与提交类动作使用任务内的人工介入入口。启用记录属于本机这一台专用虚拟平板，跨对话、服务重启有效。后续任务复用启用记录。节点重连后保持 `starting`，直至绑定节点获批、在线且网关同时列出 `mobileUI` 和 observe/act 两条命令。默认等待最多 90 秒。已确认启用的平板若在等待期间发现无障碍被关闭，会自动恢复一次并继续等待，期间仍为 `starting`，沿用原就绪期限。超时后，普通任务进入 `stopped`，`failureReason` 说明当前缺项及无障碍开关状态。配对或节点就绪超时时，如果专用安卓 App 已写入本次连接错误，网关日志和错误提示会附上脱敏后的原因。每项新任务先按 HOME，已有应用和草稿编辑页保留在最近任务中。安卓前台与专用节点必须观察到同一桌面。首次返回桌面或核验失败时保持 `starting`，自动重试一次。两次都失败时，`failureReason` 包含最后失败的步骤、错误码及已取得的前台和节点包名。核验通过后才开放取帧和接管。
 
 ## 原消息和进度
 
@@ -126,7 +126,7 @@ Vivic 部署使用 `gateway.tls.enabled: true` 和 `gateway.tls.autoGenerate: tr
 
 `privatePath` 的值为 `/vivic-phone/private`，相对网关根路径。客户端在同源网关地址上先拼接自己连接网关时使用的 `contextPath`，去掉末尾的斜杠，再追加 `privatePath`。例如网关对外地址为 `https://example.com/gateway/` 时，独占请求发往 `https://example.com/gateway/vivic-phone/private`；部署在域名根下时直接使用返回路径。反向代理须把带前缀的请求转发到网关注册的原路径。
 
-独占请求使用同源 HTTPS POST。令牌只放在 `Authorization: Bearer <token>`，请求体为 JSON，所有响应为 `Cache-Control: no-store`。主动取帧、领取接管令牌、完成截图和独占请求均要求网关端实际加密或本机回环直连。自签 HTTPS 应校验与 WSS 相同的网关指纹。代理部署须保护客户端到代理和代理到网关两段连接，使用 HTTPS/WSS 回源。明文回源的转发头不能证明 TLS。独占接口不使用对话或模型工具。
+独占请求使用同源 HTTPS POST。令牌只放在 `Authorization: Bearer <token>`，请求体为 JSON，所有响应为 `Cache-Control: no-store`。主动取帧、领取接管令牌、完成截图和独占请求均要求网关端实际加密或本机回环直连。自签 HTTPS 应校验与 WSS 相同的网关指纹。反向代理的独占 HTTP 请求须使用 HTTPS 回源，直接对端须命中 `gateway.trustedProxies`，并由代理覆盖写入唯一的 `X-Forwarded-Proto: https`。请在网关登记所有反向代理的实际对端地址；未登记且剥除全部转发标记的代理在宿主看来与直连相同。当前宿主的 WebSocket 方法没有提供握手转发头，经过代理的 `frame`、`takeover` 返回 `INSECURE_TRANSPORT`，完成推送仅附 `finalSnapshotError` 和状态摘要。需要画面或接管时请直连网关 WSS。独占接口不使用对话或模型工具。
 
 私有接口失败返回 HTTP 409 和 `{code,message,error}`，保留原有 `error` 字符串，与 `message` 相同。网关和私有接口使用下列分支。
 
@@ -134,7 +134,7 @@ Vivic 部署使用 `gateway.tls.enabled: true` 和 `gateway.tls.autoGenerate: tr
 | --- | --- |
 | `GROUP_SHARED_SESSION` | 清除当前展示的帧和控制入口，展示停用说明。管理员取消共用记录的设置后再查询。 |
 | `FRAME_HIDDEN` | 清除旧帧。助手控制时可稍后刷新；用户控制或等待介入时暂停普通取帧。已完成任务缺少最后截图时显示摘要。 |
-| `INSECURE_TRANSPORT` | 当前连接无法安全传输平板画面或接管令牌。清空画面，改用 WSS/HTTPS 或本机回环直连后重试。 |
+| `INSECURE_TRANSPORT` | 当前连接无法安全传输平板画面或接管令牌。清空画面，改用网关 WSS/HTTPS 直连或本机回环直连后重试。 |
 | `STALE_FRAME_ID` | 独占输入引用了旧帧、尚未取帧或像素已变化。重新取帧并让用户重新选择目标。 |
 | `SECURE_SCREEN_BLOCKED` | 观察发现敏感或无法核验的页面，已进入人工介入。清除旧帧、停看并查询介入状态。 |
 | `TASK_BUSY` | 前一步仍在执行，或平板已被其他任务或连接占用。稍后查询状态；取帧繁忙可跳过本次刷新。 |

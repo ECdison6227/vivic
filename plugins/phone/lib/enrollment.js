@@ -8,6 +8,15 @@ import { tabletCommands } from './node-policy.js';
 import { PhoneError } from './errors.js';
 
 const mobile = ['mobile.ui.observe', 'mobile.ui.act'];
+async function appConnectionDetail(device, check, lifetime) {
+  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(3000)]);
+  let error;
+  // Missing, incomplete or unreadable guest diagnostics must preserve the original timeout.
+  try { error = await device.connectionError?.(check, signal); } catch {}
+  check();
+  lifetime.throwIfAborted();
+  return error ? '；安卓 App 连接错误：' + error : '';
+}
 export const validId = id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
 export const eligible = n => validId(n?.nodeId) && n.connected === true && /^android/i.test(n.platform) &&
   n.caps?.includes('mobileUI') && mobile.every(c => n.commands?.includes(c));
@@ -96,9 +105,9 @@ export async function waitForMobileCommands(device, rpc, check, {
     check(); lifetime.throwIfAborted();
     if (!timeout.aborted) throw error;
     const accessibility = await readControl(check, lifetime);
-    check(); signal.throwIfAborted();
+    const connection = await appConnectionDetail(device, check, lifetime);
     const message = '等待专用节点移动命令超时（' + timeoutMs / 1000 + ' 秒）：' +
-      (reason ?? previous ?? '尚未取得网关命令清单') + '；' + (repaired ? '已尝试恢复无障碍；' : '') + accessibility +
+      (reason ?? previous ?? '尚未取得网关命令清单') + '；' + (repaired ? '已尝试恢复无障碍；' : '') + accessibility + connection +
       (device.tls && device.enrolled && reason === '节点已批准，目前未连接'
         ? '。若原平板使用明文配对，请核对网关证书和端口后重试；仍无法连接时，停止网关，移走并备份状态目录中的 vivic-phone/owner-bound，重启后由主人重新确认启用一台空白平板'
         : '');
@@ -162,7 +171,8 @@ export class Enrollment {
     } catch (error) {
       check(); taskSignal.throwIfAborted(); device.life.signal.throwIfAborted();
       if (!timeout.aborted) throw error;
-      const message = '等待专用节点配对超时：网关尚未返回已批准的设备身份';
+      const connection = await appConnectionDetail(device, check, AbortSignal.any([taskSignal, device.life.signal]));
+      const message = '等待专用节点配对超时：网关尚未返回已批准的设备身份' + connection;
       console.warn('[vivic-phone] ' + message);
       throw new PhoneError(message);
     } finally { delete device.linkTicket; }

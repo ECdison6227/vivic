@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { isIP } from 'node:net';
+import { isTrustedProxyAddress, resolveClientIp } from 'openclaw/plugin-sdk/core';
 import { isLoopbackHost } from 'openclaw/plugin-sdk/ssrf-runtime';
 import { gatewayOwner, isHumanOperator, resolveOwner } from './activation.js';
 import { dispatchGatewayMethod } from 'openclaw/plugin-sdk/gateway-method-runtime';
@@ -12,13 +12,34 @@ import { sharedHistoryMessage } from './session-policy.js';
 const resumeInstruction = '请直接调用顶层工具 vivic_tablet，用 observe 观察新画面后继续执行。';
 const sessionPolicy = { scope: 'operator.write', sessionAccess: { mode: 'write', requiredTool: 'vivic_phone_task' } };
 const privatePath = '/vivic-phone/private';
-const insecureTransport = { code: 'INSECURE_TRANSPORT', message: '平板画面需要加密连接或本机回环直连，请使用网关 TLS 后重试' };
+const insecureTransport = { code: 'INSECURE_TRANSPORT', message: '无法核实此连接的加密入口。平板画面和接管需要加密连接或本机回环直连，请直连网关 TLS 后重试' };
 
-function secureViewer(client) {
-  // OpenClaw attaches the physical ws after admission. isLocalClient is its
-  // handshake-attested direct-local attribution, which excludes proxy ingress.
-  return !client.remoteControlUiIngress &&
-    (client.webSocket?._socket?.encrypted === true || client.internal?.isLocalClient === true);
+function secureViewer(client, trustedProxies) {
+  const socket = client.webSocket?._socket;
+  const peer = resolveClientIp({ remoteAddr: socket?.remoteAddress });
+  // The host exposes the admitted client IP but not the upgrade's forwarding headers.
+  // An encrypted upstream socket cannot attest a proxy's public protocol.
+  if (!peer || client.remoteControlUiIngress || client.internal?.remoteIngressPrincipal ||
+      client.authPolicy?.authMethod === 'trusted-proxy' || isTrustedProxyAddress(peer, trustedProxies)) return false;
+  if (isLoopbackHost(peer)) return client.internal?.isLocalClient === true;
+  return socket.encrypted === true && peer === resolveClientIp({ remoteAddr: client.clientIp });
+}
+
+function privateTransport(req, trustedProxies) {
+  const peer = resolveClientIp({ remoteAddr: req.socket?.remoteAddress });
+  if (!peer) return;
+  const trusted = isTrustedProxyAddress(peer, trustedProxies);
+  const forwarded = Object.keys(req.headers).some(k => /^(forwarded$|x-forwarded-|x-real-ip$|tailscale-)/i.test(k));
+  if (!trusted && !forwarded && isLoopbackHost(peer)) return 'loopback';
+  if (req.socket.encrypted !== true) return;
+  if (!forwarded && !trusted) return 'tls';
+  const protocol = req.headers['x-forwarded-proto'];
+  if (!trusted || typeof protocol !== 'string' || protocol.toLowerCase() !== 'https') return;
+  // If the proxy also sends RFC 7239, accept only an unambiguous single hop.
+  const header = req.headers.forwarded;
+  if (header !== undefined && (typeof header !== 'string' || header.includes(',') ||
+      header.split(';').some(part => /^\s*proto\b/i.test(part) && !/^\s*proto\s*=\s*(?:https|"https")\s*$/i.test(part)))) return;
+  return 'tls';
 }
 
 function isAdmin(client) {
@@ -71,8 +92,9 @@ function gatewaySender(client) {
   return { requesterSenderId: profile, senderIsOwner: isAdmin(client) || shared && sharedCredential };
 }
 
-export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod, checkPolicy = () => {}) {
+export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod, checkPolicy = () => {}, currentConfig = () => api.config) {
   let lease, scheduler, serviceRpc;
+  const proxies = () => currentConfig()?.gateway?.trustedProxies;
   const watchers = new Map();
   function subscribe({ client, context }, enabled, target, auth) {
     watchers.get(client.connId)?.close();
@@ -87,7 +109,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod,
         requirePhone(resolveOwner(t.ownerId, gatewaySender(client)), '当前账户无权访问原任务', 'FORBIDDEN');
         auth.assertCurrent();
         context.broadcastToConnIds('vivic.phone.progress', { ...event, ...forViewer(status, client, phone),
-          ...(t.finalFrame && (secureViewer(client) ? { finalSnapshot: t.finalFrame } : { finalSnapshotError: insecureTransport })) }, new Set([conn]));
+          ...(t.finalFrame && (secureViewer(client, proxies()) ? { finalSnapshot: t.finalFrame } : { finalSnapshotError: insecureTransport })) }, new Set([conn]));
       },
       close() {
         if (watchers.get(conn) !== watch) return;
@@ -125,6 +147,8 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod,
         const phone = getPhone();
         const check = () => {
           const sender = checkViewer(req, phone, auth);
+          if (name === 'frame' || name === 'takeover')
+            requirePhone(secureViewer(client, proxies()), insecureTransport.message, insecureTransport.code);
           if (name === 'confirmActivation') requirePhone(isAdmin(client), '首次启用虚拟平板需要管理员权限', 'ADMIN_REQUIRED');
           return sender;
         };
@@ -272,7 +296,6 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod,
     return phone.selectOther(p.nodeId);
   });
   method('frame', (phone, t, p, c) => {
-    requirePhone(secureViewer(c.client), insecureTransport.message, insecureTransport.code);
     if (t.phase === 'completed') {
       requirePhone(t.finalFrame, '任务已完成，最后截图不可用，请查看完成摘要', 'FRAME_HIDDEN');
       return t.finalFrame;
@@ -282,8 +305,6 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod,
   });
   method('takeover', (phone, t, p, c) => {
     active(phone, t, p);
-    // This bearer can redeem private frames over a different connection.
-    requirePhone(secureViewer(c.client), insecureTransport.message, insecureTransport.code);
     const auth = c.auth.retain();
     let token;
     try { token = phone.take(c.conn, p.interventionId); }
@@ -309,7 +330,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod,
     t.retiredRuns.add(notice.key);
     // chat.send uses idempotencyKey as clientRunId. Reserve our own fresh key
     // before dispatch: the turn can begin before the acknowledgement returns.
-    const wakeGrant = phone.authorizeWake(t, notice, retain);
+    const wakeGrant = phone.authorizeWake(t, notice, retain, api.runContext);
     try {
       const response = await rpc('chat.send', { sessionKey: t.sessionKey, sessionId: t.sessionId, idempotencyKey: notice.key, message });
       requirePhone(response.ok, '原对话通知未送达');
@@ -402,19 +423,22 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod,
     async handler(req, res) {
       try {
         checkPolicy();
-        const peer = req.socket?.remoteAddress;
-        const forwarded = Object.keys(req.headers).some(k => /^(forwarded$|x-forwarded-|x-real-ip$|tailscale-)/i.test(k));
-        const loopback = isIP(peer) !== 0 && isLoopbackHost(peer) && !forwarded;
-        requirePhone(req.socket?.encrypted === true || loopback, insecureTransport.message, insecureTransport.code);
+        const transport = () => {
+          const kind = privateTransport(req, proxies());
+          requirePhone(kind, insecureTransport.message, insecureTransport.code);
+          return kind;
+        };
+        const kind = transport();
         if (req.headers.origin) {
           const origin = new URL(req.headers.origin);
-          requirePhone(origin.protocol === 'https:' || loopback && ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname), '独占画面需要安全来源', 'FORBIDDEN');
+          requirePhone(origin.protocol === 'https:' || kind === 'loopback' && ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname), '独占画面需要安全来源', 'FORBIDDEN');
         }
         const l = lease;
         const phone = getPhone();
         // The bearer comes only from the authenticated, session-bound takeover response.
         const check = () => {
           checkPolicy();
+          transport();
           requirePhone(!res.destroyed && l && l === lease && !l.connection?.aborted &&
             !l.auth.signal.aborted && req.headers.authorization === 'Bearer ' + l.token, '独占入口已失效', 'TAKEOVER_EXPIRED');
           l.auth.assertCurrent();
