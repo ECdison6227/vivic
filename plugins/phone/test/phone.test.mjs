@@ -15,7 +15,7 @@ import { beforeTool, tabletTool } from '../lib/mobile.js';
 import '../../voice/scripts/local-sdk.mjs';
 
 const { registerGateway } = await import('../lib/gateway.js');
-const entry = (await import('../index.js')).default;
+const { default: entry, phoneTaskTool } = await import('../index.js');
 const ctx = { sessionKey: 'agent:main:main', sessionId: randomUUID(), runId: randomUUID(),
   messageChannel: 'webchat', requesterSenderId: 'owner-a', senderIsOwner: true, requester: { senderIsOwner: true } };
 const dedicated = 'a'.repeat(64), other = 'b'.repeat(64);
@@ -318,6 +318,154 @@ test('过期按钮引用仍可交接且不会提示错误按钮，也不要求�
   await assert.rejects(second.operate({ action: 'act', snapshotId: s.snapshotId,
     mobileAction: { type: 'tap', x: 5, y: 5 } }), /自己按「购买」完成/);
   assert.equal(second.phone.status().owner, 'waiting_user');
+});
+
+async function taskExecutor(t, f) {
+  const config = { tools:{ codeMode:{ enabled:'auto', executor:'node' } } };
+  const { createAgentHarnessToolSurfaceRuntimeAsync } = await import('openclaw/plugin-sdk/agent-harness-tool-runtime');
+  const runtime = await createAgentHarnessToolSurfaceRuntimeAsync({ ...ctx,config,model:{ compat:{ codeMode:'preferred' } },modelToolsEnabled:true });
+  t.after(() => runtime.cleanup());
+  const task = phoneTaskTool(ctx,(b,signal) => handleLocal(f.phone,b,() => signal?.throwIfAborted()),f.phone);
+  const { promptToolPolicy } = runtime.compactTools([task],{ hookContext:{ ...ctx,config },localModelLeanApplied:true });
+  return promptToolPolicy.apply().tools.find(tool => tool.name === 'exec');
+}
+
+test('phone-e2e-20 两次 Code Mode 请求返回原介入状态，保留事件、入口和真人独占凭据', async t => {
+  const f = await fixture(t);
+  const exec = await taskExecutor(t, f);
+  await f.observe(snapshot('未经核验的内容',null));
+  const waiting = f.phone.status();
+  assert.equal(waiting.intervention.reason,'review');
+  const g = gatewayFixture(f);
+  let token;
+  for (const taskId of [undefined,f.taskId]) {
+    if (taskId) ({token} = await g.rpc('takeover',{ interventionId:waiting.intervention.id }));
+    const original = f.phone.status();
+    const p = { action:'request_user',taskId,reason:'overlay',app:'主屏幕',current:'请打开设置后交还平板' };
+    const result = await exec.execute('replay-' + (taskId || 'implicit'),{
+      code:`return await (await catalog.search('vivic_phone_task'))[0](${JSON.stringify(p)})`, awaitResults:true });
+    const reply = JSON.parse(result.content[0].text);
+    assert.equal(reply.status,'completed',reply.error);
+    assert.deepEqual(reply.value,original);
+    assert.doesNotMatch(JSON.stringify(reply),/未经核验的内容|请打开设置后交还平板/);
+  }
+  assert.equal(f.events.filter(e => e.kind === 'action_required').length,1);
+  assert.ok((await g.privateRequest(token,{ action:'frame' })).base64);
+  assert.equal((await g.rpc('completeIntervention',{ interventionId:waiting.intervention.id,safeToResume:true })).owner,'agent');
+});
+
+function aboutVersion() {
+  const page = snapshot('Android 版本 15');
+  page.windowTitle = '关于本机';
+  page.nodes.push({ ...page.nodes[0], ref: 'serial', text: '序列号：AB12cd' });
+  return page;
+}
+
+test('phone-e2e-23 同一个 exec 省略任务编号，上报两步并以脱敏的关于本机界面树完结', async t => {
+  const f = await fixture(t), g = gatewayFixture(f, f.phone.rpc);
+  const exec = await taskExecutor(t, f);
+  await g.rpc('status', { subscribe: true });
+  await f.observe(); // 之前的设置页有合规截图。
+  const about = await f.observe(aboutVersion());
+  assert.match(JSON.stringify(about.details), /Android 版本 15/);
+  assert.ok(about.content.every(block => block.type === 'text'));
+  f.device.privateScreenshot = assert.fail;
+  assert.match((await g.rpc('frame')).error, /隐藏.*设备标识/);
+  assert.equal(f.phone.observation, undefined); // 面板轮询已使操作引用失效。
+  const result = await exec.execute('finish-e2e-23', { awaitResults: true,
+    code: "const [t]=await catalog.search('vivic_phone_task');await t({action:'progress',completed:2,current:'已在关于本机确认 Android 15'});return await t({action:'finish',summary:'关于本机显示 Android 15。'})" });
+  const reply = JSON.parse(result.content[0].text);
+  assert.equal(reply.status, 'completed', reply.error);
+  assert.equal(reply.value.phase, 'completed', JSON.stringify(reply.value));
+  assert.equal(reply.value.completed, 2);
+  assert.equal(reply.value.summary, '关于本机显示 Android 15。');
+  assert.ok(!('finalFrame' in reply.value));
+  const completed = g.pushes.filter(e => e.payload.kind === 'completed');
+  assert.equal(completed.length, 1);
+  assert.equal(completed[0].payload.summary, reply.value.summary);
+  assert.doesNotMatch(JSON.stringify([reply,completed]), /finalSnapshot|AB12cd|frame-data/);
+  assert.match((await g.rpc('frame')).error, /查看完成摘要/);
+});
+
+test('Code Mode 返回可纠正的累计步数和收尾错误，错误不改变进度', async t => {
+  const f = await fixture(t), exec = await taskExecutor(t, f);
+  const result = await exec.execute('progress-errors', { awaitResults: true, code: `
+    const [task] = await catalog.search('vivic_phone_task');
+    const progress = completed => task({action:'progress',completed,current:'已打开设置'});
+    const finish = () => task({action:'finish',summary:'已核实'});
+    return [await progress(1),await progress(0),await progress(3),await finish(),await progress(2),await progress(2),await finish()];
+  ` });
+  const reply = JSON.parse(result.content[0].text);
+  assert.equal(reply.status, 'completed', reply.error);
+  const [first, rollback, overflow, early, full, repeat, unseen] = reply.value;
+  assert.equal(first.completed, 1);
+  for (const failed of [rollback, overflow]) {
+    assert.equal(failed.ok, false);
+    assert.match(failed.error, /计划共 2 步.*已记录 1 步.*completed.*1 至 2/);
+  }
+  assert.match(early.error, /1\/2.*progress.*2/);
+  assert.equal(full.completed, 2);
+  assert.equal(repeat.completed, 2);
+  assert.equal(unseen.ok, false);
+  assert.match(unseen.error, /observe.*finish/);
+  assert.equal(f.phone.task.phase, 'running');
+});
+
+test('界面变化、凭据介入或用户接管后，旧树不能用于收尾', async t => {
+  for (const change of ['different', 'sensitive', 'release']) {
+    const f = await fixture(t);
+    await f.observe(aboutVersion());
+    f.task({ action: 'progress', completed: 2, current: '已读取版本' });
+    const finish = () => f.task({ action: 'finish', summary: '已核实版本' });
+    if (change === 'release') {
+      f.phone.take('viewer');
+      assert.throws(finish, /暂停/);
+      f.phone.release('viewer', undefined, true);
+      await assert.rejects(finish(), /先用.*observe/);
+      await f.observe(aboutVersion());
+      assert.equal((await finish()).phase, 'completed');
+      continue;
+    }
+    f.phone.rpc = async () => ({ ok: true, payload: { payload:
+      change === 'sensitive' ? snapshot('OTP: 123456') : snapshot('Android 版本 16') } });
+    await assert.rejects(finish(), change === 'sensitive' ? /独占/ : /界面树已变化.*observe/);
+    assert.equal(f.phone.task.phase, 'running');
+    assert.equal(f.phone.task.owner, change === 'sensitive' ? 'waiting_user' : 'agent');
+    assert.ok(!f.phone.task.finalFrame && !f.phone.task.summary);
+    assert.doesNotMatch(JSON.stringify(f.events), /123456|frame-data/);
+  }
+});
+
+test('任务工具对过期调用、服务故障和提醒投递失败均返回安全的中文错误', async () => {
+  const secret = 'private-transport-data';
+  const unexpected = () => { throw Error(secret); };
+  for (const [context, call, signal, message] of [
+    [{ ...ctx, assertInvocationCurrent: unexpected }, assert.fail, undefined, /status/],
+    [ctx, unexpected, undefined, /status/],
+    [ctx, unexpected, AbortSignal.abort(), /中断/],
+    [{ ...ctx, delivery: { send: unexpected } }, async () => ({ phase: 'awaiting_activation', activation: { notice: '请确认' } }), undefined, /风险提醒未能送达.*status/],
+  ]) {
+    const result = await phoneTaskTool(context, call).execute('test', { action: 'begin' }, signal);
+    assert.equal(result.details.ok, false);
+    assert.match(result.details.error, message);
+    assert.deepEqual(JSON.parse(result.content[0].text), result.details);
+    assert.ok(!JSON.stringify(result).includes(secret));
+  }
+});
+
+test('request_user 省略编号只绑定原会话的当前任务，明确指定错误编号仍被拒绝', async t => {
+  const f = await fixture(t);
+  const p = { action:'request_user',reason:'overlay',app:'主屏幕' };
+  for (const as of [{ ...ctx,sessionKey:'another-session' },{ ...ctx,senderIsOwner:false,requesterSenderId:'other' }])
+    assert.throws(() => f.phone.taskAction(as,p));
+  assert.throws(() => f.phone.taskAction({ ...ctx,runId:'unassociated-run' },p),/status.*taskId/);
+  assert.throws(() => f.phone.taskAction(ctx,{ ...p,taskId:'old-task' }));
+  assert.equal(f.phone.task.owner,'agent');
+  const waiting = f.phone.taskAction(ctx,p);
+  assert.equal(waiting.taskId,f.taskId);
+  assert.equal(waiting.intervention.reason,'overlay');
+  assert.deepEqual(f.phone.taskAction(ctx,p),waiting);
+  assert.equal(f.events.filter(e => e.kind === 'action_required').length,1);
 });
 
 test('助手写好草稿主动让出最后一按，只有独占用户可执行，交还后重新观察并收尾', async t => {
@@ -754,7 +902,7 @@ test('顶层操作工具内部派发、过滤并释放，独占和核心工具�
   assert.equal(calls.length, 3);
 });
 
-test('phone-e2e-17/18 从桌面打开中文设置，激活关于平板电脑的标题引用并读取 Android 版本', async t => {
+test('phone-e2e-17/18/20 从桌面切换到设置时丢弃无包名过渡帧，打开关于平板电脑读出 Android 版本', async t => {
   const f = await fixture(t), launcher = 'com.google.android.apps.nexuslauncher';
   // The launcher reference is from e2e-14. Settings captions and the clipped title bounds are from e2e-17.
   const icon = { ref:'n51', parentRef:'n46', role:'button', text:'设置', contentDescription:'预测的应用：设置', viewId:null,
@@ -791,10 +939,17 @@ test('phone-e2e-17/18 从桌面打开中文设置，激活关于平板电脑的�
     ['IP 地址','10.0.2.15'],['MAC 地址','02:00:00:12:34:56'],['序列号','AB12cd'],['IMEI','352099001761481']]);
   const pages = [home, settings, scrolled, about];
   const sent = [];
+  let transitionRead = false;
   f.phone.rpc = async (method, p) => {
     assert.equal(method, 'node.invoke');
     assert.equal(p.nodeId, dedicated);
-    if (p.command === 'mobile.ui.observe') return { ok:true, payload:{ payload:pages[sent.length] } };
+    if (p.command === 'mobile.ui.observe') {
+      if (sent.length === 1 && !transitionRead) {
+        transitionRead = true;
+        return { ok:true,payload:{ payload:snapshot('未经核验的过渡内容',null) } };
+      }
+      return { ok:true, payload:{ payload:pages[sent.length] } };
+    }
     assert.equal(p.command, 'mobile.ui.act');
     assert.equal(p.params.snapshotId, pages[sent.length].snapshotId);
     sent.push(p.params.action);
@@ -811,6 +966,7 @@ test('phone-e2e-17/18 从桌面打开中文设置，激活关于平板电脑的�
   const menuText = new Set();
   for (const action of actions) {
     result = await tool.execute(action.ref, { action:'act',confirmed:true,snapshotId:current.snapshotId,mobileAction:action });
+    assert.doesNotMatch(JSON.stringify(result), /未经核验的过渡内容/);
     assert.equal(result.details.snapshot.snapshotId, pages[sent.length].snapshotId);
     result = await tool.execute('observe-' + action.ref, { action:'observe' });
     current = result.details;
@@ -831,6 +987,7 @@ test('phone-e2e-17/18 从桌面打开中文设置，激活关于平板电脑的�
   assert.match((await panel.rpc('frame')).error, /隐藏.*设备标识/);
   assert.equal(f.phone.task.owner, 'agent');
   assert.deepEqual(sent, [actions[0], actions[1], { type:'activate', ref:'row-关于平板电脑' }]);
+  assert.ok(transitionRead);
   assert.ok(!f.events.some(e => e.kind === 'action_required'));
 });
 
@@ -974,6 +1131,19 @@ test('聊天页带草稿的无描述 arrow 按钮在派发前交用户，普通�
   }
 });
 
+test('笔记详情页的无文字删除图标在元素激活和坐标点击派发前都转人工', async t => {
+  for (const action of [{ type:'activate',ref:'n1' },{ type:'tap',x:5,y:5 }]) {
+    const f = await fixture(t), s = snapshot(null,'example.notes');
+    s.nodes[0].viewId = 'example.notes:id/delete';
+    s.nodes.push({ ref:'title', role:'text', text:'笔记详情', flags:{}, bounds:[0,120,200,160] });
+    await f.observe(s);
+    f.phone.rpc = assert.fail;
+    await assert.rejects(f.operate({ action:'act',snapshotId:s.snapshotId,confirmed:true,mobileAction:action }), /delete.*自己按/);
+    assert.equal(f.phone.task.owner,'waiting_user');
+    assert.equal(f.phone.task.intervention.reason,'review');
+  }
+});
+
 const launcher = 'com.google.android.apps.nexuslauncher', sysui = 'com.android.systemui', settings = 'com.android.settings';
 const wmWindow = (token, title, owner, attrs = 'ty=APPLICATION_OVERLAY') =>
   'Window{' + token + ' u0 ' + title + '}:\n  mOwnerUid=10020 showForAllUsers=false package=' + owner + '\n  mAttrs={(0,0)(fillxfill) ' + attrs + '}';
@@ -1068,6 +1238,28 @@ test('持续读到任务栏时丢弃旧引用和画面并保留控制权；重�
     assert.match(await readError(), /独占/);
     assert.equal(f.phone.task.intervention.reason, 'password');
     assert.doesNotMatch(JSON.stringify(f.events), /旧任务栏|TransientKey|frame-data/);
+  }
+});
+
+test('无包名观察最多重试三次；助手和面板都丢弃旧帧，只创建一次人工核对请求', async t => {
+  for (const panel of [false,true]) {
+    const f = await fixture(t);
+    await f.observe(snapshot('主屏幕',launcher));
+    f.device.signature = 'new-frame';
+    let reads = 0;
+    const rpc = async (_m,p) => {
+      assert.equal(p.command,'mobile.ui.observe');
+      return { ok:true,payload:{ payload:snapshot('过渡内容',++reads % 2 ? null : '') } };
+    };
+    f.phone.rpc = rpc;
+    if (panel) assert.match((await gatewayFixture(f,rpc).rpc('frame')).error,/独占/);
+    else await assert.rejects(f.operate(),/独占/);
+    assert.equal(reads,4);
+    assert.equal(f.phone.observation,undefined);
+    assert.equal(f.phone.frame,undefined);
+    assert.equal(f.phone.status().intervention.reason,'review');
+    assert.equal(f.events.filter(e => e.kind === 'action_required').length,1);
+    assert.doesNotMatch(JSON.stringify([f.events,f.phone.status()]),/过渡内容|frame-data/);
   }
 });
 

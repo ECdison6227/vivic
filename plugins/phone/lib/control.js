@@ -10,8 +10,9 @@ import { PhoneError } from './errors.js';
 import { waitForMobileCommands } from './enrollment.js';
 export { PhoneError };
 export function requirePhone(value, message = '参数无效') { if (!value) throw new PhoneError(message); }
-export function line(s, max = 160) {
-  requirePhone(typeof s === 'string' && s.trim() && s.length <= max && !/[\x00-\x1f`|]/.test(s));
+export function line(s, max = 160, field = '文字') {
+  requirePhone(typeof s === 'string' && s.trim() && s.length <= max && !/[\x00-\x1f`|]/.test(s),
+    field + ' 须为 1 至 ' + max + ' 字的单行文字，不能包含控制字符、反引号或竖线');
   return s.trim();
 }
 export const reasons = ['login', 'password', 'verification_code', 'captcha', 'overlay', 'review'];
@@ -114,6 +115,7 @@ export class Phone {
     this.epoch = randomUUID();
     this.revokeWake();
     this.observation = undefined;
+    this.completionObservation = undefined;
     this.debugRaw = undefined;
     if (this.mobileFlight) delete this.mobileFlight.debugTarget;
     this.frame = undefined;
@@ -124,8 +126,8 @@ export class Phone {
     requirePhone(ctx.sessionKey && ctx.sessionId && ctx.runId, '缺少原对话身份');
     requirePhone(!this.hasOpenTask, '虚拟平板已有任务');
     requirePhone(![...this.history.values()].some(t => t.retiredRuns?.has(ctx.runId)), '已结束的运行不能重开虚拟平板');
-    requirePhone(Array.isArray(p.plan) && p.plan.length >= 1 && p.plan.length <= 24);
-    const intent = line(p.intent), plan = p.plan.map(x => line(x));
+    requirePhone(Array.isArray(p.plan) && p.plan.length >= 1 && p.plan.length <= 24, 'plan 须包含 1 至 24 个计划步骤');
+    const intent = line(p.intent, 160, 'intent'), plan = p.plan.map(x => line(x, 160, 'plan 中的步骤'));
     this.resetAccess();
     for (const previous of this.history.values()) delete previous.finalFrame;
     clearTimeout(this.timer);
@@ -419,6 +421,7 @@ export class Phone {
       requirePhone(action.type === 'wait' || p.confirmed === true, '改动操作须带 confirmed=true');
     } else requirePhone(p.action === 'observe', '只支持 observe 和 act');
     this.observation = undefined;
+    this.completionObservation = undefined;
     this.frame = undefined;
     const done = Promise.withResolvers();
     const flight = { node, sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId,
@@ -489,7 +492,11 @@ export class Phone {
           delete this.task.needsFreshFrame;
         } else this.logProtection(app, diagnostic('frame_changed'));
       }
-      if (!value?.requiresReobserve) this.observation = { node: f.node, runId: f.runId, snapshot, semanticOnly, tutorial, dialogWindow };
+      if (!value?.requiresReobserve) {
+        this.observation = { node: f.node, runId: f.runId, snapshot, semanticOnly, tutorial, dialogWindow };
+        // A panel refresh retires action refs. Finish can still recheck the tree the agent actually read.
+        this.completionObservation = this.observation;
+      }
       this.task.current = value?.outcome ? '已执行一步，请核实结果' : '查看平板界面';
       this.event('progress');
       // Only reconstruct known result fields. Never forward raw errors or duplicate unfiltered text blocks.
@@ -517,10 +524,13 @@ export class Phone {
       const page = await this.classifyScreen(raw, node, guard);
       guard();
       this.task.app = page.retryForeground ?? page.app;
-      if (!page.retryForeground) return page;
-      // The launcher can retain accessibility focus for a few frames after an
-      // app opens. Only refresh the semantic root; never replay the initiating act.
+      const missingPackage = page.diagnostic?.rule === 'missing_package' &&
+        (raw?.package == null || typeof raw.package === 'string' && !raw.package.trim());
+      if (!page.retryForeground && !missingPackage) return page;
+      // During an app switch the root can be anonymous or still belong to the launcher.
+      // Refresh only the observation, within one retry budget for the whole transition.
       if (!observe || attempt === 3) {
+        if (missingPackage) return page;
         this.logProtection(page.retryForeground, diagnostic('foreground_snapshot_pending'));
         throw new PhoneError('前台应用已切换到 ' + page.retryForeground + '，无障碍快照尚未同步，请重新 observe');
       }
@@ -563,20 +573,28 @@ export class Phone {
     }
     return true;
   }
-  async currentFrame(check) {
+  async completionFrame(check) {
+    const observed = this.completionObservation;
+    requirePhone(observed, '请先用 vivic_tablet 的 observe 读取并核实当前结果，再调用 finish');
     const saved = this.frame;
-    requirePhone(saved, '请先用 vivic_tablet.observe 获取已核验的平板画面');
-    if (!await this.checkFrameSource(saved, check)) {
-      if (this.debugDir) this.logProtection(saved.app, diagnostic('frame_source_changed'));
-      throw new PhoneError('当前窗口已变化，请重新 observe');
-    }
-    const now = await this.device.privateScreenshot(check);
-    check();
-    if (this.frame !== saved || saved.signature !== now.signature) {
+    if (saved && this.observation === observed && !observed.semanticOnly && !this.task.needsFreshFrame &&
+        await this.checkFrameSource(saved, check)) {
+      // The previously checked image is optional. A failed pixel read can still leave a verifiable tree.
+      const signature = await this.device.frameSignature(check).catch(() => undefined);
+      check();
+      if (signature && saved.signature === signature && this.frame === saved) return publicFrame(saved);
       this.logProtection(saved.app, diagnostic('frame_changed'));
-      throw new PhoneError('画面已变化，请重新 observe');
     }
-    return saved;
+    this.observation = undefined;
+    this.completionObservation = undefined;
+    this.frame = undefined;
+    const rpc = (method, params) => this.rpc(method, params, this.task.life.signal);
+    const observe = () => this.nodeValue(rpc, observed.node, 'mobile.ui.observe', {}, check);
+    const page = await this.inspectScreen(await observe(), observed.node, check, observe);
+    check();
+    if (page.sensitive) this.stopViewing(page.app, page.sensitive, observed.node, page.diagnostic);
+    requirePhone(page.app === observed.snapshot.package && page.snapshot.windowTitle === observed.snapshot.windowTitle &&
+      isDeepStrictEqual(page.snapshot.nodes, observed.snapshot.nodes), '界面树已变化，请重新 observe 核实结果后再调用 finish');
   }
   taskAction(ctx, p, guard = () => {}) {
     guard();
@@ -594,27 +612,36 @@ export class Phone {
       if (latest.phase === 'running' && latest.owner === 'agent' && ctx.runId) this.task.retiredRuns.add(ctx.runId);
       return latest;
     }
-    requirePhone(p.taskId, '请指定原任务');
+    const requestUser = p.action === 'request_user';
+    const inferTask = p.taskId === undefined && ['request_user', 'progress', 'finish'].includes(p.action);
+    if (!inferTask) requirePhone(p.taskId, '请指定原任务：先调用 vivic_phone_task 的 status 取得 taskId');
     const t = this.find(ctx, p.taskId, p.action !== 'status');
     requirePhone(!owner || resolveOwner(t.ownerId, ctx), '当前账户无权访问原任务');
     if (p.action === 'status') {
       if (t.phase === 'running' && t.owner === 'agent' && ctx.runId) t.retiredRuns.add(ctx.runId);
       return this.status(t);
     }
-    this.lockAgent();
     requirePhone(ctx.runId, '缺少原对话运行');
+    if (inferTask) requirePhone(t.retiredRuns.has(ctx.runId) || this.isWake(ctx),
+      '请先在原对话调用 vivic_phone_task 的 status，带返回的 taskId 重试 ' + p.action);
+    // The screen guard may already have handed off during the previous act.
+    // Acknowledge that handoff without replacing its reason, card, or exclusive viewer.
+    if (requestUser && t.owner !== 'agent') return this.status(t);
+    this.lockAgent();
     t.runId = ctx.runId;
     t.retiredRuns.add(ctx.runId);
     this.touch();
     switch (p.action) {
       case 'progress':
-        requirePhone(Number.isInteger(p.completed) && p.completed >= t.completed && p.completed <= t.plan.length);
-        t.current = line(p.current);
+        requirePhone(Number.isInteger(p.completed) && p.completed >= t.completed && p.completed <= t.plan.length,
+          '计划共 ' + t.plan.length + ' 步，已记录 ' + t.completed + ' 步。请将 completed 填为 ' +
+          t.completed + ' 至 ' + t.plan.length + ' 之间的累计完成步数（整数），再调用 progress');
+        t.current = line(p.current, 160, 'current');
         t.completed = p.completed;
         this.event('progress');
         break;
       case 'request_user': {
-        requirePhone(reasons.includes(p.reason));
+        requirePhone(reasons.includes(p.reason), 'request_user 的 reason 须为 ' + reasons.join('、'));
         if (p.reason === 'review') {
           const o = this.observation;
           const sameRun = o?.runId === ctx.runId;
@@ -630,17 +657,25 @@ export class Phone {
         break;
       }
       case 'finish': {
-        requirePhone(!t.needsFreshFrame && t.completed === t.plan.length, '请先完成计划并重新观察');
-        const summary = line(p.summary, 320);
+        requirePhone(t.completed === t.plan.length, '已记录 ' + t.completed + '/' + t.plan.length +
+          ' 步。请完成剩余步骤，并用 progress 将 completed 更新到 ' + t.plan.length + '，再调用 finish');
+        const summary = line(p.summary, 320, 'summary');
         const epoch = this.epoch;
-        return this.exclusive(check => this.currentFrame(check), guard).then(frame => {
+        const current = () => {
           guard();
           requirePhone(this.epoch === epoch, '操作已中断');
-          t.finalFrame = publicFrame(frame);
+          requirePhone(owner || this.isWake(ctx), '本任务的唤醒授权已失效');
+        };
+        return (async () => {
+          if (this.panelRead) await this.panelRead.catch(() => {});
+          current();
+          const frame = await this.exclusive(check => this.completionFrame(check), current);
+          current();
+          if (frame) t.finalFrame = frame;
           t.summary = summary;
           this.end('completed');
           return this.status();
-        });
+        })();
       }
       default: throw new PhoneError('任务动作无效');
     }

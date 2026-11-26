@@ -174,7 +174,7 @@ export function redactScreenCodes(message) {
     output = output.slice(0, match.index) + '[已隐藏]' + output.slice(match.index + match[0].length);
   return output;
 }
-const destructive = /删除|清除|重置|卸载|恢复出厂(?:设置)?|注销|格式化|停用|(?<![a-z])(?:delet(?:e|ing)|clear|eras(?:e|ing)|reset|uninstall|remov(?:e|ing)|factory(?: reset)?|sign\s*out|log\s*out|deactivat(?:e|ing)|format|disable)/iu;
+const destructive = /删除|清除|重置|卸载|恢复出厂(?:设置)?|注销|格式化|停用|(?<![a-z])(?:delet(?:e|ing)|trash(?:can)?\b|clear|eras(?:e|ing)|reset|uninstall|remov(?:e|ing)|factory(?: reset)?|sign\s*out|log\s*out|deactivat(?:e|ing)|format|disable)/iu;
 const submission = /(?:立即|确认)?(?:支付|付款|购买|下单|订购|转[账帐]|发送(?:消息|邮件|评论)?|发布(?:消息|评论)?|发表评论|提交(?:订单|表单|申请|评论)?)|确认订单|分享|发帖|评论|寄出|\b(?:confirm payment|pay(?: now)?|payment|buy(?: now)?|purchase|checkout|check out|place (?:an? |the )?order|order now|transfer|subscribe|send(?: (?:message|email))?|submit(?: (?:order|form))?|publish|post(?: comment)?|comment|share)\b/iu;
 const normalizedLabel = value => (value || '').normalize('NFKC').replace(/([a-z])([A-Z])/gu, '$1 $2').replace(/[_-]/gu, ' ').trim();
 function manualVerb(value) {
@@ -335,14 +335,16 @@ export function inspectSnapshot(s, verifiedTutorial = false) {
   return { app, snapshot, tutorial };
 }
 
-const backLabel = /^(?:返回(?:上一级|上一页)?|向上导航|上一页|back|go back|navigate up|up|previous page|nav back|home as up)$/iu;
+const backLabel = /^(?:返回(?:上一级|上一页)?|向上导航|上一页|back|go back|navigate up|up|previous page|nav back|arrow back|home as up)$/iu;
 const hasExistingText = node => node.text !== null && node.text !== '';
 const isInput = n => n.flags.editable || n.role === 'text_field' || n.actions?.includes('set_text');
 const activeInput = n => (visible(n) || n.flags.focused) && isInput(n);
 const filledField = s => s.nodes.find(n => activeInput(n) && hasExistingText(n));
 
 const captions = n => [n.text, n.contentDescription].filter(v => v?.trim());
-const resource = n => normalizedLabel(n.viewId?.split('/').at(-1));
+// Resource names glue a widget prefix onto the verb (btndelete, ibSend, iv_trash).
+const resource = n => normalizedLabel(n.viewId?.split('/').at(-1)?.replace(/([A-Z])([A-Z][a-z])/gu, '$1 $2')
+  .replace(/^(btn|button|ib|iv|img|icon|ic|action|fab|menu)(?=[a-z])/iu, '$1 '));
 
 // The Android collector emits parents before children. Text on a non-clickable
 // child labels a composite button; a nested clickable control has its own action.
@@ -379,9 +381,10 @@ function dialogFinding(s, target, dialogWindow, semantic) {
   const container = containers.find(n => ancestors.has(n));
   if (!wholeWindow && !container) return;
   const scope = wholeWindow ? s.nodes : subtree(s.nodes, container);
-  const labels = (semantic ? scope : scope.filter(visible)).flatMap(captions);
+  const controls = semantic ? scope : scope.filter(visible);
+  const labels = controls.flatMap(captions);
   if (wholeWindow && s.windowTitle !== s.package && s.windowTitle) labels.push(s.windowTitle);
-  if (labels.some(manualVerb) || hasAmount(labels.join(' '))) return diagnostic('manual_dialog', target);
+  if (labels.some(manualVerb) || controls.some(n => manualVerb(resource(n))) || hasAmount(labels.join(' '))) return diagnostic('manual_dialog', target);
 }
 
 function transactionPage(s) {
@@ -401,9 +404,9 @@ function formPrimary(target, labels) {
   return labels.some(v => primaryCaption.test(v.trim())) || primaryId.test(id) || submission.test(id);
 }
 
-function controlCaptions(target, s, action) {
+function controlNodes(target, s, action) {
   const scope = subtree(s.nodes, target, true);
-  return (action.type === 'activate' ? scope : scope.filter(visible)).flatMap(captions);
+  return action.type === 'activate' ? scope : scope.filter(visible);
 }
 function backButton(target, labels) {
   return target && (backLabel.test(resource(target)) ||
@@ -414,7 +417,7 @@ export function needsInputCheck(action, snapshot) {
   if (!['activate', 'tap'].includes(action.type)) return false;
   const target = targetOf(action, snapshot);
   const child = action.type === 'activate' && action.ref !== target?.ref && snapshot.nodes.find(n => n.ref === action.ref);
-  return target && (backButton(target, controlCaptions(target, snapshot, action)) || child && backButton(child, captions(child)));
+  return target && (backButton(target, controlNodes(target, snapshot, action).flatMap(captions)) || child && backButton(child, captions(child)));
 }
 
 export function blankTutorialTap(action, snapshot) {
@@ -448,12 +451,13 @@ export function actionFinding(action, s, semanticOnly = false, dialogWindow = fa
     !nodeLabels(target).some(manualVerb) ? undefined : diagnostic('unverified_scroll', target);
   if (!['activate', 'tap'].includes(action.type) || !actionable(target)) return diagnostic('unverified_action', target);
   const child = action.type === 'activate' && action.ref !== target.ref && s.nodes.find(n => n.ref === action.ref);
-  const labels = controlCaptions(target, s, action);
+  const controls = controlNodes(target, s, action);
+  const labels = controls.flatMap(captions);
   if (backButton(target, labels) || child && backButton(child, captions(child))) {
     const field = filledField(s);
     if (field) return diagnostic('back_with_existing_text', field);
   }
-  if (labels.some(manualVerb)) return diagnostic('manual_button', target);
+  if (labels.some(manualVerb) || controls.some(n => manualVerb(resource(n)))) return diagnostic('manual_button', target);
   const dialog = dialogFinding(s, child || target, dialogWindow, action.type === 'activate');
   if (dialog) return dialog;
   if (s.nodes.some(n => isInput(n) && n.text?.length)) {
@@ -473,7 +477,11 @@ export function pressInstruction(action, snapshot, finding) {
   if (finding?.rule === 'unclear_draft_action') return '页面已有填写内容，当前按钮的用途不明确。请你在独占画面核对后自己按，再交还平板。';
   const target = snapshot && targetOf(action, snapshot);
   if (target && actionable(target)) {
-    for (const label of controlCaptions(target, snapshot, action).map(normalizedLabel)) {
+    const controls = controlNodes(target, snapshot, action);
+    const labels = controls.flatMap(captions);
+    const idVerb = controls.map(n => manualVerb(resource(n))).find(Boolean);
+    if (idVerb && !labels.some(manualVerb)) return '控件标识提示该按钮可能执行「' + idVerb[0] + '」。请你在独占画面核对后自己按，再交还平板。';
+    for (const label of labels.map(normalizedLabel)) {
       const verb = manualVerb(label);
       const neutral = navigation.test(label) || primaryCaption.test(label) || /^(?:允许|allow)$/iu.test(label);
       const button = neutral ? label : verb?.index === 0 && verb[0];

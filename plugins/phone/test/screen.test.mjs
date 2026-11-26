@@ -131,6 +131,26 @@ test('判断当前按钮及其文字子节点，普通页面其他操作不影�
   assert.match(pressInstruction(activate, page(node('', { contentDescription: '确认支付' }))), /自己按「确认支付」/);
 });
 
+test('独立控件或所属图标的危险资源名触发人工，包名和其他按钮的标识不影响导航', () => {
+  const icon = id => ({ ...label(null,'icon','button'),role:'image',viewId:'example.app:id/' + id });
+  for (const id of ['delete','trash','remove','send','submit','pay','ic_trash_can','trashcan','actionSendMessage','FABSendMessage','btn-confirm-payment','btndelete','ibsend','ivtrash']) {
+    for (const s of [page(node(null,{ viewId:'notes.app:id/' + id })), page(node(null),icon(id))]) {
+      for (const action of [tap,activate]) {
+        assert.equal(actionFinding(action,s)?.rule,'manual_button',id);
+        assert.match(pressInstruction(action,s),/控件标识.*自己按/);
+      }
+    }
+  }
+  for (const id of ['back','navigate_up','arrow_back','open_settings','about_tablet']) {
+    const s = page(node(null,{ viewId:'com.delete.pay:id/' + id }),node(null,{ ref:'separate',parentRef:'button',
+      bounds:[90,0,160,80],viewId:'notes.app:id/delete' }));
+    for (const action of [tap,activate]) assert.equal(actionFinding(action,s),undefined,id);
+  }
+  const dialog = page({ ...label(null,'sheet'),role:'dialog' },node('取消',{ parentRef:'sheet' }),
+    node(null,{ parentRef:'sheet',ref:'confirm',viewId:'store:id/pay',bounds:[90,0,160,80] }));
+  assert.equal(actionFinding(activate,dialog)?.rule,'manual_dialog');
+});
+
 test('风险弹窗只限制其范围内的点击，金额和危险文字可来自同一弹窗中的其他节点', () => {
   for (const marker of [{ role: 'dialog' }, { viewId: 'android:id/parentPanel' }, { viewId: 'app:id/design_bottom_sheet' }]) {
     for (const warning of ['是否删除？', '发送邮件', '¥ 39.90', '39.90 元', '合计：39.90']) {
