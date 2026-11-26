@@ -160,7 +160,10 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     return phone.selectOther(p.nodeId);
   });
   method('frame', (phone, t, p, c) => {
-    if (t.phase === 'completed' && t.finalFrame) return t.finalFrame;
+    if (t.phase === 'completed') {
+      requirePhone(t.finalFrame, '任务已完成，最后截图不可用，请查看完成摘要');
+      return t.finalFrame;
+    }
     active(phone, t, p);
     return phone.watch(c.check, dispatch);
   });
