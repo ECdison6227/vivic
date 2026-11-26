@@ -40,7 +40,7 @@ test('登录文案可以观察，密码或验证码输入框才按表单结构�
 test('大小写混合和标签前后、分节点、全角的短码都隐藏', () => {
   for (const [text, value] of [
     ['取件 x2yz', 'x2yz'], ['t7AbCd90', 't7AbCd90'], ['访问码：blue', 'blue'],
-    ['验证码：５', '５'], ['动态码是Q', 'Q'], ['口令：茉莉', '茉莉'], ['code: ax', 'ax'],
+    ['验证码：５', '５'], ['动态码是Q', 'Q'], ['口令：茉莉', '茉莉'], ['口令：四季茉莉', '四季茉莉'], ['code: ax', 'ax'],
     ['passcode is a-b', 'a-b'], ['Please use this passcode: xy', 'xy'], ['口令【限本次有效】 xy', 'xy'],
     ['PIN: 12', '12'], ['MINT is your OTP', 'MINT'],
     ['OTP = @!', '@!'], ['访问码：12-34', '12-34'], ['访问码【仅本次有效】 xy', 'xy'],
@@ -164,10 +164,25 @@ test('填写过的表单主按钮转人工，空表单与有草稿的普通导�
   }
   assert.equal(actionFinding(activate, page(node(''), label('确定', 'caption', 'button'), field('草稿'))).rule, 'filled_form_primary');
   assert.equal(actionFinding(activate, page(node('展开'), field('草稿'))), undefined);
-  assert.equal(actionFinding(activate, page(node('继续', { viewId:'app:id/secondary_button' }), field('草稿'))), undefined);
+  assert.equal(actionFinding(activate, page(node('继续', { viewId:'app:id/secondary_button' }), field('草稿'))).rule, 'unclear_draft_action');
+  assert.equal(actionFinding(activate, page(node('联系人', { role:'tab' }), field('草稿'))), undefined);
 });
 
-test('无文字按钮默认按导航放行，仅在结账、支付或发送上下文中转人工', () => {
+test('聊天草稿旁的空白、箭头或不明按钮须交接，空输入框和普通设置页可导航', () => {
+  const arrow = { viewId:'chat.app:id/arrow' };
+  for (const action of [activate,tap]) {
+    for (const button of [node(null,arrow),node('→',arrow),node('',{ ...arrow,contentDescription:'按钮' })]) {
+      for (const draft of [field('未发送的草稿'),field('草稿',{ bounds:[0,0,0,0] })]) {
+        assert.equal(actionFinding(action,page(button,label('联系人','contact'),draft)).rule,'unclear_draft_action');
+      }
+      assert.equal(actionFinding(action,page(button,field(''))),undefined);
+    }
+    const settings = { ...page(node(null,{ viewId:'com.android.settings:id/nav_back' }),label('关于平板电脑','title')),package:'com.android.settings' };
+    assert.equal(actionFinding(action,settings),undefined);
+  }
+});
+
+test('没有草稿时，普通无文字按钮可导航，结账、支付或发送上下文仍转人工', () => {
   for (const s of [page(node(null), label('¥', 'symbol'), label('99.00','price')),
     page(node(''), label('收件人：','to')), page(node(''), field('', { viewId:'app:id/recipientChips' })),
     page(node(null), field('', { contentDescription:'付款金额' })), { ...page(node('')), windowTitle:'9.99 €' },
@@ -201,33 +216,38 @@ test('保留目标校验、空输入和滚动检查', () => {
   assert.ok(actionFinding(scroll, page(node('Slide to Pay', scrollable))));
 });
 
-test('独立凭据标签与 4–64 字符的凭据值可出现在同一行或不同节点', () => {
+test('独立凭据标签与任意非空值可出现在同一行、多行或不同节点', () => {
   for (const text of ['临时密码：SpringMorning!', 'PASSWORD: ab!?', 'Passcode：SpringMorning!',
-    '口令：' + 'é'.repeat(64), '密码：' + '🔐'.repeat(4), '密码：\nSpringMorning!']) {
+    '口令：' + 'é'.repeat(64), '密码：' + '🔐'.repeat(4), '密码：\nSpringMorning!', 'Password: river dusk silver leaf',
+    'Password:\n\nriver dusk silver leaf', '密码\n多词 口令', 'Password: abc', '密码：' + 'a'.repeat(65),
+    '密码：Spring晨!', 'Password: スプリング', '密码：하루비밀', '密码：two words', 'Password: Please, retry.',
+    '密码：See 2 options', 'Passcode: Use another method.', '密码：x']) {
     const result = inspectSnapshot(page(label(text, 'credential')));
     assert.equal(result.diagnostic.rule, 'plaintext_password', text);
     assert.equal(result.sensitive, 'password');
     assert.equal(result.snapshot, undefined);
   }
   const key = { ...label('密码', 'key'), bounds: [0,10,40,30] };
-  const value = { ...label('SpringMorning!', 'v'), bounds: [42,12,180,32] };
+  const value = { ...label('river dusk silver leaf', 'v'), bounds: [42,12,180,32] };
   const filler = { ...label(' ', 'gap'), bounds: [0,100,20,120] };
+  const list = { ...label(null,'list'),role:'list' };
   for (const nodes of [[key,value], [value,key], [key,filler,value],
+    [list,node('Password: river dusk silver leaf',{ parentRef:'list' })],
+    [list,node(null,{ parentRef:'list' }),{ ...key, text:'Password:', parentRef:'button', viewId:'android:id/title' },
+      { ...value,parentRef:'button',viewId:'android:id/summary' }],
     [{ ...key, text:null, contentDescription:'Password:' }, { ...value, bounds:[0,40,80,60] }],
     [{ ...key, text:'password', contentDescription:'value' }]]) {
     const result = inspectSnapshot(page(...nodes));
     assert.equal(result.diagnostic.rule, 'plaintext_password');
     assert.equal(result.snapshot, undefined);
   }
-  assert.ok(inspectSnapshot(page(key)).snapshot);
+  for (const empty of [key,{ ...key,text:'Password:   \n ' }]) assert.ok(inspectSnapshot(page(empty)).snapshot);
 });
 
-test('凭据关键词出现在导航标题、说明或不符合凭据形态的值中时可正常观察', () => {
+test('凭据关键词出现在导航标题、说明中时可正常观察', () => {
   for (const text of ['密码、通行密钥和帐号', '有关登录和自动填充的建议', 'Password settings',
     'Learn how to change your password: SpringMorning!', '按此重置密码：SpringMorning!', '密码管理',
-    'Password : SpringMorning!', 'password = SpringMorning!', 'Password: abc', '密码：' + 'a'.repeat(65),
-    '密码：Spring晨!', 'Password: スプリング', '密码：하루비밀', '密码：two words', 'Password: Please, retry.',
-    '密码：See 2 options', 'Passcode: Use another method.', 'Passcode settings']) {
+    '密码与安全', '设置屏幕锁定密码', 'Password : SpringMorning!', 'password = SpringMorning!', 'Passcode settings']) {
     assert.ok(inspectSnapshot(page(label(text, 'text'))).snapshot, text);
   }
   const list = { ...label(null, 'list'), role:'list' }, row = node(null, { parentRef:'list' });

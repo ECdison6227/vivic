@@ -38,22 +38,18 @@ const codeLabel = /访问码|验证码|校验码|动态码|动态口令|一次�
 const passcodeLabel = /口令|\bpasscode\b/iu;
 const passwordLabel = /(?:临时|一次性|初始|默认|登录|账户|账号)?(?:密码|口令)|\b(?:(?:temporary|one[ -]time|initial|default|login|account|your)\s+)*(?:password|passcode|passphrase)\b/iu;
 const credentialLabel = new RegExp('^(?:' + passwordLabel.source + ')(?::|$)', 'iu');
-const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}]/u;
-const ordinaryWord = /(?:^|\s)\p{P}*[\p{L}\p{M}]+\p{P}*(?=\s|$)/gu;
-function credentialValue(text) {
-  const value = text.trim();
-  const length = [...value].length;
-  return length >= 4 && length <= 64 && !/[\r\n]/.test(value) && !cjk.test(value) &&
-    (value.match(ordinaryWord)?.length ?? 0) < 2;
-}
 
 const itemRole = /^(?:list[_ -]?item|menu[_ -]?item|tab)$/i;
 function navigationCaption({ node, value }, byRef, app) {
   if (!node || /:id\/summary$/.test(node.viewId)) return false;
   const title = /:id\/title$/.test(node.viewId);
+  const caption = value.trim();
+  const field = credentialLabel.exec(caption)?.[0];
+  // A password manager can make an entire credential row clickable for copying.
+  if (field?.endsWith(':') && (field === caption || !title && !itemRole.test(node.role))) return false;
   // An inline credential in the body of a clickable row is still a credential.
   if (!title && !itemRole.test(node.role) && !node.flags.clickable && !node.actions?.includes('activate') &&
-      credentialLabel.exec(value.trim())?.[0] !== value.trim()) return false;
+      field !== caption) return false;
   const seen = new Set();
   let clickable = false;
   for (let n = node; n && !seen.has(n.ref); n = byRef.get(n.parentRef)) {
@@ -65,9 +61,13 @@ function navigationCaption({ node, value }, byRef, app) {
 }
 
 function credentialReason(name, value) {
-  if (credentialValue(value)) return 'password';
-  // Passcode and 口令 also label verification codes, including short tokens.
-  if (passcodeLabel.test(name) && /^\S{1,16}$/u.test(value.trim())) return 'verification_code';
+  const text = value.trim();
+  if (!text) return;
+  // Preserve the code reason for tokens previously classified as a labeled short code.
+  if (passcodeLabel.test(name) && /^\S{1,16}$/u.test(text) && (/^\S{1,3}$/u.test(text) ||
+      /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}]/u.test(text)))
+    return 'verification_code';
+  return 'password';
 }
 
 function shortPasscodeIn(line) {
@@ -89,8 +89,8 @@ function credentialFinding(labels, byRef, app) {
     for (const [index, raw] of lines.entries()) {
       const line = raw.trim();
       const match = credentialLabel.exec(line);
-      if (match?.[0].endsWith(':')) {
-        const reason = credentialReason(match[0], line.slice(match[0].length).trim() || lines[index + 1] || '');
+      if (match) {
+        const reason = credentialReason(match[0], line.slice(match[0].length).trim() || lines.slice(index + 1).join('\n'));
         if (reason) return { reason, label };
       }
       if (shortPasscodeIn(line)) return { reason: 'verification_code', label };
@@ -99,7 +99,7 @@ function credentialFinding(labels, byRef, app) {
     // navigation button or a window title does not label the next view's value.
     const field = label.value.trim();
     if (!label.node || credentialLabel.exec(field)?.[0] !== field ||
-        label.node.flags.clickable || label.node.actions?.includes('activate')) continue;
+        !field.endsWith(':') && (label.node.flags.clickable || label.node.actions?.includes('activate'))) continue;
     const b = label.node.bounds;
     for (const [j, other] of labels.entries()) {
       if (!other.node || j === i || label.node === other.node && field === other.value.trim()) continue;
@@ -181,7 +181,7 @@ function manualVerb(value) {
   const label = normalizedLabel(value);
   return destructive.exec(label) ?? submission.exec(label);
 }
-const navigation = /^(?:设置|返回|主页|菜单|打开菜单|更多选项|上一页|下一页|搜索|settings|back|home|menu|open menu|more options|previous page|next page|search)$/iu;
+const navigation = /^(?:设置|返回|主页|菜单|打开菜单|更多选项|上一页|下一页|搜索|展开|折叠|收起|settings|back|home|menu|open menu|more options|previous page|next page|search|expand|collapse)$/iu;
 const visible = n => n.bounds[2] > n.bounds[0] && n.bounds[3] > n.bounds[1];
 const nodeLabels = n => [n.text, n.contentDescription, n.viewId?.split('/').at(-1)];
 const clickable = n => n.flags.clickable || n.actions?.includes('activate');
@@ -456,8 +456,12 @@ export function actionFinding(action, s, semanticOnly = false, dialogWindow = fa
   if (labels.some(manualVerb)) return diagnostic('manual_button', target);
   const dialog = dialogFinding(s, child || target, dialogWindow, action.type === 'activate');
   if (dialog) return dialog;
-  if ((formPrimary(target, labels) || child && formPrimary(child, captions(child))) && s.nodes.some(n => activeInput(n) && n.text?.length))
-    return diagnostic('filled_form_primary', target);
+  if (s.nodes.some(n => isInput(n) && n.text?.length)) {
+    if (formPrimary(target, labels) || child && formPrimary(child, captions(child))) return diagnostic('filled_form_primary', target);
+    const namedTab = target.role === 'tab' && labels.some(v => /[\p{L}\p{N}]/u.test(v));
+    if (target.role !== 'text_field' && !namedTab && (!labels.length || !labels.every(v => navigation.test(normalizedLabel(v)))))
+      return diagnostic('unclear_draft_action', target);
+  }
   if (!labels.length && transactionPage(s)) return diagnostic('unlabeled_transaction_action', target);
 }
 
@@ -466,6 +470,7 @@ export function actionFinding(action, s, semanticOnly = false, dialogWindow = fa
 export function pressInstruction(action, snapshot, finding) {
   if (finding?.rule === 'replace_existing_text') return '输入框中已有内容或无法核实为空，请你在独占画面核对并亲自修改，再交还平板。';
   if (finding?.rule === 'back_with_existing_text') return '页面中有已填写的输入框，返回可能保存或丢弃内容。请你核对后自己按「返回」，再交还平板。';
+  if (finding?.rule === 'unclear_draft_action') return '页面已有填写内容，当前按钮的用途不明确。请你在独占画面核对后自己按，再交还平板。';
   const target = snapshot && targetOf(action, snapshot);
   if (target && actionable(target)) {
     for (const label of controlCaptions(target, snapshot, action).map(normalizedLabel)) {

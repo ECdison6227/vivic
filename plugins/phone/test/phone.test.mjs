@@ -8,6 +8,7 @@ import { TabletActivation, activationVersion, gatewayOwner, ownerKey, toolIdenti
 import { Phone, PhoneError } from '../lib/control.js';
 import { Enrollment } from '../lib/enrollment.js';
 import { AndroidDevice } from '../lib/device.js';
+import { resetDesktop } from '../lib/desktop.js';
 import { projectFrame } from '../lib/screen.js';
 import { handleLocal } from '../lib/transport.js';
 import { beforeTool, tabletTool } from '../lib/mobile.js';
@@ -945,6 +946,34 @@ test('原生弹窗金额、填写后的主按钮和收件人页面的无标签�
   }
 });
 
+test('聊天页带草稿的无描述 arrow 按钮在派发前交用户，普通设置页的无文字返回键能派发', async t => {
+  for (const action of [{ type:'tap', x:5, y:5 }, { type:'activate', ref:'n1' }]) {
+    for (const chat of [true,false]) {
+      const f = await fixture(t), s = snapshot('',chat ? 'example.chat' : 'com.android.settings');
+      s.nodes[0].viewId = chat ? 'chat:id/arrow' : 'com.android.settings:id/nav_back';
+      s.nodes.push({ ref:'title', role:'text', text:chat ? '小明' : '关于平板电脑', bounds:[0,100,100,120], flags:{} });
+      if (chat) s.nodes.push({ ref:'draft', role:'text_field', text:'尚未发送', flags:{ enabled:true,editable:true }, bounds:[0,120,100,150] });
+      const sent = [];
+      f.phone.rpc = async (_m,p) => {
+        if (p.command === 'mobile.ui.act') sent.push(p.params.action);
+        return { ok:true,payload:{ payload:p.command === 'mobile.ui.observe' ? s : { code:'completed' } } };
+      };
+      const seen = await f.operate();
+      const step = f.operate({ action:'act',snapshotId:seen.details.snapshotId,confirmed:true,mobileAction:action });
+      if (chat) {
+        await assert.rejects(step,/用途不明确/);
+        assert.equal(f.phone.task.owner,'waiting_user');
+        assert.equal(f.phone.task.intervention.reason,'review');
+        assert.deepEqual(sent,[]);
+      } else {
+        await step;
+        assert.equal(f.phone.task.owner,'agent');
+        assert.deepEqual(sent,[action]);
+      }
+    }
+  }
+});
+
 const launcher = 'com.google.android.apps.nexuslauncher', sysui = 'com.android.systemui', settings = 'com.android.settings';
 const wmWindow = (token, title, owner, attrs = 'ty=APPLICATION_OVERLAY') =>
   'Window{' + token + ' u0 ' + title + '}:\n  mOwnerUid=10020 showForAllUsers=false package=' + owner + '\n  mAttrs={(0,0)(fillxfill) ' + attrs + '}';
@@ -1386,7 +1415,7 @@ test('独占画面显示弹窗后，旧帧上的点击、拖动和按键均不�
   assert.deepEqual(f.log, []);
 });
 
-test('新任务在桌面清理核验完成前无法观察、取帧或接管，清理失败保持停止', async t => {
+test('新任务在桌面核验完成前无法观察、取帧或接管，核验失败保持停止', async t => {
   const f = await fixture(t);
   await f.observe();
   f.phone.end('completed');
@@ -1402,12 +1431,12 @@ test('新任务在桌面清理核验完成前无法观察、取帧或接管，�
   await assert.rejects(f.operate({ action: 'observe' }, next), /启动/);
   assert.ok((await g.rpc('frame')).error);
   assert.equal(f.phone.frame, undefined);
-  ready.reject(new PhoneError('清理失败'));
-  await assert.rejects(task, /清理失败/);
+  ready.reject(new PhoneError('桌面核验失败'));
+  await assert.rejects(task, /桌面核验失败/);
   assert.equal(t2.phase, 'stopped');
 });
 
-test('已启用平板重连，等待能力宣告期间不清屏、不观察，不重放动作', async t => {
+test('已启用平板重连，能力就绪后只按 HOME 并核验前台，原任务可从桌面开始观察', async t => {
   const f = await fixture(t);
   f.phone.end('completed');
   f.phone.idleMs = 50;
@@ -1427,16 +1456,20 @@ test('已启用平板重连，等待能力宣告期间不清屏、不观察，�
     }
     assert.equal(params.nodeId, dedicated);
     assert.equal(params.command, 'mobile.ui.observe');
-    return { ok: true, payload: { payload: snapshot() } };
+    return { ok: true, payload: { payload: snapshot('主屏幕',launcher) } };
   };
-  f.device.resetDesktop = async (guard, observe) => { guard(); events.push('清理桌面'); await observe(); };
+  f.device.resetDesktop = (guard, observe) => resetDesktop(async args => {
+    events.push(args.join(' '));
+    return args.at(-1) === 'activities' ? 'topResumedActivity=ActivityRecord{abc u0 ' + launcher + '/.Launcher}' : '';
+  }, guard, observe);
   const begin = f.phone.taskAction(owner, { action: 'begin', intent: '冷启动', plan: ['观察'] });
   await entered.promise;
   assert.equal(f.phone.status().phase, 'starting');
   assert.throws(() => f.phone.take('early'), /尚未启用/);
   assert.deepEqual(events, ['node.list']);
   assert.equal((await begin).phase, 'running');
-  assert.deepEqual(events, ['node.list', '恢复无障碍', 'node.list', '清理桌面', 'node.invoke']);
+  assert.deepEqual(events, ['node.list', '恢复无障碍', 'node.list', 'input keyevent KEYCODE_HOME', 'dumpsys activity activities', 'node.invoke']);
+  assert.equal((await f.operate({ action:'observe' },owner)).details.package,launcher);
   assert.equal(f.device.stops, 0);
 });
 
@@ -1504,11 +1537,15 @@ test('疑似码、短信应用和通知栏同时关闭模型内容与普通面�
 test('普通应用及桌面的明文密码拦截模型和普通面板，旧图、节点文字和诊断日志均不外泄', async t => {
   const logs = t.mock.method(console, 'info', () => {});
   for (const path of ['panel','model']) {
-    for (const app of ['example.recovery','com.android.settings','com.google.android.apps.nexuslauncher']) {
+    for (const [app,text,value] of [
+      ['example.recovery','Password:', 'river dusk silver leaf'],
+      ['example.recovery','密码：', '多词 口令'],
+      ['com.android.settings','临时密码：','SpringMorning!'],
+      ['com.google.android.apps.nexuslauncher','临时密码：','SpringMorning!'],
+    ]) {
       const f = await fixture(t);
       await f.observe();
-      const value = 'SpringMorning!';
-      const s = snapshot('临时密码：' + value, app);
+      const s = snapshot(text + value, app);
       f.device.signature = 'changed';
       const rpc = async () => ({ ok: true, payload: { payload: s } });
       f.phone.rpc = rpc;
@@ -1520,7 +1557,9 @@ test('普通应用及桌面的明文密码拦截模型和普通面板，旧图�
       assert.equal(f.phone.frame, undefined);
       assert.equal(f.phone.observation, undefined);
       assert.ok((await g.rpc('frame')).error);
-      assert.doesNotMatch(JSON.stringify([f.phone.status(),g.pushes,logs.mock.calls.map(c => c.arguments)]), /SpringMorning|frame-data/);
+      const output = JSON.stringify([f.phone.status(),g.pushes,logs.mock.calls.map(c => c.arguments)]);
+      assert.ok(!output.includes(value));
+      assert.doesNotMatch(output, /frame-data/);
     }
   }
 });

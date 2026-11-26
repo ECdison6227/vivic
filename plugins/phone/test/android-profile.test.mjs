@@ -101,8 +101,6 @@ test('使用实际 shell 校验 App 自有偏好修改，保留其他条目和 T
 });
 
 const nexus = 'com.google.android.apps.nexuslauncher';
-const recentHeader = 'ACTIVITY MANAGER RECENT TASKS (dumpsys activity recents)\n' +
-  'mRecentsUid=10127\nmRecentsComponent=ComponentInfo{' + nexus + '/.NexusLauncherActivity}\nmFreezeTaskListReordering=false\n';
 const pixelSnapshot = { package: nexus, nodes: ['11:39', '日历安排', '登录即可查看您的日程', '预测的应用：设置'].map(text => ({ text })) };
 function desktopDevice(t, shell) {
   const d = new AndroidDevice(import.meta.dirname, 18789);
@@ -124,65 +122,44 @@ function desktopDevice(t, shell) {
   return { d, calls, failures };
 }
 
-test('Pixel Tablet 桌面有时钟、日历和预测栏，可保留后台的桌面与 Vivic 任务', async t => {
-  const row = (n, type, root, members, affinity = root) => [
-    '  * Recent #' + n + ': Task{1ab #' + n + ' type=' + type + ' A=10127:' + affinity + ' U=0 sz=' + members.length + '}',
-    '    mActivityComponent=' + root + '/.Main',
-    '    Activities=[' + members.map(pkg => 'ActivityRecord{abc u0 ' + pkg + '/.Main t' + n + '}').join(', ') + ']',
-  ].join('\n');
-  const tasks = new Map([
-    [10, row(10, 'home', nexus, [nexus])], [11, row(11, 'recents', nexus, [nexus])],
-    [12, row(12, 'standard', nexus, [nexus])], [13, row(13, 'standard', appPackage, [appPackage])],
-    [14, row(14, 'standard', 'other.app', ['other.app'], appPackage)],
-    [15, row(15, 'standard', appPackage, [appPackage, 'other.app'])],
-    [16, row(16, 'standard', appPackage, [])],
-    [17, row(17, 'standard', 'other.app', ['other.app'], 'type=home')],
-  ]);
+test('Pixel Tablet 回到带小部件的桌面，窗口焦点和节点确认同一启动器', async t => {
   const { d, calls, failures } = desktopDevice(t, args => {
     if (args.at(-1) === 'activities') return 'topResumedActivity=null';
     if (args.at(-1) === 'displays') return '    mCurrentFocus=Window{24ad u0 ' + nexus + '/.NexusLauncherActivity}';
-    if (args.at(-1) === 'recents') {
-      assert.deepEqual(args, ['dumpsys','activity','-a','recents']);
-      return recentHeader + '  Recent tasks:\n' + [...tasks.values()].join('\n');
-    }
-    if (args.includes('remove')) tasks.delete(Number(args.at(-1)));
   });
   await d.resetDesktop(() => {}, async () => pixelSnapshot);
-  assert.deepEqual(calls.filter(args => args.includes('remove')).map(args => args.at(-1)), ['14', '15', '17']);
+  assert.deepEqual(calls, [['input','keyevent','KEYCODE_HOME'], ['dumpsys','activity','activities'], ['dumpsys','window','displays']]);
   assert.deepEqual(failures(), []);
 });
 
-test('第一次核验有残留时保持设备，重新清理一次，成功后才观察节点', async t => {
+test('HOME 后编辑器尚在前台时重试，确认已返回桌面后才观察节点', async t => {
   let attempts = 0, observations = 0;
-  const { d, calls, failures } = desktopDevice(t, args => {
+  const { d, failures } = desktopDevice(t, args => {
     if (args.includes('KEYCODE_HOME')) attempts++;
-    if (args.at(-1) === 'activities') return 'topResumedActivity=ActivityRecord{abc u0 ' + nexus + '/.Launcher}';
-    if (args.at(-1) === 'recents') return recentHeader + (attempts === 1 ? ' * Recent #0: Task{abc #40 type=standard A=10100:other.app}' : '');
+    if (args.at(-1) === 'activities') return 'topResumedActivity=ActivityRecord{abc u0 ' +
+      (attempts === 1 ? 'example.editor/.Draft' : nexus + '/.Launcher') + '}';
   });
   await d.resetDesktop(() => {}, async () => { observations++; return pixelSnapshot; });
   assert.equal(attempts, 2);
   assert.equal(observations, 1);
-  assert.equal(calls.filter(args => args.includes('-W')).length, 2);
-  assert.deepEqual(failures(), [{ event: 'desktop_check_failed', attempt: 1, stage: 'verify_recents',
-    foregroundPackage: nexus, remainingTasks: 1, nodePackage: null, code: 'RECENTS_REMAIN' }]);
+  assert.deepEqual(failures(), [{ event: 'desktop_check_failed', attempt: 1, stage: 'verify_foreground',
+    foregroundPackage: 'example.editor', nodePackage: null, code: 'FOREGROUND_NOT_HOME' }]);
 });
 
-test('专用节点两次看见其他包时，日志和最终诊断给出包名和剩余数，不含界面内容', async t => {
+test('专用节点两次看见其他包时，日志和最终诊断给出包名，不含界面内容', async t => {
   const { d, failures } = desktopDevice(t, args => {
     if (args.at(-1) === 'activities') return 'topResumedActivity=ActivityRecord{abc u0 ' + nexus + '/.Launcher}';
-    if (args.at(-1) === 'recents') return recentHeader;
   });
   await assert.rejects(d.resetDesktop(() => {}, async () => ({ package: 'example.private', windowTitle: 'PRIVATE-TITLE' })),
-    /专用节点.*NODE_HOME_MISMATCH.*剩余任务 0.*example.private/);
+    /专用节点.*NODE_HOME_MISMATCH.*example.private/);
   assert.deepEqual(failures(), [1,2].map(attempt => ({ event: 'desktop_check_failed', attempt, stage: 'node_observe',
-    foregroundPackage: nexus, remainingTasks: 0, nodePackage: 'example.private', code: 'NODE_HOME_MISMATCH' })));
+    foregroundPackage: nexus, nodePackage: 'example.private', code: 'NODE_HOME_MISMATCH' })));
 });
 
 test('节点观察报错后也从 HOME 重新开始，日志保留网关错误码', async t => {
   let observations = 0;
   const { d, failures, calls } = desktopDevice(t, args => {
     if (args.at(-1) === 'activities') return 'mResumedActivity: ActivityRecord{abc u0 ' + nexus + '/.Launcher}';
-    if (args.at(-1) === 'recents') return recentHeader;
   });
   await d.resetDesktop(() => {}, async () => {
     if (++observations === 1) throw await nodeInvokeError({ command: 'mobile.ui.observe' }, { gatewayCode: 'UNAVAILABLE', message: '节点重连中' });
@@ -193,43 +170,28 @@ test('节点观察报错后也从 HOME 重新开始，日志保留网关错误�
   assert.equal(failures()[0].code, 'UNAVAILABLE');
 });
 
-test('Vivic 在前台也不能开放，记录最近任务数并在第二次失败后结束', async t => {
+test('Vivic 在前台也不能开放，记录前台包名并在第二次失败后结束', async t => {
   const { d, failures } = desktopDevice(t, args => {
     if (args.at(-1) === 'activities') return 'topResumedActivity=ActivityRecord{abc u0 ' + appPackage + '/.Main}';
-    if (args.at(-1) === 'recents') return recentHeader + ' * Recent #0: Task{abc #40 type=standard}';
   });
-  await assert.rejects(d.resetDesktop(() => {}, assert.fail), /FOREGROUND_NOT_HOME.*top\.edsionc\.vivic\.debug.*剩余任务 1/);
+  await assert.rejects(d.resetDesktop(() => {}, assert.fail), /FOREGROUND_NOT_HOME.*top\.edsionc\.vivic\.debug/);
   assert.deepEqual(failures().map(f => [f.attempt, f.code, f.nodePackage]), [[1, 'FOREGROUND_NOT_HOME', null], [2, 'FOREGROUND_NOT_HOME', null]]);
 });
 
-test('ADB 命令报错时可重试，清单无法解析或无可核验的前台时保持关闭', async t => {
+test('ADB 命令报错时可重试，无可核验的前台时保持关闭', async t => {
   let attempts = 0;
   const { d, failures } = desktopDevice(t, args => {
     if (args.includes('KEYCODE_HOME') && ++attempts === 1) throw Object.assign(Error('PRIVATE-COMMAND'), { code: 23 });
-    if (args.at(-1) === 'recents') return recentHeader + ' * Recent #0: Task{未知}';
   });
-  await assert.rejects(d.resetDesktop(() => {}, assert.fail), /RECENT_ID_UNKNOWN/);
-  assert.deepEqual(failures().map(f => [f.stage, f.code, f.remainingTasks]), [['home', 23, null], ['list_recents', 'RECENT_ID_UNKNOWN', null]]);
-  d.privateAdb = async args => Buffer.from(args.at(-1) === 'recents' ? recentHeader : '');
-  await assert.rejects(d.resetDesktop(() => {}, assert.fail), /FOREGROUND_UNKNOWN.*前台 未知.*剩余任务 0/);
+  await assert.rejects(d.resetDesktop(() => {}, assert.fail), /FOREGROUND_UNKNOWN.*前台 未知/);
+  assert.deepEqual(failures().map(f => [f.stage, f.code]), [['home', 23], ['verify_foreground', 'FOREGROUND_UNKNOWN']]);
 });
 
-test('任务叫停后不重试清理', async t => {
+test('任务叫停后不重试返回桌面', async t => {
   const { d, calls, failures } = desktopDevice(t, () => { d.life.abort(new Error('叫停')); });
   await assert.rejects(d.resetDesktop(() => {}, assert.fail), /叫停/);
   assert.equal(calls.length, 1);
   assert.deepEqual(failures(), []);
-});
-
-test('截断的最近任务清单不能当作空清单，重读到安卓空清单后才能就绪', async t => {
-  let attempts = 0;
-  const { d, failures } = desktopDevice(t, args => {
-    if (args.includes('KEYCODE_HOME')) attempts++;
-    if (args.at(-1) === 'activities') return 'topResumedActivity=ActivityRecord{abc u0 ' + nexus + '/.Launcher}';
-    if (args.at(-1) === 'recents') return recentHeader + (attempts === 1 ? '  Recent tasks:\n' : '');
-  });
-  await d.resetDesktop(() => {}, async () => pixelSnapshot);
-  assert.deepEqual(failures().map(f => [f.attempt, f.stage, f.code]), [[1, 'list_recents', 'RECENTS_UNREADABLE']]);
 });
 
 test('仅通过已确认的系统类别设置页关闭更新提醒，读取结果后不重复点击', async () => {

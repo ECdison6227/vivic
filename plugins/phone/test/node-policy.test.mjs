@@ -158,24 +158,19 @@ test('专用连接只交付网关已核验的一次性调用，所有其他命�
   assert.equal(upstream.readyState, 3);
 });
 
-test('清理前台与最近任务并验证桌面，剩余任务阻止开放设备', async () => {
-  for (const clear of [true, false]) {
-    let pkg = 'example.private', tasks = ['88'];
-    const calls = [];
-    const shell = async args => {
-      calls.push(args);
-      if (args.at(-1) === 'activities') return 'topResumedActivity=ActivityRecord{aaaa u0 ' + pkg + '/.MainActivity}';
-      if (args.at(-1) === 'recents') return 'ACTIVITY MANAGER RECENT TASKS\nmRecentsComponent=com.android.launcher3/.Launcher\n' + tasks.map(id => '* Recent #0: Task{aaa #' + id + ' type=standard A=10110:example.background U=0}').join('\n');
-      if (args.includes('KEYCODE_HOME')) pkg = 'com.android.launcher3';
-      if (args.includes('remove') && clear) tasks = [];
-      return '';
-    };
-    const result = resetDesktop(shell, () => {}, async () => ({ package: pkg }), 'top.edsionc.vivic.debug');
-    if (clear) await result;
-    else await assert.rejects(result, /最近任务/);
-    assert.ok(calls.every(a => !a.includes('force-stop') && !a.includes('kill')));
-    assert.ok(calls.some(a => a.includes('remove') && a.includes('88')));
-  }
+test('新任务回到 HOME 并核验前台，后台编辑任务保留未保存的草稿', async () => {
+  const editorTask = { id:88, draft:'尚未保存的内容' }, recentTasks = [editorTask];
+  let foreground = 'example.editor';
+  const calls = [];
+  await resetDesktop(async args => {
+    calls.push(args);
+    if (args.includes('KEYCODE_HOME')) foreground = 'com.android.launcher3';
+    if (args.includes('remove') || args.includes('force-stop')) recentTasks.length = 0;
+    if (args.at(-1) === 'activities') return 'topResumedActivity=ActivityRecord{aaaa u0 ' + foreground + '/.MainActivity}';
+    return '';
+  }, () => {}, async () => ({ package:foreground }), 'top.edsionc.vivic.debug');
+  assert.deepEqual(calls, [['input','keyevent','KEYCODE_HOME'],['dumpsys','activity','activities']]);
+  assert.deepEqual(recentTasks, [{ id:88, draft:'尚未保存的内容' }]);
 });
 
 test('核心 mobile_ui 把物理节点交给宿主，别名和自动选中的节点仍按解析后的身份校验', async () => {
