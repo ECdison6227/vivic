@@ -118,6 +118,10 @@ export class Phone {
   }
   resetAccess() {
     this.epoch = randomUUID();
+    if (this.task?.failedNotice) {
+      delete this.task.failedNotice;
+      delete this.task.notificationError;
+    }
     this.revokeWake();
     this.observation = undefined;
     this.completionObservation = undefined;
@@ -242,6 +246,7 @@ export class Phone {
     t.phase = 'starting';
     t.current = '正在启动虚拟平板并配对';
     delete t.failureReason;
+    delete t.failedNotice;
     delete t.notificationError;
     this.revokeWake();
     t.startup = { key: newWakeRunId(), epoch: this.epoch };

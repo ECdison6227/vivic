@@ -13,7 +13,9 @@ test('原版 Code Mode auto 将插件操作工具保留在顶层，核心工具�
   const calls = [];
   let deviceCalls = 0;
   const factories = new Map();
-  plugin.register({ registerTool(factory, { name }) { factories.set(name, factory); }, on() {}, registerNodeInvokePolicy() {},
+  plugin.register({ runtime: { agent: { session: { getSessionEntry: () => ({
+    sessionId: 'test-session', chatType: 'direct', delivery: { kind: 'internal' },
+  }) } } }, registerTool(factory, { name }) { factories.set(name, factory); }, on() {}, registerNodeInvokePolicy() {},
     registerService() {}, registerGatewayMethod() {}, registerHttpRoute() {} });
 
   const pluginId = 'vivic-phone';

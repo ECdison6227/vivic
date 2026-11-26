@@ -1,4 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { isIP } from 'node:net';
+import { isLoopbackHost } from 'openclaw/plugin-sdk/ssrf-runtime';
 import { gatewayOwner, isHumanOperator, resolveOwner } from './activation.js';
 import { dispatchGatewayMethod } from 'openclaw/plugin-sdk/gateway-method-runtime';
 import { eligible, validId } from './enrollment.js';
@@ -10,13 +12,35 @@ import { sharedHistoryMessage } from './session-policy.js';
 const resumeInstruction = '请直接调用顶层工具 vivic_tablet，用 observe 观察新画面后继续执行。';
 const sessionPolicy = { scope: 'operator.write', sessionAccess: { mode: 'write', requiredTool: 'vivic_phone_task' } };
 const privatePath = '/vivic-phone/private';
+const insecureTransport = { code: 'INSECURE_TRANSPORT', message: '平板画面需要加密连接或本机回环直连，请使用网关 TLS 后重试' };
+
+function secureViewer(client) {
+  // OpenClaw attaches the physical ws after admission. isLocalClient is its
+  // handshake-attested direct-local attribution, which excludes proxy ingress.
+  return !client.remoteControlUiIngress &&
+    (client.webSocket?._socket?.encrypted === true || client.internal?.isLocalClient === true);
+}
 
 function isAdmin(client) {
   const scopes = client?.connect?.scopes;
   return Array.isArray(scopes) && scopes.includes('operator.admin');
 }
-function forViewer(result, client) {
-  return result?.activation ? { ...result, activation: { ...result.activation, canConfirm: isAdmin(client) } } : result;
+function failedNotification(phone, t, client) {
+  if (!t?.notificationError) return;
+  if (t.abortRequested && !t.abortWork && ['stopped', 'cancelled'].includes(t.phase)) return 'abort';
+  if (t !== phone.task || !['running', 'awaiting_activation'].includes(t.phase)) return;
+  const notice = t.failedNotice;
+  if (!notice || notice.work || notice.sent || notice.epoch !== phone.epoch) return;
+  if (notice === t.startup && isAdmin(client)) return 'startup';
+  if (notice === t.resume) return 'resume';
+}
+function forViewer(result, client, phone) {
+  if (!result?.activation) return result;
+  const t = phone.history.get(result.taskId);
+  const retryActions = [];
+  if (t && t === phone.task && t.phase === 'awaiting_activation' && t.failureReason && isAdmin(client)) retryActions.push('retryActivation');
+  if (failedNotification(phone, t, client)) retryActions.push('retryNotification');
+  return { ...result, retryActions, activation: { ...result.activation, canConfirm: isAdmin(client) } };
 }
 
 function statusError(cause) {
@@ -56,14 +80,14 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod,
     requirePhone(client.connectionSignal && typeof context?.broadcastToConnIds === 'function', '此连接无法订阅进度');
     const conn = client.connId, connection = client.connectionSignal;
     const watch = {
-      push(t, event, status) {
+      push(phone, t, event, status) {
         checkPolicy();
         if (t.sessionId !== target.sessionId || t.sessionKey !== target.sessionKey) return;
         requirePhone(!connection.aborted && !auth.signal.aborted, '订阅连接或授权已失效', 'FORBIDDEN');
         requirePhone(resolveOwner(t.ownerId, gatewaySender(client)), '当前账户无权访问原任务', 'FORBIDDEN');
         auth.assertCurrent();
-        context.broadcastToConnIds('vivic.phone.progress', { ...event, ...forViewer(status, client),
-          ...(t.finalFrame && { finalSnapshot: t.finalFrame }) }, new Set([conn]));
+        context.broadcastToConnIds('vivic.phone.progress', { ...event, ...forViewer(status, client, phone),
+          ...(t.finalFrame && (secureViewer(client) ? { finalSnapshot: t.finalFrame } : { finalSnapshotError: insecureTransport })) }, new Set([conn]));
       },
       close() {
         if (watchers.get(conn) !== watch) return;
@@ -112,7 +136,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod,
         requirePhone(resolveOwner(t.ownerId, sender), '当前账户无权访问原任务', 'FORBIDDEN');
         const result = await handler(phone, t, params, { auth, client, sender, conn: client.connId, connection: client.connectionSignal, check });
         check();
-        respond(true, forViewer(result, client));
+        respond(true, forViewer(result, client, phone));
       } catch (e) { respond(false, undefined, clientError(e)); }
     }, sessionPolicy);
   }
@@ -167,7 +191,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod,
         subscribe(req, params.subscribe, read.target, read.grant);
         if (params.subscribe) delete read.grant; // The watcher now owns the retained grant.
       }
-      respond(true, forViewer(result, client));
+      respond(true, forViewer(result, client, phone));
     } catch (e) {
       const error = statusError(e);
       if (discover && error.code === 'FORBIDDEN') return respond(true, { tasks: [] });
@@ -185,25 +209,29 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod,
       if (notice.epoch !== phone.epoch) return;
       try {
         await wake(phone, t, notice, message, rpc, retain);
-        if (t.notificationError) {
+        if (t.failedNotice === notice) {
+          delete t.failedNotice;
           delete t.notificationError;
           phone.event('progress');
         }
         return;
       } catch {
         guard();
-        if (attempt === 1) {
+        if (attempt === 1 && notice.epoch === phone.epoch) {
+          t.failedNotice = notice;
           t.notificationError = '原对话通知未送达，请在任务面板查看结果';
-          phone.event('notification_failed');
         }
       }
     }
   }
-  method('confirmActivation', (phone, t, p, c) => {
-    requirePhone(scheduler && serviceRpc, '虚拟平板后台服务未就绪', 'SERVICE_UNAVAILABLE');
-    const begin = phone.acceptActivation(t, p.accepted, p.version, resolveOwner(undefined, c.sender));
+  function finishNotice(phone, t, notice) {
+    delete notice.work;
+    if (t === phone.task && t.failedNotice === notice && notice.epoch === phone.epoch)
+      phone.event('notification_failed');
+  }
+  function scheduleStartup(phone, t, c, begin) {
     const startup = t.startup;
-    if (!begin && (t.phase !== 'running' || startup.sent || startup.work)) return phone.status(t);
+    if (startup.sent || startup.work) return phone.status(t);
     const revoked = () => {
       if (t.startup === startup) phone.failActivation(t, '启用授权已撤销或服务已停止');
     };
@@ -226,8 +254,13 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod,
           : '虚拟平板已就绪。请查询原任务。' + resumeInstruction;
         await notify(phone, t, startup, message + ' 任务 ' + t.id, rpc, guard, retain);
       } finally { signal.removeEventListener('abort', revoked); }
-    }).catch(revoked).finally(() => { delete startup.work; });
+    }).catch(revoked).finally(() => finishNotice(phone, t, startup));
     return phone.status(t);
+  }
+  method('confirmActivation', (phone, t, p, c) => {
+    requirePhone(scheduler && serviceRpc, '虚拟平板后台服务未就绪', 'SERVICE_UNAVAILABLE');
+    const begin = phone.acceptActivation(t, p.accepted, p.version, resolveOwner(undefined, c.sender));
+    return scheduleStartup(phone, t, c, begin);
   });
   method('allowNode', async (phone, t, p, c) => {
     active(phone, t, p);
@@ -239,6 +272,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod,
     return phone.selectOther(p.nodeId);
   });
   method('frame', (phone, t, p, c) => {
+    requirePhone(secureViewer(c.client), insecureTransport.message, insecureTransport.code);
     if (t.phase === 'completed') {
       requirePhone(t.finalFrame, '任务已完成，最后截图不可用，请查看完成摘要', 'FRAME_HIDDEN');
       return t.finalFrame;
@@ -248,6 +282,8 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod,
   });
   method('takeover', (phone, t, p, c) => {
     active(phone, t, p);
+    // This bearer can redeem private frames over a different connection.
+    requirePhone(secureViewer(c.client), insecureTransport.message, insecureTransport.code);
     const auth = c.auth.retain();
     let token;
     try { token = phone.take(c.conn, p.interventionId); }
@@ -295,6 +331,9 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod,
       drop();
       t.resume = { conn: c.conn, id: p.interventionId, intervention, epoch: phone.epoch, key: newWakeRunId() };
     }
+    return scheduleResume(phone, t, c);
+  }
+  function scheduleResume(phone, t, c) {
     const receipt = t.resume;
     if (!receipt.sent && !receipt.work) {
       const current = () => phone.task === t && t.resume === receipt && phone.epoch === receipt.epoch;
@@ -303,10 +342,10 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod,
           check(); requirePhone(current(), '交还入口已失效', 'TAKEOVER_EXPIRED');
         }, retain)).catch(() => {
           if (current()) {
+            t.failedNotice = receipt;
             t.notificationError = '交还已生效，原对话通知未送达，可重试交还请求';
-            phone.event('notification_failed');
           }
-        }).finally(() => { delete receipt.work; });
+        }).finally(() => finishNotice(phone, t, receipt));
     }
     return phone.status(t);
   }
@@ -324,6 +363,9 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod,
       t.abortRequested = true;
       drop();
     }
+    return scheduleAbort(phone, t, c);
+  }
+  function scheduleAbort(phone, t, c) {
     if (t.abortRequested && !t.abortWork) {
       // Device cancellation already retired the task. Abort only its recorded runs, even
       // if the user starts a new task before the gateway acknowledges these requests.
@@ -334,23 +376,36 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod,
           requirePhone(r.ok);
         }
         t.abortRequested = false;
+        const retried = !!t.notificationError;
         delete t.notificationError;
+        if (retried && phone.task === t) phone.event('progress');
       }).catch(() => {
         t.notificationError = '平板已停止，原对话中断通知未送达，可重试原请求';
-        if (phone.task === t) phone.event('notification_failed');
-      }).finally(() => { delete t.abortWork; });
+      }).finally(() => {
+        delete t.abortWork;
+        if (t.abortRequested && phone.task === t) phone.event('notification_failed');
+      });
     }
     return phone.status(t);
   }
   method('stop', (phone, t, p, c) => terminate(phone, t, p, c, false));
   method('cancel', (phone, t, p, c) => terminate(phone, t, p, c, true));
+  method('retryNotification', (phone, t, _p, c) => {
+    const kind = failedNotification(phone, t, c.client);
+    if (kind === 'resume') return scheduleResume(phone, t, c);
+    if (kind === 'startup') return scheduleStartup(phone, t, c, false);
+    if (kind === 'abort') return scheduleAbort(phone, t, c);
+    throw new PhoneError('当前没有可重试的原对话通知', { code: 'TASK_NOT_ACTIVE' });
+  });
 
   api.registerHttpRoute({ path: privatePath, match: 'exact', auth: 'plugin',
     async handler(req, res) {
       try {
         checkPolicy();
-        const loopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket?.remoteAddress);
-        requirePhone(req.socket?.encrypted || loopback, '独占画面需要加密连接', 'FORBIDDEN');
+        const peer = req.socket?.remoteAddress;
+        const forwarded = Object.keys(req.headers).some(k => /^(forwarded$|x-forwarded-|x-real-ip$|tailscale-)/i.test(k));
+        const loopback = isIP(peer) !== 0 && isLoopbackHost(peer) && !forwarded;
+        requirePhone(req.socket?.encrypted === true || loopback, insecureTransport.message, insecureTransport.code);
         if (req.headers.origin) {
           const origin = new URL(req.headers.origin);
           requirePhone(origin.protocol === 'https:' || loopback && ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname), '独占画面需要安全来源', 'FORBIDDEN');
@@ -383,7 +438,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod,
     progress(phone, event) {
       const t = phone.task, status = phone.status(t);
       for (const watch of watchers.values()) {
-        try { watch.push(t, event, status); }
+        try { watch.push(phone, t, event, status); }
         catch (e) { if (statusError(e).code === 'FORBIDDEN') watch.close(); }
       }
     },

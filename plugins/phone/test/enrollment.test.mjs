@@ -13,7 +13,7 @@ async function setup(t) {
   const dir = await mkdtemp(join(import.meta.dirname, '.enroll-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const enrollment = new Enrollment(dir);
-  const device = { life: new AbortController(), gatewayPort: 18789, async enableControl() {}, async quietUpdates() {},
+  const device = { life: new AbortController(), gatewayPort: 18789, link: { connection: { url: 'ws://127.0.0.1:18789' } }, async enableControl() {}, async quietUpdates() {},
     async connectApp(token) { assert.equal(token, 'one-use-secret'); } };
   return { dir, enrollment, device };
 }
@@ -207,4 +207,40 @@ test('诊断和恢复均受当前授权、任务取消和原就绪期限约束',
       assert.equal(repairs, failure === 'revoked' ? 0 : 1);
     } finally { clearTimeout(pending); }
   }
+});
+
+test('TLS 设置码使用已核验转接地址和本机指纹，只把受限凭据交付给专用节点', async t => {
+  const pin = 'ab'.repeat(32), url = 'wss://127.0.0.1:18789';
+  for (const ticketPin of [undefined, pin.toUpperCase().match(/../g).join(':'), 'cd'.repeat(32)]) {
+    const { enrollment, device } = await setup(t);
+    device.link.connection = { url, tlsFingerprint: pin };
+    device.tls = true;
+    let connects = 0;
+    device.connectApp = async (token, guard, signal) => { guard(); signal.throwIfAborted(); assert.equal(token, 'limited'); connects++; };
+    const work = enrollment.bindIdentity(device, async (method, p) => {
+      if (method === 'device.pair.setupCode') {
+        assert.deepEqual(p, { publicUrl: url, bootstrapProfile: 'limited', includeQr: false });
+        return { ok: true, payload: { setupId: 's', expiresAtMs: Date.now() + 60000, setupCode:
+          Buffer.from(JSON.stringify({ url, bootstrapToken: 'limited', tlsFingerprint: ticketPin })).toString('base64url') } };
+      }
+      return { ok: true, payload: { completion: { setupId: 's', deviceId: nodeId } } };
+    }, () => {}, device.life.signal);
+    if (ticketPin?.startsWith('cd')) {
+      await assert.rejects(work, /证书指纹/);
+      assert.deepEqual(enrollment.record, {});
+      assert.equal(connects, 0);
+    } else {
+      await work;
+      assert.deepEqual(enrollment.record, { nodeId });
+      assert.equal(connects, 1);
+    }
+  }
+});
+
+test('旧绑定在 TLS 下离线超时会给出保留旧数据的修复步骤', async t => {
+  const { device } = await setup(t);
+  Object.assign(device, { nodeId, tls: true, enrolled: true, accessibilityStatus: async () => '开关已开启' });
+  await assert.rejects(waitForMobileCommands(device, async () => ({ ok: true, payload: {
+    nodes: [{ ...upgrade, connected: false, approvalState: 'approved' }] } }), () => {}, { timeoutMs: 15 }),
+    /节点已批准，目前未连接.*核对网关证书和端口.*备份.*重新确认启用/);
 });

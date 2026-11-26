@@ -1,10 +1,11 @@
 import { join } from 'node:path';
 import { definePluginEntry, buildJsonPluginConfigSchema } from 'openclaw/plugin-sdk/plugin-entry';
 import { resolveGatewayPort } from 'openclaw/plugin-sdk/gateway-config-runtime';
+import { CONFIG_DIR } from 'openclaw/plugin-sdk/setup-tools';
 import manifest from './openclaw.plugin.json' with { type: 'json' };
 import { isWakeRunId, Phone, PhoneError, reasons } from './lib/control.js';
 import { gatewayOwner, TabletActivation, toolIdentity } from './lib/activation.js';
-import { recordTurnChat, toolChatContext } from './lib/chat.js';
+import { privateHistory, recordWebTurn, recordTurnChat, toolChatContext } from './lib/chat.js';
 import { checkSessionPolicy, groupSharesHistory } from './lib/session-policy.js';
 import { AndroidDevice } from './lib/device.js';
 import { backgroundRpc } from './lib/background.js';
@@ -83,10 +84,16 @@ export default definePluginEntry({
     let serviceConfig;
     const currentConfig = () => api.runtime?.config?.current?.() ?? serviceConfig ?? api.config;
     const checkPolicy = () => checkSessionPolicy(currentConfig());
+    const historyIsPrivate = ctx => privateHistory(ctx, currentConfig(), api.runtime?.agent?.session);
+    const checkToolPolicy = b => {
+      checkPolicy();
+      if ((b.method === 'task' || b.method === 'tablet') && !historyIsPrivate(b.ctx))
+        throw new PhoneError('无法确认此会话的历史记录仅供私聊查看', { code: 'FORBIDDEN' });
+    };
     const call = async (b, signal) => {
-      if (b.method !== 'endRun') checkPolicy();
+      if (b.method !== 'endRun') checkToolPolicy(b);
       const result = await localCall(socket(), b, signal);
-      if (b.method !== 'endRun') checkPolicy();
+      if (b.method !== 'endRun') checkToolPolicy(b);
       return result;
     };
     let phone, closeSocket;
@@ -94,8 +101,11 @@ export default definePluginEntry({
       const config = ctx.getRuntimeConfig?.() ?? ctx.runtimeConfig ?? ctx.config;
       const chat = groupSharesHistory(currentConfig()) || groupSharesHistory(config)
         ? { chatType: 'unknown' } : toolChatContext(ctx, api.runContext);
-      return { ...ctx, ...chat };
+      const turn = { ...ctx, ...chat };
+      if (turn.chatType === 'direct' && !historyIsPrivate(turn)) turn.chatType = 'unknown';
+      return turn;
     }
+    api.on('message_received', (event, ctx) => { recordWebTurn(event, ctx, api.runContext); });
     api.on('reply_dispatch', event => { recordTurnChat(event, api.runContext); });
     api.on('before_tool_call', (event, ctx) => beforeTool(event, ctx, binding));
     api.on('agent_end', async (event, ctx) => {
@@ -123,10 +133,10 @@ export default definePluginEntry({
         catch (error) { api.logger.error('[vivic-phone] ' + error.message); throw error; }
         if (api.config?.plugins?.entries?.[manifest.id]?.hooks?.allowConversationAccess !== true)
           api.logger.warn('[vivic-phone] agent_end 未获会话访问权限，无法在轮次结束时及时收回唤醒授权。请设置 plugins.entries.vivic-phone.hooks.allowConversationAccess=true。');
-        const tls = api.config?.gateway?.tls;
-        const cert = tls?.certPath?.trim();
-        const device = new AndroidDevice(directory(), resolveGatewayPort(api.config), tls?.enabled === true,
-          cert ? api.resolvePath(cert) : join(root(), '..', 'gateway', 'tls', 'gateway-cert.pem'));
+        const tls = config.gateway?.tls;
+        const tlsPath = (path, filename) => path?.trim() ? api.resolvePath(path.trim()) : join(CONFIG_DIR, 'gateway', 'tls', filename);
+        const device = new AndroidDevice(directory(), resolveGatewayPort(config), tls?.enabled === true,
+          tlsPath(tls?.certPath, 'gateway-cert.pem'), tlsPath(tls?.keyPath, 'gateway-key.pem'));
         device.controlUi = config.gateway?.controlUi;
         device.enrollment = new Enrollment(directory());
         device.nodeId = device.enrollment.record.nodeId;
@@ -140,7 +150,7 @@ export default definePluginEntry({
         }, activation, api.pluginConfig?.idleMinutes, api.pluginConfig?.debugSnapshots === true ? join(root(), 'debug') : undefined);
         device.admitDelivery = request => service.permits.consume(request, true);
         service.rpc = backgroundRpc(device.gatewayPort, device.tls);
-        closeSocket = await listen(socket(), (b, guard) => handleLocal(service, b, guard, checkPolicy));
+        closeSocket = await listen(socket(), (b, guard) => handleLocal(service, b, guard, () => checkToolPolicy(b)));
         gateway.start(ctx.scheduler, service.rpc);
         phone = service;
       },

@@ -17,9 +17,13 @@
 
 在原任务展示服务端返回的完整 `activation.notice`。`activation.canConfirm` 表示当前连接是否具备确认权限。仅在 `status:"required"` 且 `canConfirm:true` 时提供启用按钮，其余等待启用的连接可提示请管理员确认。定向进度按各接收连接返回该值，助手工具没有真人连接，返回 `false`。用户点「我已了解风险，启用虚拟平板」才调用 `vivic.phone.confirmActivation`，传原 `sessionKey`、`taskId`、展示的 `version` 和 `accepted:true`。确认者须使用已认证的真人 operator 连接，具备 `operator.admin` 和原会话写权限。客户端无需提交所有者编号，服务端使用对话与连接的认证身份。首次受理时优先绑定发起人的个人身份，其次是确认者的个人身份，两端均无个人身份时绑定 `gateway-owner`。
 
+Vivic 部署使用 `gateway.tls.enabled: true` 和 `gateway.tls.autoGenerate: true`。第一台主人手机扫描指向 WSS 的默认 `openclaw qr` 完整权限码，核对网关证书指纹后配对。其他只需聊天权限的手机使用 `openclaw qr --limited`。确认启用以实际连接的 `operator.admin` 为准。专用虚拟平板另取 `limited` 设置码，仅以节点身份接入。
+
+专用节点启用和重连均采用网关的协议。TLS 开启时，安卓手动端点为 `wss://127.0.0.1:<网关端口>`，固定网关叶证书 SHA-256 指纹。显式回环地址的设置码可能省略 `tlsFingerprint`，插件从已核验的本机证书补齐。旧明文绑定优先沿用原节点身份、令牌和数据。
+
 单人网关中的安卓 App 通过操作者连接发起 `webchat` 私聊。网关在本轮授予 `senderIsOwner:true`，或发送者的已验证个人编号与平板绑定匹配时，任务目录提供 `vivic_phone_task`，可以创建任务并使用 `vivic_tablet`。在共享身份的默认配置下，安卓连接须获得 `operator.admin` 才会有所有者标记。设置码配对取得的 `operator.write` 足以聊天。App 的通用客户端编号 `openclaw-android`、节点会话名和历史消息署名 `gateway-owner` 均不能证明本轮的所有者身份。
 
-平板工具仅向来源和回复目标都能核实为私聊的轮次开放。插件读取宿主 `reply_dispatch` 的 `ctx.ChatType`、`originatingChannel` 和 `originatingTo`。内部 `webchat` 回复须指向本会话，外部目标须由对应渠道识别为私聊。群聊、频道、投递目标缺失或无法识别时，两个工具均隐藏，服务拒绝读取任务和画面。自定义 `session.mainKey` 中的 `:group:` 或 `:channel:` 不影响私聊授权。
+平板工具要求本轮来源、实际回复目标和会话历史三者均可核实为私聊。网页和安卓 App 的 `chat.send` 由宿主 `message_received` 提供来源、投递地址和本轮消息编号，单独调整会话工具权限后仍会执行。原生渠道的 `reply_dispatch` 提供 `ChatType` 与投递目标。内部网页回复须指向本会话，外部地址由对应渠道判定。工具发现和执行均按原会话键和实例编号核对宿主持久记录，包括 `chatType`、`delivery.origin`、群标记和参与者。网页打开已有群会话，即使只回复网页，也不会获得平板工具。记录缺失、受众不明、群聊、频道或有其他参与者的历史均拒绝。配置网关角色的部署还须能从草稿或隐身会话确认历史访问范围。自定义主会话名中出现 `:group:` 或 `:channel:` 不影响核验。
 
 所有者通过运行中的网关调用 `openclaw agent` 时，可以用 `--session-id`、`--session-key` 或默认主会话。插件核对本轮所有者标记、已认证的管理员命令行连接，以及网关为同一连接、会话和运行标识登记的受理记录。回复须返回当前命令行或本会话的内部入口，若指定或继承了外部渠道则隐藏工具。
 
@@ -53,7 +57,7 @@
 
 系统教学浮层出现时保持 `owner:"agent"`。任务栏教学和 SystemUI 教学气泡允许按返回或点空白处关闭。教学与底层应用同时可见且只能核验一层时，`observe` 返回该层的界面树和关闭提示，普通面板隐藏上一帧。关闭后重新观察，即可取得通过检查的新帧。其他第三方应用的可交互窗口盖在前台应用上方、教学浮层含普通输入框或窗口受系统保护时，事件为 `action_required`，原因为 `overlay`。识别出密码、验证码或通知内容时仍使用相应的凭据原因。普通编辑页展开系统键盘时，助手仍可按元素引用填写空输入框，键盘候选词所在的整屏图片暂时隐藏。
 
-打开任务视图时调用 `vivic.phone.status` 并传入原会话的 `sessionKey` 和 `subscribe:true`。此连接随即收到定向事件 `vivic.phone.progress`，每条都携带完整状态、动作类别 `kind` 和版本号。成功完结事件提供 `summary`。有经核验的最后截图时才附带帧结构 `finalSnapshot`。仅用界面树完结时，客户端清除旧帧并展示摘要。等待介入时的事件只携带状态与介入入口。每次推送前重新核验权限。权限暂时无法核验时跳过本次事件，保留订阅，核验恢复后从下一次事件继续推送。客户端发现版本号有缺口时可重查状态。连接关闭或明确撤权时结束订阅，`subscribe:false` 主动结束订阅。一条连接同一时刻订阅一个对话。
+打开任务视图时调用 `vivic.phone.status` 并传入原会话的 `sessionKey` 和 `subscribe:true`。此连接随即收到定向事件 `vivic.phone.progress`，每条都携带完整状态、动作类别 `kind` 和版本号。成功完结事件提供 `summary`。有经核验的最后截图时，加密或本机回环直连的订阅收到 `finalSnapshot`。其他订阅只收到摘要、状态和 `finalSnapshotError:{code:"INSECURE_TRANSPORT",message:"…"}`，客户端清空旧帧。仅用界面树完结时，客户端清除旧帧并展示摘要。等待介入时的事件只携带状态与介入入口。每次推送前重新核验权限。权限暂时无法核验时跳过本次事件，保留订阅，核验恢复后从下一次事件继续推送。客户端发现版本号有缺口时可重查状态。连接关闭或明确撤权时结束订阅，`subscribe:false` 主动结束订阅。一条连接同一时刻订阅一个对话。
 
 另有轻量通知 `plugin.vivic-phone.progress`，供未打开视图的客户端发现更新。其载荷示例为
 
@@ -80,9 +84,10 @@
 | `activation` | `required` 时展示当前版本提醒，`starting` 表示已受理确认，`confirmed` 表示该版本启用记录已保存。待启用阶段没有节点 ID 或介入令牌。 |
 | `owner` | `agent`、`user`、`waiting_user`。终态以 `phase` 为准。 |
 | `phase` | `idle` 表示这个会话没有任务。`awaiting_activation` 表示等待确认或重试，`starting` 表示正在启动、配对或核验前台桌面。等待 ready 后才开放观察、接管与普通帧。其余为 `running`、`completed`、`cancelled`、`stopped`。 |
-| `failureReason`、`notificationError` | 分别为启动失败原因、原对话通知投递失败的提示，可直接显示。在状态仍有失败原因时保留重试入口。 |
+| `failureReason`、`notificationError` | 分别为启动失败原因、原对话通知投递失败的提示，可直接显示。按钮依据 `retryActions` 展示。 |
+| `retryActions` | 按会话查询、定向事件及返回完整状态的方法均提供字符串数组。`[]` 表示当前连接无可重试操作。`retryActivation` 允许管理员重新阅读提醒后调用 `confirmActivation`。`retryNotification` 允许调用同名网关方法。任务发现仍只返回五个摘要字段。 |
 | `intervention` | 等待用户介入时返回 `{id,app,reason,nodeId,prompt?}`。有 `prompt` 时直接展示，例如「请你自己按『确认付款』」。按钮交接时，将目标按钮的完整文案做 Unicode NFKC 规范化，去除首尾空白、合并内部空白，英文匹配忽略大小写。只有整句等于固定白名单操作名时才引用完整名称，最多 20 字。按钮文字、无障碍描述和所属子标签提供的非空文案须一致。例如「发送」可提示具体按钮，「取消发送」「不发送」「撤销发送」「Pay Alice」或带金额的文案均使用通用提示。收件人、表单内容、用途不明或只有资源标识的控件、过期引用统一返回「请打开画面，亲自完成最后一步」。从已填写表单返回时提示「返回可能丢失或保存草稿，请你自己决定」。登录和凭据介入使用固定中文提示。原因有 `login`、`password`、`verification_code`、`captcha`、可疑浮层的 `overlay`，以及提交类动作、系统限制观察或无法核验操作时的 `review`。显示「需要采取行动」、具体站点或应用和原因；缺少 `prompt` 时显示 `current`。 |
-| `summary`、`finalFrame` | 成功完结提供摘要。有最后截图时附 `finalFrame:true`，可用同一任务标识调用 `frame` 取得静态图。该字段缺省时只展示摘要。结果文字和表格仍由原对话交付。 |
+| `summary`、`finalFrame` | 成功完结提供摘要。有最后截图时附 `finalFrame:true`，加密或本机回环直连的客户端可用同一任务标识调用 `frame` 取得静态图。该字段缺省时只展示摘要。结果文字和表格仍由原对话交付。 |
 
 服务在内存中保留最近 16 项任务。开始下一任务时撤下上项任务的完成截图。过期或服务重启后，入口失效。普通模型观察可包含图片；面板的独占帧通过私有接口传输。客户端可将正常完成摘要保留在原消息，敏感画面禁止缓存。
 
@@ -100,6 +105,7 @@
 | --- | --- | --- |
 | `vivic.phone.status` | 省略 `sessionKey` 可发现任务；带 `sessionKey` 时可省略 `taskId` 查该会话最近任务，并可传 `subscribe:true/false` 开关定向进度 | 发现返回 `{tasks:[…]}`；会话查询返回任务状态或带 `activation` 的 `idle` 状态 |
 | `vivic.phone.confirmActivation` | `accepted:true`、`version` | 首次受理立即返回启动中状态。仅原任务的已认证真人连接可确认。重复请求返回当前状态，最终结果见 `ready` 或 `startup_failed`。 |
+| `vivic.phone.retryNotification` | 无 | 补送原任务的就绪、启用失败、交还或中断通知，复用原运行标识。成功受理返回当前状态，稍后按状态更新按钮。已过期或没有待重试通知时返回 `TASK_NOT_ACTIVE`。 |
 | `vivic.phone.allowNode` | 用户选定的完整 `nodeId`、`confirmed:true` | 先通过 `node.describe` 核验是在线且支持 mobile.ui.observe/act 的安卓节点，再返回含 `explicitlyAllowedNode` 的状态。授权限当前任务，接管、介入及终态会撤销。 |
 | `vivic.phone.frame` | 无 | 助手控制时返回当前帧。任务已完成且有最后截图时返回该图。仅凭界面树完成时返回中文提示，客户端停止取帧。 |
 | `vivic.phone.takeover` | 等待介入时必须带 `interventionId` | 立即返回状态、`token` 和 `privatePath`，同步撤回助手控制权。如有 `controlPending:true`，已派发步骤仍在收尾；使用同一令牌重试独占取帧，取得新帧后才允许输入。 |
@@ -110,7 +116,7 @@
 
 `intervention.nodeId` 如与专用 `nodeId` 不同，客户端应显示目标设备，让用户直接在那台设备输入，再用原介入编号完成交还；此时私有平板帧不可用。
 
-等待期间关闭独占表单或断线，任务仍暂停。关闭表单时断开专用网关连接，旧令牌即时失效；重新打开时用新的连接和同一介入编号取得新令牌。取消、叫停、交还、服务停止也会作废旧入口。客户端应清空敏感帧、禁用旧介入入口。叫停无法撤回已经在目标应用中生效的操作。通知原对话失败时，服务端会说明设备侧是否已经生效，客户端可以使用同一请求重试。
+等待期间关闭独占表单或断线，任务仍暂停。关闭表单时断开专用网关连接，旧令牌即时失效；重新打开时用新的连接和同一介入编号取得新令牌。取消、叫停、交还、服务停止也会作废旧入口。客户端应清空敏感帧、禁用旧介入入口。叫停无法撤回已经在目标应用中生效的操作。通知原对话失败时，服务端会说明设备侧是否已经生效，客户端按 `retryActions` 展示「重发通知」，重连后也可补送。
 
 ## 最小画面与人工输入
 
@@ -120,7 +126,7 @@
 
 `privatePath` 的值为 `/vivic-phone/private`，相对网关根路径。客户端在同源网关地址上先拼接自己连接网关时使用的 `contextPath`，去掉末尾的斜杠，再追加 `privatePath`。例如网关对外地址为 `https://example.com/gateway/` 时，独占请求发往 `https://example.com/gateway/vivic-phone/private`；部署在域名根下时直接使用返回路径。反向代理须把带前缀的请求转发到网关注册的原路径。
 
-独占请求使用同源 HTTPS POST。令牌只放在 `Authorization: Bearer <token>`，请求体为 JSON，所有响应为 `Cache-Control: no-store`。本机回环允许 HTTP。反向代理需在公网入口终止 TLS，并禁止记录请求体、Authorization 和响应图像。独占接口不使用对话或模型工具。
+独占请求使用同源 HTTPS POST。令牌只放在 `Authorization: Bearer <token>`，请求体为 JSON，所有响应为 `Cache-Control: no-store`。主动取帧、领取接管令牌、完成截图和独占请求均要求网关端实际加密或本机回环直连。自签 HTTPS 应校验与 WSS 相同的网关指纹。代理部署须保护客户端到代理和代理到网关两段连接，使用 HTTPS/WSS 回源。明文回源的转发头不能证明 TLS。独占接口不使用对话或模型工具。
 
 私有接口失败返回 HTTP 409 和 `{code,message,error}`，保留原有 `error` 字符串，与 `message` 相同。网关和私有接口使用下列分支。
 
@@ -128,6 +134,7 @@
 | --- | --- |
 | `GROUP_SHARED_SESSION` | 清除当前展示的帧和控制入口，展示停用说明。管理员取消共用记录的设置后再查询。 |
 | `FRAME_HIDDEN` | 清除旧帧。助手控制时可稍后刷新；用户控制或等待介入时暂停普通取帧。已完成任务缺少最后截图时显示摘要。 |
+| `INSECURE_TRANSPORT` | 当前连接无法安全传输平板画面或接管令牌。清空画面，改用 WSS/HTTPS 或本机回环直连后重试。 |
 | `STALE_FRAME_ID` | 独占输入引用了旧帧、尚未取帧或像素已变化。重新取帧并让用户重新选择目标。 |
 | `SECURE_SCREEN_BLOCKED` | 观察发现敏感或无法核验的页面，已进入人工介入。清除旧帧、停看并查询介入状态。 |
 | `TASK_BUSY` | 前一步仍在执行，或平板已被其他任务或连接占用。稍后查询状态；取帧繁忙可跳过本次刷新。 |

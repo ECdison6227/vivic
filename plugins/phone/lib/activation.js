@@ -30,8 +30,9 @@ const gatewayClientIds = new Set([
   'openclaw-worker', 'test', 'fingerprint', 'openclaw-probe',
 ]);
 
+export const isGatewayClientSender = (channel, id) => (!channel || channel === 'webchat') && gatewayClientIds.has(id);
 export function toolIdentity(ctx) {
-  const transportSender = (!ctx.messageChannel || ctx.messageChannel === 'webchat') && gatewayClientIds.has(ctx.requesterSenderId);
+  const transportSender = isGatewayClientSender(ctx.messageChannel, ctx.requesterSenderId);
   return { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId, chatType: ctx.chatType, senderIsOwner: ctx.senderIsOwner === true,
     messageChannel: ctx.messageChannel ?? null, agentAccountId: ctx.agentAccountId, requesterSenderId: transportSender ? undefined : ctx.requesterSenderId };
 }

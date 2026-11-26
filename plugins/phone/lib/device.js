@@ -46,11 +46,12 @@ async function requireFree(port) {
 }
 
 export class AndroidDevice {
-  constructor(directory, gatewayPort, tls = false, certPath) {
+  constructor(directory, gatewayPort, tls = false, certPath, keyPath) {
     this.directory = directory;
     this.gatewayPort = gatewayPort;
     this.tls = tls;
     this.certPath = certPath;
+    this.keyPath = keyPath;
     this.apk = join(homedir(), 'PROJECTS/vivic/lab/openclaw-src/apps/android/app/build/outputs/apk/thirdParty/debug/vivic-2026.11.7-debug-thirdParty-debug.apk');
     const sdk = process.env.ANDROID_HOME || join(homedir(), 'android/sdk');
     const android = join(directory, 'android');
@@ -188,17 +189,28 @@ export class AndroidDevice {
       if (await installedHash() !== expectedHash) throw new PhoneError('Vivic APK 校验失败');
     }
     this.bootStage = '建立专用节点与网关的连接';
-    if (!this.enrolled) {
-      // The name is needed before binding. Force-stopping a paired app during
-      // reconnect also interrupts the accessibility service that is coming up.
-      await shell(['am', 'force-stop', '--user', '0', appPackage]);
-      await this.writePreference('node.displayName', 'string', tabletName);
-    }
     this.link = await startNodeLink(this, request => this.admitDelivery(request));
     bootSignal.throwIfAborted();
+    await this.prepareConnection(bootSignal);
     await adbRead(['-s', serial, 'reverse', 'tcp:' + this.gatewayPort, 'tcp:' + this.link.port]);
-    if (this.enrolled) await this.connectApp();
+    if (this.enrolled) await this.connectApp(undefined, () => {}, bootSignal);
     this.session = true;
+  }
+
+  get pinPreference() { return 'gateway.tls.manual|127.0.0.1|' + this.gatewayPort; }
+
+  async prepareConnection(signal) {
+    const pin = this.link.connection.tlsFingerprint;
+    if (this.tls && !/^[a-f0-9]{64}$/.test(pin ?? '')) throw new PhoneError('缺少专用节点的网关证书指纹');
+    const adb = args => this.privateAdb(['shell', ...args], () => {}, signal);
+    // The debug APK reads this pin from SecurePrefs for GatewayEndpoint.manual(host, port).
+    // Compare just the known element. Other preferences may contain credentials.
+    const hasPin = pin && (await adb(['run-as ' + appPackage + ' grep -Fq \'<string name="' + this.pinPreference +
+      '">' + pin + '</string>\' shared_prefs/openclaw.node.xml; echo $?'])).toString().trim() === '0';
+    if (this.enrolled && (!pin || hasPin)) return;
+    await adb(['am', 'force-stop', '--user', '0', appPackage]);
+    if (!this.enrolled) await this.writePreference('node.displayName', 'string', tabletName, () => {}, signal);
+    if (pin && !hasPin) await this.writePreference(this.pinPreference, 'string', pin, () => {}, signal);
   }
 
   async connectApp(token, guard = () => {}, signal = this.life?.signal) {
@@ -209,7 +221,7 @@ export class AndroidDevice {
     // The one-time bearer enters the guest on stdin, never a host argv or tool result.
     const cmd = 'read -r bootstrap; run-as ' + appPackage + ' am broadcast --user 0 -a ' + appPackage +
       '.RUN_VOICE_E2E -n ' + appPackage + '/ai.openclaw.app.VoiceE2eReceiver --es mode connect ' +
-      '--es host 127.0.0.1 --ei port ' + this.gatewayPort + ' --ez tls false' +
+      '--es host 127.0.0.1 --ei port ' + this.gatewayPort + ' --ez tls ' + this.tls +
       (token ? ' --es bootstrapToken "$bootstrap"' : '');
     guard();
     signal.throwIfAborted();
@@ -223,10 +235,11 @@ export class AndroidDevice {
     });
   }
 
-  // Only write the two known settings while the Android app is stopped.
+  // Write only app-owned settings for this dedicated endpoint while the app is stopped.
   async writePreference(key, type, value, guard = () => {}, signal = this.life?.signal) {
     if (!(key === 'node.displayName' && type === 'string' && value === tabletName ||
-        key === 'mobileUi.accessibilityControl.enabled' && type === 'boolean' && value === 'true'))
+        key === 'mobileUi.accessibilityControl.enabled' && type === 'boolean' && value === 'true' ||
+        this.tls && key === this.pinPreference && type === 'string' && /^[a-f0-9]{64}$/.test(value)))
       throw new PhoneError('无效的应用设置');
     const name = key.replaceAll('.', '[.]');
     const element = type === 'boolean' ? '<boolean name="' + key + '" value="true" />' : '<string name="' + key + '">' + value + '</string>';

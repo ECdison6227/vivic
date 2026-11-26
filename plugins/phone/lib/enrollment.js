@@ -98,7 +98,10 @@ export async function waitForMobileCommands(device, rpc, check, {
     const accessibility = await readControl(check, lifetime);
     check(); signal.throwIfAborted();
     const message = '等待专用节点移动命令超时（' + timeoutMs / 1000 + ' 秒）：' +
-      (reason ?? previous ?? '尚未取得网关命令清单') + '；' + (repaired ? '已尝试恢复无障碍；' : '') + accessibility;
+      (reason ?? previous ?? '尚未取得网关命令清单') + '；' + (repaired ? '已尝试恢复无障碍；' : '') + accessibility +
+      (device.tls && device.enrolled && reason === '节点已批准，目前未连接'
+        ? '。若原平板使用明文配对，请核对网关证书和端口后重试；仍无法连接时，停止网关，移走并备份状态目录中的 vivic-phone/owner-bound，重启后由主人重新确认启用一台空白平板'
+        : '');
     console.warn('[vivic-phone] ' + message);
     throw new PhoneError(message);
   }
@@ -129,7 +132,7 @@ export class Enrollment {
     };
     const wait = () => pause(500, undefined, { signal });
     try {
-      const url = (device.tls ? 'wss' : 'ws') + '://127.0.0.1:' + device.gatewayPort;
+      const { url, tlsFingerprint } = device.link.connection;
       if (this.record.setupId) {
         const r = await call('device.pair.setupStatus', { setupId: this.record.setupId });
         if (r.completion?.setupId === this.record.setupId && validId(r.completion.deviceId)) this.save({ nodeId: r.completion.deviceId });
@@ -139,9 +142,14 @@ export class Enrollment {
         const ticket = JSON.parse(Buffer.from(setup.setupCode, 'base64url').toString());
         if (!setup.setupId || !(setup.expiresAtMs > Date.now()) || ticket.url !== url ||
             typeof ticket.bootstrapToken !== 'string' || !/^[\w.-]+$/.test(ticket.bootstrapToken)) throw new PhoneError('网关返回的设置码无效');
+        // With an explicit publicUrl OpenClaw omits the local pin. The verified
+        // relay connection supplies it to the guest for both enrollment and reconnect.
+        if ((device.tls && !validId(tlsFingerprint)) || (ticket.tlsFingerprint !== undefined &&
+            (typeof ticket.tlsFingerprint !== 'string' || ticket.tlsFingerprint.replaceAll(':', '').toLowerCase() !== tlsFingerprint)))
+          throw new PhoneError('配对证书指纹与专用平板连接不匹配，请核对运行中的网关证书后重试');
         this.save({ setupId: setup.setupId, expiresAtMs: setup.expiresAtMs });
         device.linkTicket = { hash: digest(ticket.bootstrapToken), expiresAtMs: setup.expiresAtMs };
-        await device.connectApp(ticket.bootstrapToken);
+        await device.connectApp(ticket.bootstrapToken, check, signal);
       }
       while (!this.record.nodeId) {
         const { completion } = await call('device.pair.setupStatus', { setupId: this.record.setupId });

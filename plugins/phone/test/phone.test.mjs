@@ -19,7 +19,7 @@ const { registerGateway } = await import('../lib/gateway.js');
 const { default: entry, phoneTaskTool } = await import('../index.js');
 const { toolChatContext } = await import('../lib/chat.js');
 const { checkSessionPolicy, sharedHistoryMessage } = await import('../lib/session-policy.js');
-const { withGatewayScope, dist } = await import('../test-support/host-scope.mjs');
+const { hostExport, withGatewayScope, dist } = await import('../test-support/host-scope.mjs');
 const { telegramPlugin } = await import(new URL('extensions/telegram/channel-plugin-api.js', dist));
 const { resolveAgentRoute } = await import('openclaw/plugin-sdk/routing');
 const ctx = { chatType: 'direct', sessionKey: 'agent:main:main', sessionId: randomUUID(), runId: randomUUID(),
@@ -75,7 +75,7 @@ function gatewayFixture(f, handler, checkPolicy) {
   const auth = { target: ctx, assertCurrent() { authority.signal.throwIfAborted(); },
     retain() { return { assertCurrent: this.assertCurrent, signal: authority.signal, release() {} }; } };
   const client = { connId: 'client-A', authenticatedUserProfile: { profileId: 'owner-a' }, connect: { role: 'operator', scopes: ['operator.admin', 'operator.write'] }, connectionSignal: clientLife.signal,
-    internal: { authenticatedOperator: true, operatorDeviceTokenIdentity: {} } };
+    internal: { authenticatedOperator: true, operatorDeviceTokenIdentity: {}, isLocalClient: true } };
   const gateway = registerGateway({ registerGatewayMethod(name, handler, options) {
     if (name === 'vivic.phone.status') assert.deepEqual(options, { scope: 'operator.read' });
     else assert.deepEqual(options, { scope: 'operator.write', sessionAccess: { mode: 'write', requiredTool: 'vivic_phone_task' } });
@@ -123,11 +123,11 @@ function gatewayFixture(f, handler, checkPolicy) {
       } }));
     return result;
   }
-  async function privateRequest(token, data) {
+  async function privateRequest(token, data, socket = { encrypted: true }, headers = {}) {
     let result;
     const req = Readable.from([Buffer.from(JSON.stringify(data))]);
-    req.socket = { encrypted: true };
-    req.headers = { authorization: 'Bearer ' + token, 'content-type': 'application/json' };
+    req.socket = socket;
+    req.headers = { authorization: 'Bearer ' + token, 'content-type': 'application/json', ...headers };
     req.method = 'POST';
     await privateRoute.handler(req, { writeHead() {}, end(body) { result = JSON.parse(body); } });
     return result;
@@ -793,6 +793,9 @@ test('启动失败后事件、状态及原对话均可见原因；同一任务�
   await f.phone.task.startup.work;
   const failed = (await g.rpc('status'));
   assert.equal(failed.phase, 'awaiting_activation');
+  assert.deepEqual(failed.retryActions, ['retryActivation']);
+  const writer = { ...g.client, connect: { role: 'operator', scopes: ['operator.write'] } };
+  assert.deepEqual((await g.rpc('status', {}, writer)).retryActions, []);
   assert.match(failed.failureReason, /5661 已被占用/);
   assert.equal(new TabletActivation(dir).confirmed, false);
   assert.equal(g.pushes.find(x => x.payload.kind === 'startup_failed').payload.failureReason, failed.failureReason);
@@ -963,11 +966,15 @@ test('就绪通知未送达时保留面板结果，重试复用同一唤醒标�
   await f.phone.task.startup.work;
   assert.equal(f.phone.status().phase, 'running');
   assert.match(f.phone.status().notificationError, /通知未送达/);
-  assert.ok(g.pushes.some(p => p.payload.kind === 'notification_failed'));
+  assert.deepEqual(g.pushes.find(p => p.payload.kind === 'notification_failed').payload.retryActions, ['retryNotification']);
+  const writer = { ...g.client, connect: { role: 'operator', scopes: ['operator.write'] } };
+  assert.deepEqual((await g.rpc('status', {}, writer)).retryActions, []);
+  assert.equal((await g.rpc('retryNotification', {}, writer)).code, 'TASK_NOT_ACTIVE');
   online = true;
-  await g.rpc('confirmActivation', params);
+  await g.rpc('retryNotification');
   await f.phone.task.startup.work;
   assert.equal(f.phone.status().notificationError, undefined);
+  assert.deepEqual((await g.rpc('status')).retryActions, []);
   assert.equal(f.device.starts, 1);
   assert.equal(g.calls.length, 3);
   assert.equal(new Set(g.calls.map(c => c.params.idempotencyKey)).size, 1);
@@ -995,12 +1002,14 @@ test('插件注册顶层工具、网关节点策略和防绕行钩子', async ()
   const methods = [], hooks = [], commands = [];
   const tools = [];
   let taskParameters;
-  entry.register({ registerTool(factory, options) {
+  entry.register({ runtime: { agent: { session: { getSessionEntry: () => ({
+    sessionId: ctx.sessionId, chatType: 'direct', delivery: { kind: 'internal' },
+  }) } } }, registerTool(factory, options) {
     tools.push(options.name);
     if (options.name === 'vivic_phone_task') taskParameters = factory({ ...ctx, oneShotCliRun: true }).parameters.properties;
   }, registerNodeInvokePolicy(policy) { commands.push(...policy.commands); }, on(n) { hooks.push(n); }, registerGatewayMethod(n) { methods.push(n); },
     registerHttpRoute() {}, registerService() {} });
-  const supported = ['status', 'statusAccess', 'confirmActivation', 'allowNode', 'frame', 'takeover', 'release', 'completeIntervention', 'stop', 'cancel'];
+  const supported = ['status', 'statusAccess', 'confirmActivation', 'retryNotification', 'allowNode', 'frame', 'takeover', 'release', 'completeIntervention', 'stop', 'cancel'];
   assert.deepEqual(methods.sort(), supported.map(name => 'vivic.phone.' + name).sort());
   assert.deepEqual(taskParameters.action.enum, ['begin', 'status', 'progress', 'request_user', 'finish']);
   assert.deepEqual(Object.keys(taskParameters).sort(),
@@ -2050,7 +2059,7 @@ const activationConsent = { accepted: true, version: activationVersion };
 const beginTask = { action: 'begin', intent: '查看平板', plan: ['观察'] };
 function tokenClient(g) {
   // Stock OpenClaw can authenticate a shared-token operator without a paired operator device or named role.
-  return { ...g.client, connId: 'shared', authenticatedUserProfile: { profileId: gatewayOwner }, internal: { authenticatedOperator: true },
+  return { ...g.client, connId: 'shared', authenticatedUserProfile: { profileId: gatewayOwner }, internal: { authenticatedOperator: true, isLocalClient: true },
     usesSharedGatewayAuth: true, authPolicy: { authMethod: 'token' } };
 }
 
@@ -2096,13 +2105,15 @@ test('安卓节点对话按本轮所有者授权发现任务工具，共用客�
 });
 
 // Feed the registered ingress hook and tool factories the distinct shapes used by OpenClaw.
-function turnCatalog(config = {}) {
+function turnCatalog(config = {}, getSessionEntry = () => ({
+  sessionId: ctx.sessionId, chatType: 'direct', delivery: { kind: 'internal' },
+})) {
   const hooks = {}, tools = {}, values = new Map();
   const runs = {
     setRunContext({ runId, namespace, value }) { values.set(JSON.stringify([runId, namespace]), value); return true; },
     getRunContext({ runId, namespace }) { return values.get(JSON.stringify([runId, namespace])); },
   };
-  entry.register({ config, runContext: runs, on(name, handler) { hooks[name] = handler; },
+  entry.register({ config, runContext: runs, runtime: { agent: { session: { getSessionEntry } } }, on(name, handler) { hooks[name] = handler; },
     registerTool(factory, { name }) { tools[name] = factory; },
     registerService() {}, registerGatewayMethod() {}, registerNodeInvokePolicy() {}, registerHttpRoute() {} });
   function receive(caller, type, runAllocated = true, sourceChannel = caller.messageChannel) {
@@ -2116,7 +2127,7 @@ function turnCatalog(config = {}) {
         originatingChatType: type, originatingThreadId: route?.threadId }));
     caller.toolBindings = msg.GatewayRunToolBindings;
   }
-  return { receive, tools, runs };
+  return { receive, tools, runs, hooks };
 }
 
 test('来源为群聊或频道时两个工具均隐藏，服务拒绝读取同键的私聊任务与画面', async t => {
@@ -2447,4 +2458,123 @@ test('缓存帧和最后截图同样区分短信通知、未知覆盖窗口和�
       assert.equal(f.phone.task.finalFrame, undefined);
     }
   }
+});
+
+test('截图按实际连接区分，明文请求不取帧，订阅仍可接收完成摘要', async t => {
+  const f = await fixture(t), g = gatewayFixture(f);
+  const remote = { ...g.client, connId: 'remote', internal: { authenticatedOperator: true }, clientIp: '192.0.2.1' };
+  const tls = { ...remote, connId: 'tls', webSocket: { _socket: { encrypted: true } } };
+  const params = { tls: true, isLocalClient: true, tlsFingerprint: 'ab'.repeat(32) };
+  await f.observe();
+  const before = f.device.captures;
+  for (const name of ['frame', 'takeover']) {
+    const denied = await g.rpc(name, params, remote);
+    assert.equal(denied.code, 'INSECURE_TRANSPORT');
+    assert.match(denied.error, /加密连接/);
+  }
+  assert.equal(f.device.captures, before);
+  assert.equal(f.phone.task.owner, 'agent');
+  assert.equal((await g.rpc('frame', {}, tls)).base64, 'frame-data');
+  for (const viewer of [remote, tls, g.client]) await g.rpc('status', { subscribe: true }, viewer);
+  f.task({ action: 'progress', completed: 2, current: '检查完毕' });
+  await f.task({ action: 'finish', summary: '已检查' });
+  for (const viewer of [remote, tls, g.client]) {
+    const pushed = g.pushes.findLast(p => p.ids.includes(viewer.connId)).payload;
+    const frame = await g.rpc('frame', {}, viewer);
+    assert.equal(pushed.summary, '已检查');
+    if (viewer === remote) {
+      assert.equal(pushed.finalSnapshotError.code, 'INSECURE_TRANSPORT');
+      assert.equal(frame.code, 'INSECURE_TRANSPORT');
+      assert.equal(pushed.finalSnapshot, undefined);
+      assert.doesNotMatch(JSON.stringify(pushed), /frame-data|base64/);
+    } else {
+      assert.equal(pushed.finalSnapshot.base64, frame.base64);
+      assert.equal(frame.base64, 'frame-data');
+    }
+  }
+});
+
+test('独占接口按 HTTP 连接单独检查 TLS 和回环，转发头不能证明安全', async t => {
+  const f = await fixture(t), g = gatewayFixture(f);
+  const { token } = await g.rpc('takeover');
+  for (const [socket, headers] of [
+    [{ remoteAddress: '192.0.2.7' }, {}], [{}, {}],
+    [{ remoteAddress: '::1' }, { 'x-forwarded-proto': 'https' }],
+  ]) {
+    for (const action of ['frame', 'key']) {
+      const response = await g.privateRequest(token, { action }, socket, headers);
+      assert.equal(response.code, 'INSECURE_TRANSPORT');
+      assert.match(response.message, /加密连接/);
+      assert.equal(response.base64, undefined);
+    }
+  }
+  for (const peer of ['127.0.0.2', '::1', '::ffff:127.0.0.1'])
+    assert.equal((await g.privateRequest(token, { action: 'frame' }, { remoteAddress: peer })).base64, 'frame-data');
+  assert.equal((await g.privateRequest(token, { action: 'frame' }, { encrypted: true, remoteAddress: '192.0.2.7' })).base64, 'frame-data');
+});
+
+test('重新连接后只重发交还或中断通知，两次查询均不重复设备操作', async t => {
+  for (const method of ['release', 'stop']) {
+    const f = await fixture(t);
+    let online = false;
+    const g = gatewayFixture(f, async () => ({ ok: online }));
+    const other = { ...g.client, connId: 'reconnected' };
+    assert.deepEqual((await g.rpc('status')).retryActions, []);
+    if (method === 'release') await g.rpc('takeover');
+    await g.rpc(method, { safeToResume: true });
+    const task = f.phone.task;
+    await (method === 'release' ? task.resume.work : task.abortWork);
+    assert.deepEqual((await g.rpc('status', {}, other)).retryActions, ['retryNotification']);
+    const stops = f.device.stops, epoch = f.phone.epoch;
+    online = true;
+    assert.deepEqual((await g.rpc('retryNotification', {}, other)).retryActions, []);
+    await (method === 'release' ? task.resume.work : task.abortWork);
+    assert.deepEqual((await g.rpc('status')).retryActions, []);
+    assert.equal((await g.rpc('retryNotification')).code, 'TASK_NOT_ACTIVE');
+    assert.equal(f.device.stops, stops);
+    assert.equal(f.phone.epoch, epoch);
+    if (method === 'release') assert.equal(new Set(g.calls.map(c => c.params.idempotencyKey)).size, 1);
+  }
+});
+
+test('网页 chat.send 按持久会话来源和受众筛选工具，单独禁用读取文件时私聊可用', async () => {
+  const callerContext = await hostExport('gateway-client-identity', 'resolveChatSendCallerContext');
+  const derive = await hostExport('message-hook-mappers', 'deriveInboundMessageHookContext');
+  const toEvent = await hostExport('message-hook-mappers', 'toPluginMessageReceivedEvent');
+  const toContext = await hostExport('message-hook-mappers', 'toPluginMessageContext');
+  const row = { sessionId: ctx.sessionId, chatType: 'direct', delivery: { kind: 'internal' },
+    toolOverrides: { mcpToolsDeny: { filesystem: ['read_file'] } } };
+  let stored = row;
+  const catalog = turnCatalog({}, ({ sessionKey }) => { assert.equal(sessionKey, ctx.sessionKey); return stored; });
+  const caller = { ...ctx, deliveryContext: { channel: 'webchat', to: ctx.sessionKey } };
+  function receive(to, channel = 'webchat') {
+    const inbound = derive({ ...callerContext(null, undefined, channel), MessageSid: caller.runId,
+      SessionKey: ctx.sessionKey, OriginatingTo: to });
+    const scope = { pluginRegistry: { channels: [{ plugin: telegramPlugin }] } };
+    withGatewayScope(scope, () => catalog.hooks.message_received(toEvent(inbound), toContext(inbound)));
+  }
+  const visible = () => Object.values(catalog.tools).map(factory => !!factory(caller));
+  receive(ctx.sessionKey);
+  // Only the unconditional observer runs, as on a host with per-session tools.
+  assert.deepEqual(visible(), [true, true]);
+  const taskTool = catalog.tools.vivic_phone_task(caller), screenTool = catalog.tools.vivic_tablet(caller);
+  stored = { ...row, chatType: 'group' };
+  assert.equal((await taskTool.execute('task', { action: 'status' })).details.code, 'FORBIDDEN');
+  await assert.rejects(screenTool.execute('screen', { action: 'observe' }), { code: 'FORBIDDEN' });
+  for (stored of [undefined, {}, { ...row, sessionId: 'retired' },
+    { ...row, chatType: 'group' }, { ...row, chatType: 'channel' }, { ...row, groupId: '-10042' },
+    { ...row, chatType: undefined, delivery: { kind: 'none' } },
+    { ...row, participantCount: 2, participants: [{ identity: { type: 'profile', id: 'owner-a' } }] },
+    { ...row, participantCount: 2, participants: ['owner-a','guest'].map(id => ({ identity: { type: 'profile', id } })) },
+    { ...row, participantCount: 1, participants: [{ identity: { type: 'profile', id: 'another-reader' } }] },
+    { ...row, delivery: { kind: 'external', origin: { provider: 'telegram', chatType: 'group', to: '-10042' } } },
+    { ...row, delivery: { kind: 'external', origin: { provider: 'telegram', chatType: 'direct' },
+      route: { target: { chatType: 'group', to: '-10042' } } } },
+  ]) assert.deepEqual(visible(), [false, false]);
+  stored = row;
+  caller.runId = randomUUID();
+  caller.deliveryContext = { channel: 'telegram', to: 'telegram:-10042' };
+  caller.messageChannel = 'telegram';
+  receive(caller.deliveryContext.to, 'telegram');
+  assert.deepEqual(visible(), [false, false]);
 });
