@@ -4,7 +4,8 @@ import { resolveGatewayPort } from 'openclaw/plugin-sdk/gateway-config-runtime';
 import manifest from './openclaw.plugin.json' with { type: 'json' };
 import { isWakeRunId, Phone, PhoneError, reasons } from './lib/control.js';
 import { gatewayOwner, TabletActivation, toolIdentity } from './lib/activation.js';
-import { recordTurnChat, toolChatType } from './lib/chat.js';
+import { recordTurnChat, toolChatContext } from './lib/chat.js';
+import { checkSessionPolicy, groupSharesHistory } from './lib/session-policy.js';
 import { AndroidDevice } from './lib/device.js';
 import { backgroundRpc } from './lib/background.js';
 import { registerGateway } from './lib/gateway.js';
@@ -79,9 +80,22 @@ export default definePluginEntry({
     const directory = () => join(root(), 'owner-bound');
     const binding = () => ({ ...new Enrollment(directory()).record, legacyId: new Enrollment(root()).record.nodeId });
     const socket = () => join(root(), 'control.sock');
-    const call = (b, signal) => localCall(socket(), b, signal);
+    let serviceConfig;
+    const currentConfig = () => api.runtime?.config?.current?.() ?? serviceConfig ?? api.config;
+    const checkPolicy = () => checkSessionPolicy(currentConfig());
+    const call = async (b, signal) => {
+      if (b.method !== 'endRun') checkPolicy();
+      const result = await localCall(socket(), b, signal);
+      if (b.method !== 'endRun') checkPolicy();
+      return result;
+    };
     let phone, closeSocket;
-    const turnContext = ctx => ({ ...ctx, chatType: toolChatType(ctx, api.runContext) });
+    function turnContext(ctx) {
+      const config = ctx.getRuntimeConfig?.() ?? ctx.runtimeConfig ?? ctx.config;
+      const chat = groupSharesHistory(currentConfig()) || groupSharesHistory(config)
+        ? { chatType: 'unknown' } : toolChatContext(ctx, api.runContext);
+      return { ...ctx, ...chat };
+    }
     api.on('reply_dispatch', event => { recordTurnChat(event, api.runContext); });
     api.on('before_tool_call', (event, ctx) => beforeTool(event, ctx, binding));
     api.on('agent_end', async (event, ctx) => {
@@ -90,10 +104,10 @@ export default definePluginEntry({
         await call({ method: 'endRun', ctx: { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId } }, AbortSignal.timeout(1500)).catch(() => {});
     });
     const policy = tabletNodePolicy(binding,
-      params => phone ? phone.permits.consume(params) : call({ method: 'consumeNodePermit', params }, AbortSignal.timeout(1500)));
+      params => phone ? phone.permits.consume(params) : call({ method: 'consumeNodePermit', params }, AbortSignal.timeout(1500)), checkPolicy);
     for (const command of policy.commands) api.registerNodeInvokePolicy({ commands: [command], handle: policy.handle });
     api.registerTool(ctx => tabletTool(turnContext(ctx), call), { name: 'vivic_tablet' });
-    const gateway = registerGateway(api, () => phone);
+    const gateway = registerGateway(api, () => phone, undefined, checkPolicy);
     api.on('session_end', event => {
       const t = phone?.task;
       if (phone?.hasOpenTask && t.sessionId === event.sessionId && event.reason !== 'compaction') {
@@ -104,7 +118,7 @@ export default definePluginEntry({
     api.registerService({
       id: manifest.id, apiVersion: 2,
       async start(ctx) {
-        const config = ctx.config ?? api.config;
+        const config = serviceConfig = ctx.config ?? api.config;
         try { checkNodeLinkConfig(config); }
         catch (error) { api.logger.error('[vivic-phone] ' + error.message); throw error; }
         if (api.config?.plugins?.entries?.[manifest.id]?.hooks?.allowConversationAccess !== true)
@@ -120,12 +134,13 @@ export default definePluginEntry({
         device.enrolled = activation.confirmed;
         if (device.enrolled && !device.nodeId) throw Error('首次启用记录缺少专用节点身份');
         const service = new Phone(device, event => {
+          if (groupSharesHistory(currentConfig())) return;
           gateway.progress(service, event);
           ctx.gatewayEvents?.emit('progress', event, { scope: 'operator.write' });
         }, activation, api.pluginConfig?.idleMinutes, api.pluginConfig?.debugSnapshots === true ? join(root(), 'debug') : undefined);
         device.admitDelivery = request => service.permits.consume(request, true);
         service.rpc = backgroundRpc(device.gatewayPort, device.tls);
-        closeSocket = await listen(socket(), (b, guard) => handleLocal(service, b, guard));
+        closeSocket = await listen(socket(), (b, guard) => handleLocal(service, b, guard, checkPolicy));
         gateway.start(ctx.scheduler, service.rpc);
         phone = service;
       },

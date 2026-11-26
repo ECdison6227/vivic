@@ -162,18 +162,21 @@ export class Phone {
     if (isWakeRunId(ctx.runId) || ctx.chatType !== 'direct') return;
     return resolveOwner(this.activation.ownerId, ctx);
   }
-  isWake(ctx) {
+  matchesWake(ctx) {
     const t = this.task, wake = this.wake;
-    if (ctx.chatType !== 'direct' || !wake || !this.hasOpenTask || ctx.sessionKey !== t.sessionKey || ctx.sessionId !== t.sessionId ||
-        ctx.runId !== wake.notice.key) return false;
-    try { wake.grant.check(); return true; }
+    return wake && wake.taskId === t?.id && ctx.sessionKey === t.sessionKey && ctx.sessionId === t.sessionId &&
+      ctx.runId === wake.notice.key;
+  }
+  isWake(ctx) {
+    if (ctx.chatType !== 'direct' || !this.hasOpenTask || !this.matchesWake(ctx)) return false;
+    try { this.wake.grant.check(); return true; }
     catch { this.revokeWake(); return false; }
   }
   authorizeWake(t, notice, retain) {
     requirePhone(t === this.task && this.hasOpenTask && this.epoch === notice.epoch, '任务的唤醒授权已失效');
     this.revokeWake();
     const grant = retain();
-    const wake = this.wake = { notice, grant, revoked: () => this.revokeWake(wake) };
+    const wake = this.wake = { taskId: t.id, notice, grant, revoked: () => this.revokeWake(wake) };
     grant.signal.addEventListener('abort', wake.revoked, { once: true });
     return wake;
   }
@@ -461,7 +464,7 @@ export class Phone {
         f.id === ctx.toolCallId && (!ctx.attempt || ctx.attempt === f.attempt)) return f;
   }
   endRun(ctx) {
-    if (this.isWake(ctx)) {
+    if (this.matchesWake(ctx)) {
       this.wake.notice.sent = true; // The host already ran it even if the transport lost its ack.
       this.revokeWake();
     }

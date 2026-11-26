@@ -7,6 +7,13 @@ export const activationVersion = 3;
 export const activationNotice = '虚拟平板供本网关所有者使用。首次启用时优先绑定个人身份，没有个人身份时绑定网关所有者身份。启用后将安装 Vivic 安卓 App，开启无障碍控制，并向本网关配对这台专用平板。在虚拟平板上登录第三方账号可能触发平台风控，导致登录受限，甚至封号。能否与真手机同时在线由第三方平台决定，请自行判断是否启用。';
 
 export const gatewayOwner = 'gateway-owner';
+export function isHumanOperator(client) {
+  const internal = client?.internal;
+  return Boolean(client?.connId && client.connect?.role === 'operator' && internal?.authenticatedOperator === true &&
+    !client.invalidated && !client.connectionSignal?.aborted && !internal.syntheticClient && !internal.agentRuntimeIdentity &&
+    !internal.agentToolCaller && !internal.operatorRunAuthority);
+}
+
 export function ownerKey(profile, channel = 'webchat', account = '') {
   if (typeof profile !== 'string' || !profile.trim()) throw new PhoneError('无法核验所有者账户');
   // Keep existing gateway profile receipts byte-for-byte compatible. Other channels have their own ID namespaces.

@@ -17,7 +17,13 @@
 
 在原任务展示服务端返回的完整 `activation.notice`。`activation.canConfirm` 表示当前连接是否具备确认权限。仅在 `status:"required"` 且 `canConfirm:true` 时提供启用按钮，其余等待启用的连接可提示请管理员确认。定向进度按各接收连接返回该值，助手工具没有真人连接，返回 `false`。用户点「我已了解风险，启用虚拟平板」才调用 `vivic.phone.confirmActivation`，传原 `sessionKey`、`taskId`、展示的 `version` 和 `accepted:true`。确认者须使用已认证的真人 operator 连接，具备 `operator.admin` 和原会话写权限。客户端无需提交所有者编号，服务端使用对话与连接的认证身份。首次受理时优先绑定发起人的个人身份，其次是确认者的个人身份，两端均无个人身份时绑定 `gateway-owner`。
 
-单人网关中的安卓 App 通过操作者连接发起 `webchat` 私聊。网关在本轮授予 `senderIsOwner:true`，或发送者的已验证个人编号与平板绑定匹配时，任务目录提供 `vivic_phone_task`，可以创建任务并使用 `vivic_tablet`。在共享身份的默认配置下，安卓连接须获得 `operator.admin` 才会有所有者标记。设置码配对取得的 `operator.write` 足以聊天。App 的通用客户端编号 `openclaw-android`、节点会话名和历史消息署名 `gateway-owner` 均不能证明本轮的所有者身份。群聊和频道轮次均隐藏 `vivic_phone_task`、`vivic_tablet`，服务端拒绝查询任务、读取画面和操作平板。即使 `groupScope: "main"` 让群聊与私聊共用同一主会话，此限制也适用。自定义 `session.mainKey` 中的 `:group:` 或 `:channel:` 不影响私聊授权。插件按宿主在 `reply_dispatch` 提供的本轮 `ctx.ChatType` 判定。若宿主未提供可核实的私聊来源，普通轮次无法使用平板工具。
+单人网关中的安卓 App 通过操作者连接发起 `webchat` 私聊。网关在本轮授予 `senderIsOwner:true`，或发送者的已验证个人编号与平板绑定匹配时，任务目录提供 `vivic_phone_task`，可以创建任务并使用 `vivic_tablet`。在共享身份的默认配置下，安卓连接须获得 `operator.admin` 才会有所有者标记。设置码配对取得的 `operator.write` 足以聊天。App 的通用客户端编号 `openclaw-android`、节点会话名和历史消息署名 `gateway-owner` 均不能证明本轮的所有者身份。
+
+平板工具仅向来源和回复目标都能核实为私聊的轮次开放。插件读取宿主 `reply_dispatch` 的 `ctx.ChatType`、`originatingChannel` 和 `originatingTo`。内部 `webchat` 回复须指向本会话，外部目标须由对应渠道识别为私聊。群聊、频道、投递目标缺失或无法识别时，两个工具均隐藏，服务拒绝读取任务和画面。自定义 `session.mainKey` 中的 `:group:` 或 `:channel:` 不影响私聊授权。
+
+所有者通过运行中的网关调用 `openclaw agent` 时，可以用 `--session-id`、`--session-key` 或默认主会话。插件核对本轮所有者标记、已认证的管理员命令行连接，以及网关为同一连接、会话和运行标识登记的受理记录。回复须返回当前命令行或本会话的内部入口，若指定或继承了外部渠道则隐藏工具。
+
+**群聊共用记录会停用整台虚拟平板。** 全局 `session.groupScope: "main"`、任一渠道绑定的 `bindings[].session.groupScope: "main"`，以及共用全部会话的 `session.scope: "global"` 均会触发停用，包括所有者的私聊和命令行。两个工具从目录隐藏，任务发现、查询、看屏和控制返回 `GROUP_SHARED_SESSION`，订阅停止推送内容。客户端展示「有群聊与主对话共用记录，为防平板内容被群成员看到，虚拟平板已停用；取消该设置后可用」。取消共用设置后可以再次使用。此前已写入共享记录的消息仍按宿主的历史访问权限可见。
 
 网关面板接受已验证的个人绑定、管理员连接，或以网关共享令牌或密码认证的 `gateway-owner` 操作者连接。查询、订阅、看屏和接管还须原会话授权。已有版本 3 的个人绑定继续有效。更早版本没有绑定记录的数据保留在原目录，重新启用会创建空白平板。
 
@@ -120,6 +126,7 @@
 
 | 错误码 | 客户端处理 |
 | --- | --- |
+| `GROUP_SHARED_SESSION` | 清除当前展示的帧和控制入口，展示停用说明。管理员取消共用记录的设置后再查询。 |
 | `FRAME_HIDDEN` | 清除旧帧。助手控制时可稍后刷新；用户控制或等待介入时暂停普通取帧。已完成任务缺少最后截图时显示摘要。 |
 | `STALE_FRAME_ID` | 独占输入引用了旧帧、尚未取帧或像素已变化。重新取帧并让用户重新选择目标。 |
 | `SECURE_SCREEN_BLOCKED` | 观察发现敏感或无法核验的页面，已进入人工介入。清除旧帧、停看并查询介入状态。 |

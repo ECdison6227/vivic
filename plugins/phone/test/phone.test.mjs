@@ -17,7 +17,10 @@ import '../../voice/scripts/local-sdk.mjs';
 
 const { registerGateway } = await import('../lib/gateway.js');
 const { default: entry, phoneTaskTool } = await import('../index.js');
-const { toolChatType } = await import('../lib/chat.js');
+const { toolChatContext } = await import('../lib/chat.js');
+const { checkSessionPolicy, sharedHistoryMessage } = await import('../lib/session-policy.js');
+const { withGatewayScope, dist } = await import('../test-support/host-scope.mjs');
+const { telegramPlugin } = await import(new URL('extensions/telegram/channel-plugin-api.js', dist));
 const { resolveAgentRoute } = await import('openclaw/plugin-sdk/routing');
 const ctx = { chatType: 'direct', sessionKey: 'agent:main:main', sessionId: randomUUID(), runId: randomUUID(),
   messageChannel: 'webchat', requesterSenderId: 'owner-a', senderIsOwner: true, requester: { senderIsOwner: true } };
@@ -65,7 +68,7 @@ async function fixture(t, activation = { confirmed: true }, initial = ctx, debug
   };
   return { phone, device, events, log, taskId, task, before, result, observe, operate };
 }
-function gatewayFixture(f, handler) {
+function gatewayFixture(f, handler, checkPolicy) {
   const methods = {}, calls = [], pushes = [], backgroundCalls = [], service = new AbortController(), authority = new AbortController(), clientLife = new AbortController();
   const requests = new AsyncLocalStorage();
   let privateRoute;
@@ -92,7 +95,7 @@ function gatewayFixture(f, handler) {
     calls.push({ method, params });
     if (handler) return handler(method, params);
     return { ok: true, payload: { runId: params.idempotencyKey } };
-  });
+  }, checkPolicy);
   gateway.start({ signal: service.signal, schedule({ run }) {
     const timer = setImmediate(run);
     return { cancel: () => clearImmediate(timer) };
@@ -839,7 +842,11 @@ test('后台唤醒只批准本任务签发的运行，写权限轮次可查任�
   ack.resolve({ ok: true, payload: { runId: otherRun } });
   await f.phone.task.startup.work;
   assert.equal((await direct({ action: 'observe' }, { ...wake, runId: otherRun })).block, true);
-  f.phone.endRun(wake);
+  const end = { sessionKey: wake.sessionKey, sessionId: wake.sessionId, runId: wake.runId };
+  for (const field of Object.keys(end)) f.phone.endRun({ ...end, [field]: randomUUID() });
+  assert.equal(f.phone.isWake(wake), true);
+  f.phone.endRun(end);
+  assert.equal(f.phone.wake, undefined);
   assert.equal((await direct({ action: 'observe' })).block, true);
 });
 
@@ -2049,7 +2056,8 @@ function tokenClient(g) {
 
 test('安卓节点对话按本轮所有者授权发现任务工具，共用客户端编号不能继承平板', async t => {
   const app = { ...ctx, sessionKey: 'agent:main:node-0123456789ab', messageChannel: 'webchat',
-    requesterSenderId: 'openclaw-android', senderIsOwner: true };
+    requesterSenderId: 'openclaw-android', senderIsOwner: true,
+    deliveryContext: { channel: 'webchat', to: 'agent:main:node-0123456789ab' } };
   const catalog = turnCatalog();
   catalog.receive(app, 'direct');
   assert.ok(catalog.tools.vivic_phone_task(app));
@@ -2088,35 +2096,39 @@ test('安卓节点对话按本轮所有者授权发现任务工具，共用客�
 });
 
 // Feed the registered ingress hook and tool factories the distinct shapes used by OpenClaw.
-function turnCatalog() {
+function turnCatalog(config = {}) {
   const hooks = {}, tools = {}, values = new Map();
   const runs = {
     setRunContext({ runId, namespace, value }) { values.set(JSON.stringify([runId, namespace]), value); return true; },
     getRunContext({ runId, namespace }) { return values.get(JSON.stringify([runId, namespace])); },
   };
-  entry.register({ runContext: runs, on(name, handler) { hooks[name] = handler; },
+  entry.register({ config, runContext: runs, on(name, handler) { hooks[name] = handler; },
     registerTool(factory, { name }) { tools[name] = factory; },
     registerService() {}, registerGatewayMethod() {}, registerNodeInvokePolicy() {}, registerHttpRoute() {} });
-  function receive(caller, type, runAllocated = true) {
-    const msg = { SessionKey: caller.sessionKey, Provider: caller.messageChannel, ChatType: type,
+  function receive(caller, type, runAllocated = true, sourceChannel = caller.messageChannel) {
+    const msg = { SessionKey: caller.sessionKey, Provider: sourceChannel, ChatType: type,
       ChatId: caller.nativeChannelId, OriginatingTo: caller.deliveryContext?.to, AccountId: caller.agentAccountId,
       GatewayRunToolBindings: caller.toolBindings };
-    hooks.reply_dispatch({ runId: runAllocated ? caller.runId : undefined, sessionKey: caller.sessionKey, ctx: msg });
+    const route = caller.deliveryContext;
+    withGatewayScope({ pluginRegistry: { channels: [{ plugin: telegramPlugin }] } }, () =>
+      hooks.reply_dispatch({ runId: runAllocated ? caller.runId : undefined, sessionKey: caller.sessionKey, ctx: msg,
+        originatingChannel: route?.channel, originatingTo: route?.to, originatingAccountId: route?.accountId,
+        originatingChatType: type, originatingThreadId: route?.threadId }));
     caller.toolBindings = msg.GatewayRunToolBindings;
   }
   return { receive, tools, runs };
 }
 
-test('群聊和频道合并到主会话时两个工具均隐藏，服务拒绝读取私聊任务与画面', async t => {
+test('来源为群聊或频道时两个工具均隐藏，服务拒绝读取同键的私聊任务与画面', async t => {
   const cfg = { session: { groupScope: 'main' } };
   const route = (kind, id) => resolveAgentRoute({ cfg, channel: 'telegram', peer: { kind, id } }).sessionKey;
   const { chatType, ...owner } = ctx;
   const dm = { ...owner, sessionKey: route('direct', '24'), messageChannel: 'telegram', nativeChannelId: '24',
-    agentAccountId: 'default', deliveryContext: { channel: 'telegram', to: 'telegram:24' }, toolBindings: { browser: { tab: 1 } } };
+    agentAccountId: 'default', deliveryContext: { channel: 'telegram', to: 'telegram:24', accountId: 'default' }, toolBindings: { browser: { tab: 1 } } };
   const catalog = turnCatalog();
   catalog.receive(dm, 'direct', false);
   assert.deepEqual(structuredClone(dm.toolBindings), { browser: { tab: 1 } });
-  const identity = toolIdentity({ ...dm, chatType: toolChatType(dm, catalog.runs) });
+  const identity = toolIdentity({ ...dm, ...toolChatContext(dm, catalog.runs) });
   const f = await fixture(t, { confirmed: true }, identity);
   const call = body => handleLocal(f.phone, body, () => {});
   assert.equal(identity.sessionKey, f.phone.task.sessionKey);
@@ -2124,7 +2136,7 @@ test('群聊和频道合并到主会话时两个工具均隐藏，服务拒绝�
   f.phone.rpc = async () => { observations++; return { ok: true, payload: { payload: snapshot('私聊画面') } }; };
   for (const kind of ['group', 'channel']) {
     const caller = { ...dm, sessionKey: route(kind, '-10042'), nativeChannelId: '-10042', runId: randomUUID(),
-      deliveryContext: { channel: 'telegram', to: 'telegram:-10042' }, toolBindings: undefined, chatType: 'direct' };
+      deliveryContext: { channel: 'telegram', to: 'telegram:-10042', accountId: 'default' }, toolBindings: undefined, chatType: 'direct' };
     assert.equal(caller.sessionKey, dm.sessionKey);
     catalog.receive(caller, kind, kind === 'channel');
     // A simultaneous private dispatch must never overwrite this run's group/channel fact.
@@ -2133,7 +2145,7 @@ test('群聊和频道合并到主会话时两个工具均隐藏，服务拒绝�
       assert.equal(factory(caller), null);
       assert.ok(factory(dm));
     }
-    const type = toolChatType(caller, catalog.runs);
+    const { chatType: type } = toolChatContext(caller, catalog.runs);
     assert.equal(type, kind);
     const blocked = toolIdentity({ ...caller, chatType: type });
     assert.equal(phoneTaskTool(blocked, call, f.phone), null);
@@ -2156,17 +2168,116 @@ test('群聊和频道合并到主会话时两个工具均隐藏，服务拒绝�
   assert.equal((await call({ method: 'tablet', ctx: { ...identity, toolCallId: 'dm' }, params: { action: 'observe' } })).details.nodes[0].text, '私聊画面');
 });
 
+test('chat.send 的私聊来源和实际投递地址分别校验，缺少目标或改投群聊均拒绝', async t => {
+  const catalog = turnCatalog(), f = await fixture(t);
+  for (const [channel, to, expected] of [
+    ['webchat', ctx.sessionKey, 'direct'], ['telegram', 'telegram:24', 'direct'],
+    ['telegram', 'telegram:-10042', 'group'], ['telegram', '@unknown', 'unknown'],
+    ['unknown-provider', '24', 'unknown'], ['webchat', 'other-session', 'unknown'],
+    ['webchat', undefined, 'unknown'], [undefined, undefined, 'unknown'],
+  ]) {
+    const caller = { ...ctx, runId: randomUUID(), messageChannel: channel, deliveryContext: { channel, to } };
+    catalog.receive(caller, 'direct', true, 'webchat');
+    const chat = toolChatContext(caller, catalog.runs);
+    const { chatType } = chat;
+    assert.equal(chatType, expected);
+    for (const factory of Object.values(catalog.tools)) assert.equal(Boolean(factory(caller)), expected === 'direct');
+    if (expected === 'direct') {
+      assert.equal(chat.messageChannel, 'webchat');
+      const app = toolIdentity({ ...caller, ...chat, requesterSenderId: 'openclaw-android', senderIsOwner: false });
+      assert.equal(app.requesterSenderId, undefined);
+      const changed = { ...caller, deliveryContext: { ...caller.deliveryContext, to: 'changed' } };
+      for (const factory of Object.values(catalog.tools)) assert.equal(factory(changed), null);
+    } else {
+      const identity = toolIdentity({ ...caller, chatType });
+      assert.throws(() => f.phone.taskAction(identity, { action: 'status' }), { code: 'FORBIDDEN' });
+      await assert.rejects(f.operate({ action: 'observe' }, identity), { code: 'FORBIDDEN' });
+    }
+  }
+});
+
+test('仅原 CLI 管理员连接拥有已受理的当前运行时可以接收平板结果', () => {
+  const catalog = turnCatalog();
+  const caller = { ...cliOwner, oneShotCliRun: undefined };
+  const client = { connId: 'cli-conn', connect: { role: 'operator', client: { id: 'cli', mode: 'cli' }, scopes: ['operator.admin'] },
+    internal: { authenticatedOperator: true } };
+  const admission = { status: 'accepted', sessionKey: ctx.sessionKey, runId: ctx.runId, ownerConnId: client.connId };
+  function visible(caller, connection, payload, current = true) {
+    const context = { dedupe: new Map([['agent:' + ctx.runId, { ok: true, payload }]]) };
+    return withGatewayScope({ client: connection, context, hasCurrentClientAuthority: () => current },
+      () => Object.values(catalog.tools).map(factory => Boolean(factory(caller))));
+  }
+  assert.deepEqual(visible(caller, client, admission), [true, true]);
+  for (const args of [
+    [caller, client, undefined], [caller, client, { ...admission, status: 'ok' }],
+    [caller, client, { ...admission, reservationId: 'preparing' }],
+    [caller, client, { ...admission, sessionKey: 'other' }], [caller, client, { ...admission, runId: 'other' }],
+    [caller, client, { ...admission, ownerConnId: 'other' }], [caller, client, admission, false],
+    [caller, { ...client, connect: { ...client.connect, scopes: ['operator.write'] } }, admission],
+    [caller, { ...client, internal: { ...client.internal, syntheticClient: true } }, admission],
+    [{ ...caller, senderIsOwner: false }, client, admission],
+    [{ ...caller, deliveryContext: { channel: 'telegram', to: 'telegram:-10042' } }, client, admission],
+    [{ ...caller, inputProvenance: { kind: 'inter_session' } }, client, admission],
+  ]) assert.deepEqual(visible(...args), [false, false]);
+});
+
+test('全局、单渠道绑定或 global 共用记录时，私聊目录、已有工具、面板、独占入口和推送都停用', async t => {
+  const f = await fixture(t);
+  const config = { session: { dmScope: 'main' } };
+  const guard = () => checkSessionPolicy(config);
+  const g = gatewayFixture(f, undefined, guard);
+  const catalog = turnCatalog(config);
+  const dm = { ...ctx, deliveryContext: { channel: 'webchat', to: ctx.sessionKey } };
+  catalog.receive(dm, 'direct');
+  for (const factory of Object.values(catalog.tools)) assert.ok(factory(dm));
+  const cachedTask = catalog.tools.vivic_phone_task(dm), cachedTablet = catalog.tools.vivic_tablet(dm);
+  await g.rpc('status', { subscribe: true });
+  const { token } = await g.rpc('takeover');
+  assert.ok(token);
+  for (const setting of [
+    { session: { groupScope: 'main' } },
+    { session: { groupScope: 'per-group' }, bindings: [{ agentId: 'other', match: { channel: 'telegram' }, session: { groupScope: 'main' } }] },
+    { session: { scope: 'global' } },
+  ]) {
+    Object.assign(config, { bindings: [] }, setting);
+    assert.equal((await cachedTask.execute('task', { action: 'status' })).details.code, 'GROUP_SHARED_SESSION');
+    await assert.rejects(cachedTablet.execute('tablet', { action: 'observe' }), { code: 'GROUP_SHARED_SESSION' });
+    for (const factory of Object.values(catalog.tools)) assert.equal(factory(dm), null);
+    for (const [method, params] of [['status', { sessionKey: undefined }], ['status', {}], ['frame', {}],
+      ['takeover', {}], ['confirmActivation', {}], ['release', {}]]) {
+      assert.deepEqual(await g.rpc(method, params), { code: 'GROUP_SHARED_SESSION', error: sharedHistoryMessage });
+    }
+    for (const method of ['task', 'tablet', 'consumeNodePermit']) {
+      assert.throws(() => handleLocal(f.phone, { method, ctx: dm, params: {} }, () => {}, guard),
+        { code: 'GROUP_SHARED_SESSION', message: sharedHistoryMessage });
+    }
+    for (const action of ['frame', 'tap']) assert.equal((await g.privateRequest(token, { action })).code, 'GROUP_SHARED_SESSION');
+    const previous = g.pushes.length;
+    f.phone.event('progress');
+    assert.equal(g.pushes.length, previous);
+  }
+  config.session = { groupScope: 'per-group' };
+  assert.equal((await g.rpc('status')).taskId, f.taskId);
+  for (const factory of Object.values(catalog.tools)) assert.ok(factory(dm));
+  f.device.privateScreenshot = async () => {
+    config.session.groupScope = 'main';
+    return { base64: 'private-frame' };
+  };
+  const denied = await g.privateRequest(token, { action: 'frame' });
+  assert.deepEqual(denied, { code: 'GROUP_SHARED_SESSION', message: sharedHistoryMessage, error: sharedHistoryMessage });
+});
+
 test('自定义主会话名含 :group: 时私聊所有者能发现、创建、查询任务并读取画面', async t => {
   const cfg = { session: { mainKey: 'work:group:notes' } };
   const { chatType, ...owner } = ctx;
   const sessionKey = resolveAgentRoute({ cfg, channel: 'webchat', peer: { kind: 'direct', id: 'owner-a' } }).sessionKey;
   assert.equal(sessionKey, 'agent:main:work:group:notes');
-  const caller = { ...owner, sessionKey };
+  const caller = { ...owner, sessionKey, deliveryContext: { channel: 'webchat', to: sessionKey } };
   const catalog = turnCatalog();
   catalog.receive(caller, 'direct');
   assert.ok(catalog.tools.vivic_phone_task(caller));
   assert.ok(catalog.tools.vivic_tablet(caller));
-  const identity = { ...caller, chatType: toolChatType(caller, catalog.runs) };
+  const identity = { ...caller, ...toolChatContext(caller, catalog.runs) };
   const f = await fixture(t, { confirmed: true }, identity);
   const call = body => handleLocal(f.phone, body, () => {});
   const status = await phoneTaskTool(identity, call, f.phone).execute('task', { action: 'status' });
