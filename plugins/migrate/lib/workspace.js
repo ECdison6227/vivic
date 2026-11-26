@@ -96,7 +96,7 @@ async function archiveRows(file, rows, field) {
   return true;
 }
 
-function skills(recipes, specialties) {
+function skills(recipes, specialties, importedNames = {}) {
   const byId = new Map();
   for (const r of recipes) byId.set(r.id, { id: r.id, topic: r.site, title: r.title, body: r.content });
   for (const row of specialties) {
@@ -118,7 +118,7 @@ function skills(recipes, specialties) {
       body,
     });
   }
-  const used = new Set();
+  const used = new Set(Object.values(importedNames));
   return [...byId.values()]
     .sort((a, b) => a.id.localeCompare(b.id))
     .map((s) => {
@@ -129,12 +129,12 @@ function skills(recipes, specialties) {
           .replace(/^-+|-+$/g, '')
           .slice(0, 45)
           .replace(/-+$/, '') || digest(s.topic).slice(0, 12);
-      let name = 'vivic-learned-' + slug;
-      if (used.has(name)) name = name.slice(0, 49) + '-' + digest(s.id).slice(0, 12);
+      let name = Object.hasOwn(importedNames, s.id) ? importedNames[s.id] : 'vivic-learned-' + slug;
+      if (!Object.hasOwn(importedNames, s.id) && used.has(name)) name = name.slice(0, 49) + '-' + digest(s.id).slice(0, 12);
       used.add(name);
       const description = (s.description || s.title || s.topic).replace(/\s+/g, ' ').slice(0, 159);
       return {
-        name,
+        id: s.id, name,
         text: [
           '---',
           'name: ' + name,
@@ -180,9 +180,16 @@ export async function workspaceJobs(add, source, targets, now, done) {
     }
   }
   const memories = trackRecords(done, 'memories', memoryVersions, '请在新系统核对、编辑或移出检索范围。', known);
-  const eligible = [...permanent, ...expired];
+  const eligible = source.memoryPaused ? expired : [...permanent, ...expired];
   const fresh = eligible.filter((r) => memories.fresh(r.id));
   const timedInWorkspace = [];
+  const pausedInWorkspace = [];
+  if (workspace && source.memoryPaused) {
+    for (const r of permanent) {
+      const file = await safePath(workspace, 'memory/imports/vivicloud/' + component(r.id) + '.md');
+      if (await stat(file)) pausedInWorkspace.push(r.id);
+    }
+  }
   if (workspace && (done.memories || done.memoryFiles)) {
     for (const r of data.memories.filter((row) => row.valid_until != null)) {
       const file = await safePath(workspace, 'memory/imports/vivicloud/' + component(r.id) + '.md');
@@ -192,9 +199,11 @@ export async function workspaceJobs(add, source, targets, now, done) {
   add(
     'memories', 'memory',
     `记忆 ${data.memories.length} 条，其中 ${expired.length} 条已过期，仅归档；` +
-      `${limited - expired.length} 条尚未到期的限时记忆仅备份。新系统不能自动失效，本次新增导入 ${fresh.length} 条。` + memories.notes +
+      `${limited - expired.length} 条尚未到期的限时记忆仅备份。新系统不能自动失效，本次新增导入 ${fresh.length} 条。` +
+      (source.memoryPaused ? `旧版已暂停记忆，${permanent.length} 条永久记忆仅备份。需要恢复检索时，请先在旧版恢复记忆，再重新迁移。` : '') +
+      (pausedInWorkspace.length ? '目标工作区已有同编号文件，请手动移出检索范围（旧编号：' + pausedInWorkspace.join('、') + '）。' : '') + memories.notes +
       timedInWorkspace.map((id) => '\n限时记忆 ' + id + ' 的旧文件仍在工作区，请手动移出检索范围。').join(''),
-    [data.memories, expired.map((r) => r.id)], fresh.length,
+    [data.memories, expired.map((r) => r.id), ...(source.memoryPaused ? ['paused'] : [])], fresh.length,
     async (saveReceipt) => {
       let changed = false;
       for (const row of fresh) {
@@ -207,29 +216,46 @@ export async function workspaceJobs(add, source, targets, now, done) {
       }
       return changed;
     },
-    { baseline: eligible.map((r) => [r.id, memoryVersions.get(r.id)]) },
+    { baseline: eligible.map((r) => [r.id, memoryVersions.get(r.id)]),
+      details: { requiresSourceBackup: Boolean(source.memoryPaused && permanent.length) } },
   );
-  const learned = skills(data.recipes, data.specialties);
-  add(
-    'skills',
-    'skill',
-    '网站经验 ' +
-      data.recipes.length +
-      ' 条、专长 ' +
-      data.specialties.length +
-      ' 项，合成 ' +
-      learned.length +
-      ' 个技能',
-    learned,
-    learned.length,
-    async () => {
-      let changed = false;
-      for (const s of learned)
-        changed =
-          (await putText(await safePath(workspace, 'skills/' + s.name + '/SKILL.md'), s.text)) || changed;
-      return changed;
-    },
-  );
+  const learned = skills(data.recipes, data.specialties, done.skillNames);
+  const skillSummary = `网站经验 ${data.recipes.length} 条、专长 ${data.specialties.length} 项，合成 ${learned.length} 个技能`;
+  async function inspectSkills(write) {
+    const conflicts = [], fresh = [];
+    const imported = new Map(Object.entries(done.skillNames ?? {}));
+    for (const s of learned) {
+      if (!workspace) { fresh.push(s.id); continue; }
+      try {
+        const file = await safePath(workspace, 'skills/' + s.name + '/SKILL.md');
+        const info = await stat(file);
+        if (info) {
+          if (!info.isFile() || await fs.readFile(file, 'utf8') !== s.text) {
+            conflicts.push(s.id);
+            continue;
+          }
+        } else if (imported.has(s.id)) {
+          conflicts.push(s.id);
+          continue;
+        } else if (!write || await putText(file, s.text)) fresh.push(s.id);
+        if (write) imported.set(s.id, s.name);
+      } catch {
+        // One occupied or inaccessible destination must not block other skills.
+        conflicts.push(s.id);
+      }
+    }
+    if (write) done.skillNames = Object.fromEntries(imported);
+    return { conflicts, fresh, message: skillSummary +
+      (fresh.length ? (write ? '。已写入' : '。可新增') + '（旧编号：' + fresh.join('、') + '）' : '') +
+      conflicts.map((id) => '\n技能冲突（旧编号：' + id + '），目标文件已修改、移除或无法访问，请手动核对。').join('') };
+  }
+  const skillPlan = await inspectSkills(false);
+  add('skills', 'skill', skillPlan.message, learned.map(({ name, text }) => ({ name, text })), skillPlan.fresh.length, async () => {
+    const result = await inspectSkills(true);
+    return { changed: result.fresh.length > 0, message: result.message,
+      ...(result.conflicts.length && { status: 'conflict', reason: result.message }) };
+  }, { baseline: learned.map((s) => [s.id, s.name]),
+    ...(!skillPlan.fresh.length && skillPlan.conflicts.length && { status: 'conflict', reason: skillPlan.message }) });
   const threads = data.threads.filter((r) =>
     r.kind !== 'project' && r.project_id == null && !r.id.startsWith('project:'));
   const threadIds = new Set(threads.map((r) => r.id));

@@ -46,14 +46,19 @@ export async function inventory(root) {
   const data = Object.fromEntries([...wanted].map((key) => [key, []]));
   const ignored = Object.create(null);
   let vaultInitialized = false;
+  let memoryPaused = false;
+  let callerRestrictedTaskIds = [];
   await readDatabase(await safePath(root, 'vivicloud.db'), (db) => {
     for (const { name } of db
       .prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name")
       .all()) {
       const table = '"' + name.replaceAll('"', '""') + '"';
       if (name === 'settings') {
-        const marker = db.prepare('SELECT value FROM settings WHERE key = ?').get('vault.key.initialized.v1');
+        const setting = db.prepare('SELECT value FROM settings WHERE key = ?');
+        const marker = setting.get('vault.key.initialized.v1');
         vaultInitialized = marker ? Boolean(JSON.parse(marker.value)) : false;
+        const paused = setting.get('memory.paused');
+        memoryPaused = paused ? JSON.parse(paused.value) === true : false;
       }
       if (wanted.has(name)) {
         // Only the result card is a portable part of a background task.
@@ -64,6 +69,8 @@ export async function inventory(root) {
             .map((row) => row.name);
           if (cols.includes('card'))
             data.tasks = db.prepare('SELECT * FROM tasks WHERE card IS NOT NULL ORDER BY id').all();
+          if (cols.includes('caller'))
+            callerRestrictedTaskIds = db.prepare("SELECT id FROM tasks WHERE caller IS NOT NULL AND caller <> '' ORDER BY id").all().map((r) => r.id);
           ignored.tasks = db.prepare('SELECT count(*) AS n FROM tasks').get().n;
         } else data[name] = db.prepare('SELECT * FROM ' + table + ' ORDER BY 1').all();
       } else ignored[name] = db.prepare('SELECT count(*) AS n FROM ' + table).get().n;
@@ -81,5 +88,5 @@ export async function inventory(root) {
   }
   const key = await safePath(root, 'vault.key');
   const keyHash = (await stat(key))?.isFile() ? await fileHash(key) : null;
-  return { root, data, ignored, config, attachments, keyHash, vaultInitialized };
+  return { root, data, ignored, config, attachments, keyHash, vaultInitialized, memoryPaused, callerRestrictedTaskIds };
 }

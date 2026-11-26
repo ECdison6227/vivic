@@ -42,6 +42,126 @@ await runWithLocalStateOwner({
     }
     const item = (plan, id) => plan.items.find((i) => i.id === id);
     const scenario = process.argv[3];
+    if (scenario === 'schedule-owners' || scenario === 'schedule-rekey') {
+      ctx.config.agents.entries = { alice: { workspace: root + '/alice' }, bob: { workspace: root + '/bob' } };
+      const id = 'schedules-task';
+      const run = async (targetAgentId, source = ctx.source) => {
+        const active = { ...ctx, targetAgentId, source, overwrite: true };
+        return applyItems(active, await provider.plan(active), id);
+      };
+      const key = await resolveCronStorePathAsync();
+      assert.equal((await run('alice')).summary.errors, 0);
+      const store = await loadCronStore(key);
+      const alice = store.jobs[0];
+      if (scenario === 'schedule-rekey') {
+        const scopedId = alice.id;
+        alice.id = 'vivicloud-' + digest('once').slice(0, 32);
+        alice.state.lastRunAtMs = Date.now() - 60000;
+        const description = alice.description;
+        const { scope, ...withoutScope } = JSON.parse(description);
+        alice.description = JSON.stringify(withoutScope);
+        await saveCronStore(key, store);
+        const unverified = await run('alice');
+        assert.equal(unverified.summary.conflicts, 1);
+        assert.match(unverified.items[0].reason, /前版任务缺少可核实的来源/);
+        assert.equal((await loadCronStore(key)).jobs.length, 1);
+        alice.description = description;
+        await saveCronStore(key, store);
+        const active = { ...ctx, targetAgentId: 'alice' };
+        assert.equal(item(await provider.plan(active), id).status, 'conflict');
+        assert.equal((await run('alice')).summary.errors, 0);
+        const result = await loadCronStore(key);
+        assert.equal(result.jobs.length, 1);
+        assert.equal(result.jobs[0].id, scopedId);
+        assert.equal(result.jobs[0].state.lastRunAtMs, alice.state.lastRunAtMs);
+        return;
+      }
+      assert.equal((await run('bob')).summary.errors, 0);
+      const otherSource = root + '/other-source';
+      await fs.cp(ctx.source, otherSource, {recursive:true});
+      assert.equal((await run('bob', otherSource)).summary.errors, 0);
+      const all = await loadCronStore(key);
+      assert.equal(all.jobs.length, 3);
+      assert.equal(new Set(all.jobs.map((j) => j.id)).size, 3);
+      assert.deepEqual(all.jobs.find((j) => j.id === alice.id), alice);
+      for (const field of ['agentId', 'scope', 'source', 'id']) {
+        const saved = structuredClone(alice);
+        if (field === 'agentId') saved.agentId = 'bob';
+        else saved.description = JSON.stringify({ ...JSON.parse(saved.description), [field]: 'other' });
+        all.jobs[all.jobs.findIndex((j) => j.id === alice.id)] = saved;
+        await saveCronStore(key, all);
+        const conflict = await run('alice');
+        assert.equal(conflict.summary.conflicts, 1, field);
+        assert.match(conflict.items[0].reason, /来源或目标助手不符/);
+        assert.deepEqual((await loadCronStore(key)).jobs.find((j) => j.id === alice.id), saved);
+      }
+      return;
+    }
+    if (scenario === 'pricing') {
+      const { calculateUsageCost } = await import('@openclaw/ai');
+      const file = ctx.source + '/config.json';
+      const cfg = JSON.parse(await fs.readFile(file));
+      ctx.includeSecrets = false;
+      async function check(chat, background, costs, pricing = {}) {
+        cfg.models = { chat: { provider:'openai-compatible', ...chat }, background: { provider:'openai-compatible', ...background } };
+        cfg.pricing = pricing;
+        await fs.writeFile(file, JSON.stringify(cfg));
+        ctx.config = current();
+        const plan = await provider.plan(ctx);
+        const result = await applyItems(ctx, plan, 'config-chat', 'config-background');
+        assert.equal(result.summary.errors + result.summary.conflicts, 0, JSON.stringify(result.items));
+        const providers = current().models.providers;
+        for (const [i, slot] of ['chat', 'background'].entries()) {
+          const model = cfg.models[slot];
+          const route = providers['vivic-' + slot + '-' + digest(model.baseUrl).slice(0,12)];
+          const cost = route.models.find((m) => m.id === model.model).cost;
+          if (!costs[i]) { assert.equal(cost, undefined); continue; }
+          const { input, output, cacheRead } = costs[i];
+          assert.deepEqual(cost, { input, output, cacheRead, cacheWrite:input });
+          assert.equal(calculateUsageCost({input:1e6, output:1e6}, cost).total, input + output);
+          const mixed = calculateUsageCost({input:500000, cacheRead:400000, cacheWrite:100000, output:1e6}, cost).total;
+          assert(Math.abs(mixed - (0.6 * input + 0.4 * cacheRead + output)) < 1e-10);
+        }
+        return plan;
+      }
+      const openai = { baseUrl:'https://api.openai.com/v1', preset:'deepseek' };
+      const deepseek = { baseUrl:'https://api.deepseek.com', preset:'openai' };
+      await check({ ...openai, model:'gpt-4o-mini' }, { ...deepseek, model:'deepseek-flash' },
+        [{input:0.15,output:0.6,cacheRead:0.075},{input:0.3,output:1.2,cacheRead:0.006}]);
+      // A real pre-R4 receipt signed this model without a built-in price.
+      const receipts = stateDir + '/vivic-migrate/receipts';
+      const receiptFile = receipts + '/' + (await fs.readdir(receipts))[0];
+      const prior = JSON.parse(await fs.readFile(receiptFile));
+      const ref = prior.modelSlots.chat.ref;
+      const oldDefinition = { api:'openai-completions', baseUrl:openai.baseUrl,
+        models:[{ id:'gpt-4o-mini', name:'gpt-4o-mini' }] };
+      prior['config-chat'] = prior.modelSlots.chat.catalog[ref] = digest([oldDefinition, ref]);
+      await fs.writeFile(receiptFile, JSON.stringify(prior));
+      await mutateConfigFile({base:'source', afterWrite:{mode:'auto'}, mutate(draft) {
+        delete draft.models.providers[ref.split('/')[0]].models[0].cost;
+      }});
+      ctx.config = current();
+      assert.equal(item(await provider.plan(ctx), 'config-chat').status, 'conflict');
+      const confirm = {...ctx, overwrite:true};
+      assert.equal((await applyItems(confirm, await provider.plan(confirm), 'config-chat')).summary.errors, 0);
+      assert.equal(current().models.providers[ref.split('/')[0]].models[0].cost.input, 0.15);
+      await check({ ...openai, model:'gpt-4.1-mini-2025-04-14' }, { ...deepseek, model:'deepseek-v4-pro' },
+        [{input:0.4,output:1.6,cacheRead:0.1},{input:1.32,output:3.96,cacheRead:0.044}]);
+      await check({ ...openai, model:'gpt-4o-mini-2024-07-18' }, { ...deepseek, model:'gpt-4o-mini' },
+        [{input:2,output:3,cacheRead:2},null], { 'gpt-4o-mini-2024-07-18': { input:2,output:3 } });
+      await check({ ...openai, model:'gpt-4.1-mini' },
+        { baseUrl:'https://other.invalid/v1', preset:'openai', model:'gpt-4o-mini' },
+        [{input:0.4,output:1.6,cacheRead:0.1},null]);
+      cfg.pricing = { 'gpt-4.1-mini': {currency:'CNY',input:0.5,output:2} };
+      cfg.models.chat.apiKey = 'not-for-export';
+      await fs.writeFile(file, JSON.stringify(cfg));
+      const cny = await provider.plan({...ctx,includeSecrets:true,overwrite:true});
+      for (const id of ['config-chat','secret-chat']) {
+        assert.equal(item(cny,id).status, 'skipped');
+        assert.match(item(cny,id).message, /人民币.*美元.*手动配置/);
+      }
+      return;
+    }
     if (scenario === 'read-only') {
       const db = new DatabaseSync(ctx.source + '/vivicloud.db');
       try { db.exec("UPDATE schedules SET prompt='给团队发信并写入文件' WHERE id='once'"); } finally { db.close(); }
@@ -172,12 +292,12 @@ await runWithLocalStateOwner({
       const receipts = stateDir + '/vivic-migrate/receipts';
       const file = receipts + '/' + (await fs.readdir(receipts))[0];
       const done = JSON.parse(await fs.readFile(file));
-      delete done['schedules-remind'];
-      delete done.schedules.remind;
+      delete done['schedules-task'];
+      delete done.schedules.task;
       await fs.writeFile(file, JSON.stringify(done));
-      const recovered = await applyItems({ ...durable, config: current() }, plan, 'schedules-remind');
+      const recovered = await applyItems({ ...durable, config: current() }, plan, 'schedules-task');
       assert.equal(recovered.items[0].deferredCompletion, true);
-      assert.equal(JSON.parse(await fs.readFile(file)).schedules.remind[0].id, 'daily');
+      assert.equal(JSON.parse(await fs.readFile(file)).schedules.task[0].id, 'once');
       return;
     }
     if (scenario === 'explicit-agent') {
@@ -186,7 +306,7 @@ await runWithLocalStateOwner({
       const plan = await provider.plan(ctx);
       assert.equal(plan.target, root + '/bob');
       assert.equal(plan.metadata.agentDir, stateDir + '/agents/bob/agent');
-      assert.equal((await applyItems(ctx, plan, 'memories', 'schedules-remind')).summary.errors, 0);
+      assert.equal((await applyItems(ctx, plan, 'memories', 'schedules-task')).summary.errors, 0);
       assert((await fs.stat(root + '/bob/memory/imports/vivicloud/permanent.md')).isFile());
       assert.equal((await loadCronStore(await resolveCronStorePathAsync())).jobs[0].agentId, 'bob');
       await assert.rejects(fs.stat(root + '/alice'), { code: 'ENOENT' });
@@ -231,32 +351,34 @@ await runWithLocalStateOwner({
     }
     if (scenario === 'deleted-schedules' || scenario === 'legacy-deleted') {
       const id = 'schedules-remind';
-      const imported = await applyItems(ctx, await provider.plan(ctx), id);
+      // Construct a pre-R4 reminder and its actual legacy identity. New
+      // imports never create this model-backed reminder.
+      const imported = await applyItems(ctx, await provider.plan(ctx), 'backup');
       assert.equal(imported.summary.errors, 0);
       const receipts = stateDir + '/vivic-migrate/receipts';
       const receiptFile = receipts + '/' + (await fs.readdir(receipts))[0];
       const receipt = JSON.parse(await fs.readFile(receiptFile));
-      assert.equal(receipt.schedules.remind[0].id, 'daily');
       const key = await resolveCronStorePathAsync();
       const store = await loadCronStore(key);
-      assert.equal(receipt.schedules.remind[0].source, JSON.parse(store.jobs[0].description).scope);
       const db = new DatabaseSync(ctx.source + '/vivicloud.db');
-      if (scenario === 'legacy-deleted') {
-        const r = db.prepare("SELECT * FROM schedules WHERE id='daily'").get();
-        const legacy = {
-          id: store.jobs[0].id, agentId: 'main', name: r.title,
-          description: JSON.stringify({ source: 'vivicloud', id: 'daily', urgent: true, timezone: 'Pacific/Honolulu' }),
-          enabled: true, createdAtMs: r.created_at, updatedAtMs: r.updated_at,
-          schedule: { kind: 'cron', expr: r.cron, tz: 'Pacific/Honolulu', staggerMs: 0 },
-          deleteAfterRun: false, sessionTarget: 'main', wakeMode: 'now',
-          payload: { kind: 'systemEvent', text: r.prompt }, state: { nextRunAtMs: r.next_run_at },
-        };
-        store.jobs = [legacy];
-        await saveCronStore(key, store);
-        delete receipt.schedules;
-        receipt[id] = digest([legacy]);
-        await fs.writeFile(receiptFile, JSON.stringify(receipt));
-      }
+      const r = db.prepare("SELECT * FROM schedules WHERE id='daily'").get();
+      const scope = digest(ctx.source);
+      const legacy = scenario === 'legacy-deleted';
+      const job = {
+        id: 'vivicloud-' + digest('daily').slice(0, 32), agentId: 'main', name: r.title,
+        description: JSON.stringify({ source: 'vivicloud', ...(!legacy && { scope }), id: 'daily', urgent: true, timezone: 'Pacific/Honolulu' }),
+        enabled: true, createdAtMs: r.created_at, updatedAtMs: r.updated_at,
+        schedule: { kind: 'cron', expr: r.cron, tz: 'Pacific/Honolulu', staggerMs: 0 },
+        deleteAfterRun: false, sessionTarget: 'main', wakeMode: 'now',
+        payload: legacy ? { kind: 'systemEvent', text: r.prompt } : { kind: 'agentTurn', message: r.prompt, toolsAllow: [] },
+        state: { nextRunAtMs: r.next_run_at },
+      };
+      store.jobs = [job];
+      await saveCronStore(key, store);
+      if (!legacy) receipt.schedules = { remind: [{ id: 'daily', source: scope }] };
+      receipt[id] = digest([job]);
+      await fs.writeFile(receiptFile, JSON.stringify(receipt));
+      assert.match(item(await provider.plan(ctx), id).message, /提醒未迁入.*daily.*确认后停用/);
       try { db.exec("DELETE FROM schedules WHERE id='daily'"); } finally { db.close(); }
       const review = await provider.plan(ctx);
       assert.match(item(review, id).reason, /旧版已删除.*daily.*确认后停用/);
@@ -279,13 +401,16 @@ await runWithLocalStateOwner({
     if (scenario === 'reminder-delivery') {
       ctx.config.cron = { failureAlert: { enabled: true, channel: 'slack', to: 'channel:team' } };
       const plan = await provider.plan(ctx);
-      assert.match(item(plan, 'schedules-remind').message, /仅写入主会话.*确认收件人.*daily/);
-      assert.equal((await applyItems(ctx, plan, 'schedules-remind')).summary.errors, 0);
-      const [job] = (await loadCronStore(await resolveCronStorePathAsync())).jobs;
-      assert.equal(job.sessionTarget, 'main');
-      assert.deepEqual(job.payload, { kind: 'agentTurn', message: '提醒内容', toolsAllow: [] });
-      assert.deepEqual(job.delivery, { mode: 'none' });
-      assert.equal(job.failureAlert, false);
+      const reminder = item(plan, 'schedules-remind');
+      assert.match(reminder.message, /提醒未迁入.*调用模型.*手动重建.*daily/);
+      assert.equal(reminder.status, 'skipped');
+      assert.doesNotMatch(JSON.stringify(plan), /提醒内容/);
+      const result = await applyItems(ctx, plan, 'schedules-remind');
+      assert.equal(result.summary.errors, 0);
+      assert.equal((await loadCronStore(await resolveCronStorePathAsync())).jobs.length, 0);
+      const backup = new DatabaseSync(result.metadata.sourceBackup + '/vivicloud.db', {readOnly:true});
+      try { assert.equal(backup.prepare("SELECT prompt FROM schedules WHERE id='daily'").get().prompt, '提醒内容'); }
+      finally { backup.close(); }
       return;
     }
     if (scenario === 'project-schedules' || scenario === 'delivery') {
@@ -346,7 +471,10 @@ await runWithLocalStateOwner({
       return;
     }
     if (scenario === 'reschedule') {
-      const id = 'schedules-remind';
+      const id = 'schedules-task';
+      const initial = new DatabaseSync(ctx.source + '/vivicloud.db');
+      try { initial.exec("UPDATE schedules SET kind='task' WHERE id='daily'; UPDATE schedules SET enabled=0 WHERE id='once'"); }
+      finally { initial.close(); }
       const first = await provider.plan(ctx);
       assert.equal((await applyItems(ctx, first, id)).summary.errors, 0);
       const key = await resolveCronStorePathAsync();
@@ -405,16 +533,8 @@ await runWithLocalStateOwner({
     assert(!indexed.some((p) => p.includes('expired-memories') || p.endsWith('/past.md')));
     const check = async () => {
       const store = await loadCronStore(await resolveCronStorePathAsync());
-      assert.equal(store.jobs.length, 2);
-      const reminder = store.jobs.find((job) => job.name === '每天提醒');
-      assert.deepEqual(reminder.schedule, {
-        kind: 'cron',
-        expr: '0 8 * * *',
-        tz: 'Pacific/Honolulu',
-        staggerMs: 0,
-      });
-      assert.equal(JSON.parse(reminder.description).urgent, true);
-      assert.equal(reminder.payload.message, '提醒内容');
+      assert.equal(store.jobs.length, 1);
+      assert(!store.jobs.some((job) => job.name === '每天提醒'));
       assert.equal(store.jobs.find((job) => job.schedule.kind === 'at').payload.message, '任务内容');
       const stores = pluginStores({
         openKeyedStoreV2: (options) =>

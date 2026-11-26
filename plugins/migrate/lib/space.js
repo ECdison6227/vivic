@@ -549,7 +549,7 @@ export async function writeCards(rows, ctx, checkpoint, revisions) {
   return changed;
 }
 
-export async function spaceJob(add, { data, config }, ctx, now, load = spaceModule, done = {}) {
+export async function spaceJob(add, { data, config, callerRestrictedTaskIds }, ctx, now, load = spaceModule, done = {}) {
   const zone = validZone(config?.timezone) ? config.timezone : undefined;
 
   const meta = new Map(data.card_meta.map((row) => [row.id, row]));
@@ -580,7 +580,12 @@ export async function spaceJob(add, { data, config }, ctx, now, load = spaceModu
       failures.push({ id, reason: '旧版卡片数据格式无法解析' });
     }
   }
-  for (const r of data.cards.filter(visible))
+  // The old client API checks the task's caller by card id (including card_meta).
+  const privateIds = new Set((callerRestrictedTaskIds ?? data.tasks.filter((t) => t.caller).map((t) => t.id))
+    .map((id) => 'task:' + id));
+  const restricted = new Set([...data.cards, ...data.card_meta].map((r) => r.id).filter((id) => privateIds.has(id)));
+  for (const t of data.tasks) if (t.caller) restricted.add('task:' + t.id);
+  for (const r of data.cards.filter((r) => visible(r) && !restricted.has(r.id)))
     card(r, r.id, () => ({
       kind: r.kind, title: r.title, ...(r.icon && { icon: r.icon }),
       blocks: JSON.parse(r.blocks),
@@ -598,7 +603,7 @@ export async function spaceJob(add, { data, config }, ctx, now, load = spaceModu
       origin: { app: 'core', ref: p.id }, feedTime: panelTime - i,
     }));
   }
-  for (const t of data.tasks.filter(visible)) {
+  for (const t of data.tasks.filter((t) => visible(t) && !t.caller)) {
     const id = 'task:' + t.id;
     card(t, id, () => {
       const c = JSON.parse(t.card), m = meta.get(id);
@@ -607,7 +612,7 @@ export async function spaceJob(add, { data, config }, ctx, now, load = spaceModu
         kind: 'task', title: c.title, blocks: c.blocks, ...(c.type && { type: c.type, data: c.data ?? null }),
         pinned: false, saved: false,
         status: expiresAt && expiresAt <= now && !m?.pinned && !m?.saved ? 'archived' : 'active',
-        expiresAt, origin: { app: t.caller ? 'client' : 'core', ref: t.caller_ref ?? t.id },
+        expiresAt, origin: { app: 'core', ref: t.caller_ref ?? t.id },
       };
     });
   }
@@ -618,7 +623,7 @@ export async function spaceJob(add, { data, config }, ctx, now, load = spaceModu
     ...data.tasks.filter((r) => !visible(r)).map((r) => 'task:' + r.id),
   ]);
   const ids = new Set(revisions.keys());
-  const unmatched = data.card_meta.filter((m) => !ids.has(m.id) && !projectIds.has(m.id)).length;
+  const unmatched = data.card_meta.filter((m) => !ids.has(m.id) && !projectIds.has(m.id) && !restricted.has(m.id)).length;
   let message =
     '卡片 ' +
     data.cards.length +
@@ -630,6 +635,8 @@ export async function spaceJob(add, { data, config }, ctx, now, load = spaceModu
     data.card_meta.length +
     ' 条' +
     (projectIds.size ? `，其中 ${projectIds.size} 张项目卡片（含面板、任务结果卡及回收站项目）和对应设置仅备份，大屏无法保留项目访问范围` : '') +
+    (restricted.size ? '。以下任务结果卡及设置仅备份，新大屏无法保留旧版的调用方访问限制：' +
+      [...restricted].join('、') + '。如果前版已经迁入，请按这些编号从大屏手动移除' : '') +
     (unmatched ? '，其中 ' + unmatched + ' 条没有对应卡片，仅备份' : '');
   const tracking = trackRecords(done, 'cards', revisions, '请在新大屏核对并手动勾选、编辑或删除对应卡片。');
   const failureNotes = () => failures.map(({ id, reason }) =>
@@ -649,7 +656,7 @@ export async function spaceJob(add, { data, config }, ctx, now, load = spaceModu
       const reason = message + '。卡片仅备份，请安装 Vivic Space 0.1.1 或兼容新版再迁移。缺少接口：' +
         missing.join('、') + failureNotes() + tracking.notes;
       add('cards', 'workspace', reason, [], 0, undefined, {
-        status: 'error', reason, details: { failedCardIds: failures.map((f) => f.id) },
+        status: 'error', reason, details: { failedCardIds: failures.map((f) => f.id), requiresSourceBackup: true },
       });
       return;
     }
@@ -675,6 +682,7 @@ export async function spaceJob(add, { data, config }, ctx, now, load = spaceModu
       await saveReceipt();
     }, revisions), {
     baseline: converted.map((r) => [r.id, revisions.get(r.id)]),
-    details: { targetRevision: digest([...revisions]), failedCardIds: failures.map((f) => f.id) },
+    details: { targetRevision: digest([...revisions]), failedCardIds: failures.map((f) => f.id),
+      ...(restricted.size > 0 && { requiresSourceBackup: true }) },
   });
 }

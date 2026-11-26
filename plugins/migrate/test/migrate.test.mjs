@@ -621,9 +621,9 @@ test('倒计时超范围时用文字保留原截止日，正常日期仍可倒�
 });
 
 for (const [name, scenario] of [
-  ['提醒仅写入主会话，外发收件人待确认且关闭全局告警', 'reminder-delivery'],
+  ['提醒仅备份并列出本地重建方法，调度器和模型均不接收原文', 'reminder-delivery'],
   ['向导暂存阶段零写入，正式阶段备份并登记回执，重试可确认完成', 'wizard'],
-  ['多助手无默认标记时按显式目标写入工作区和提醒', 'explicit-agent'],
+  ['多助手无默认标记时按显式目标写入工作区和任务', 'explicit-agent'],
   ['后台模型在目标助手的覆盖项检查冲突并保留共享默认值', 'utility'],
   ['按回执列出旧版已删除的任务，确认后仅停用同来源任务', 'deleted-schedules'],
   ['旧任务整批回执经备份核实后可确认停用已删除提醒', 'legacy-deleted'],
@@ -885,4 +885,94 @@ for (const [name, scenario] of [
   ['模型重迁按型号追加服务配置，跳过密钥及确认覆盖均保留当前选择', 'model-switch'],
   ['已导入卡片的勾选、编辑和删除逐张提示，仅新增卡片写入大屏', 'card-changes'],
   ['单卡超限或格式错误按编号仅备份，其余卡片和记忆继续迁入', 'card-errors'],
+]) test(name, async (t) => { await runHost(t, scenario); });
+
+test('暂停记忆只备份永久记忆，恢复后可导入，确认后暂停也不会写入检索', async (t) => {
+  const { ctx, targets, provider } = await setup(t);
+  const db = await fixture(ctx.source);
+  const setPaused = db.prepare("INSERT OR REPLACE INTO settings VALUES ('memory.paused',?)");
+  const plan = async () => selected(await provider.plan(ctx), 'memories');
+  try {
+    const before = await plan();
+    setPaused.run('true');
+    assert.equal((await provider.apply(ctx, before)).summary.errors, 1);
+    const paused = await plan();
+    assert.match(paused.items[0].message, /旧版已暂停记忆，1 条永久记忆仅备份.*恢复记忆.*重新迁移/);
+    const report = await provider.apply(ctx, paused);
+    assert.equal(report.summary.errors, 0);
+    const { listMemoryFiles } = await import('openclaw/plugin-sdk/memory-core-host-runtime-files');
+    assert(!(await listMemoryFiles(targets.workspaceDir)).some((p) => p.includes('permanent.md')));
+    const backup = new DatabaseSync(report.metadata.sourceBackup + '/vivicloud.db', {readOnly:true});
+    try { assert.equal(backup.prepare("SELECT content FROM memories WHERE id='permanent'").get().content, '永久记忆'); }
+    finally { backup.close(); }
+    setPaused.run('false');
+    assert.equal((await provider.apply(ctx, await plan())).summary.errors, 0);
+    assert((await listMemoryFiles(targets.workspaceDir)).some((p) => p.endsWith('/permanent.md')));
+    setPaused.run('true');
+    assert.match((await plan()).items[0].message, /已有同编号文件.*手动移出检索范围.*permanent/);
+  } finally { db.close(); }
+});
+
+test('带调用方限制的任务结果卡和设置仅备份，公开结果卡照常迁入', async (t) => {
+  const { ctx, provider } = await setup(t);
+  const db = await fixture(ctx.source);
+  try {
+    db.exec(`
+      ALTER TABLE tasks ADD COLUMN caller TEXT;
+      INSERT INTO tasks SELECT 'public',status,card,created_at,updated_at,NULL FROM tasks WHERE id='result';
+      UPDATE tasks SET caller='app-A',card='private-invalid' WHERE id='result';
+      INSERT INTO tasks VALUES ('copy','done',NULL,1,2,'app-B');
+      UPDATE cards SET id='task:copy' WHERE id='c_1';
+    `);
+  } finally { db.close(); }
+  const { rows, message } = await convertedCards(ctx);
+  assert.match(message, /任务结果卡及设置仅备份.*调用方访问限制/);
+  for (const id of ['task:result', 'task:copy']) {
+    assert(message.includes(id));
+    assert(!rows.some((r) => r.id === id));
+  }
+  assert(rows.some((r) => r.id === 'task:public'));
+  assert(!message.includes('旧版卡片数据格式无法解析'));
+  const onlyRestricted = new DatabaseSync(ctx.source + '/vivicloud.db');
+  try {
+    onlyRestricted.exec("DELETE FROM tasks WHERE id='public'; DELETE FROM panels; DELETE FROM cards WHERE id <> 'task:copy'");
+  } finally { onlyRestricted.close(); }
+  const plan = selected(await provider.plan(ctx), 'cards');
+  assert.equal(plan.items[0].status, 'skipped');
+  const result = await provider.apply(ctx, plan);
+  assert.equal(result.summary.migrated, 0);
+  const backup = new DatabaseSync(result.metadata.sourceBackup + '/vivicloud.db', { readOnly: true });
+  try {
+    assert.equal(backup.prepare("SELECT card FROM tasks WHERE id='result'").get().card, 'private-invalid');
+    assert.equal(backup.prepare("SELECT saved FROM card_meta WHERE id='task:result'").get().saved, 1);
+  } finally { backup.close(); }
+});
+
+test('技能冲突按旧编号列出，其余新增技能当次写入，重试保留用户文件', async (t) => {
+  const { ctx, provider, targets } = await setup(t);
+  (await fixture(ctx.source)).close();
+  const plan = async () => selected(await provider.plan(ctx), 'skills');
+  assert.equal((await provider.apply(ctx, await plan())).summary.errors, 0);
+  const original = targets.workspaceDir + '/skills/vivic-learned-example-org/SKILL.md';
+  await fs.writeFile(original, '用户保留的版本');
+  const db = new DatabaseSync(ctx.source + '/vivicloud.db');
+  try {
+    db.exec("UPDATE recipes SET content='旧版修改' WHERE id='r'; INSERT INTO recipes VALUES ('z-new','last.example','新增','新步骤'),('a-first','example.org','同网站新增','同网站的新步骤')");
+  } finally { db.close(); }
+  const approved = await plan();
+  assert.match(approved.items[0].message, /技能冲突（旧编号：r）/);
+  assert.match(approved.items[0].message, /可新增（旧编号：a-first、z-new）/);
+  const result = await provider.apply({ ...ctx, overwrite: true }, approved);
+  assert.equal(result.summary.conflicts, 1);
+  assert.match(result.items[0].reason, /已写入（旧编号：a-first、z-new）/);
+  assert.match(await fs.readFile(targets.workspaceDir + '/skills/vivic-learned-last-example/SKILL.md', 'utf8'), /新步骤/);
+  assert.match(await fs.readFile(targets.workspaceDir + '/skills/vivic-learned-example-org-' + digest('a-first').slice(0, 12) + '/SKILL.md', 'utf8'), /同网站的新步骤/);
+  assert.equal((await plan()).items[0].status, 'conflict');
+  assert.equal(await fs.readFile(original, 'utf8'), '用户保留的版本');
+});
+
+for (const [name, scenario] of [
+  ['任务编号隔离来源和助手，覆盖仍拒绝其他所有者', 'schedule-owners'],
+  ['旧编号任务经确认后改用所属助手的新编号，只保留一个定时器', 'schedule-rekey'],
+  ['按实际服务和型号计价，宿主读回内置价与覆盖价后计算费用一致', 'pricing'],
 ]) test(name, async (t) => { await runHost(t, scenario); });

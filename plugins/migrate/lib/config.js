@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { digest, fail } from './files.js';
 import { validZone } from './workspace.js';
+import { legacyPrice } from './pricing.js';
 
 const labels = {
   name: '手机配对时显示的名称',
@@ -110,7 +111,7 @@ async function storeSecret(ctx, targets, provider, key, expected, slot, ref) {
     if (
       !route ||
       route.baseUrl !== expected.baseUrl ||
-      !route.models?.some((m) => m.id === expected.models[0].id) ||
+      !route.models?.some((m) => m.id === expected.models[0].id && pricesMatch(m.cost, expected.models[0].cost)) ||
       route.models.some((m) => m.baseUrl && m.baseUrl !== expected.baseUrl)
     )
       fail('模型服务地址尚未迁入或已变更，密钥仍保留在备份中。');
@@ -143,11 +144,22 @@ async function storeSecret(ctx, targets, provider, key, expected, slot, ref) {
 
 // A provider can serve several active models. Preserve its connection settings
 // and every previously configured model when adding a newly seen model id.
-function mergeRoute(route, definition) {
+function pricesMatch(current, wanted) {
+  return !wanted || (!current?.tieredPricing?.length &&
+    Object.entries(wanted).every(([key, rate]) => current?.[key] === rate));
+}
+
+function mergeRoute(route, definition, overwrite) {
   if (!route) return definition;
   if (route.baseUrl !== definition.baseUrl || (route.api && route.api !== definition.api) || !Array.isArray(route.models))
     fail('目标模型服务的连接设置不同，请在新系统手动核对地址和型号。');
-  if (route.models.some((m) => m.id === definition.models[0].id)) return route;
+  const incoming = definition.models[0];
+  const model = route.models.find((m) => m.id === incoming.id);
+  if (model) {
+    if (pricesMatch(model.cost, incoming.cost)) return route;
+    if (model.cost && !overwrite) fail('目标型号已有不同单价，请核对后确认。');
+    return { ...route, models: route.models.map((m) => m === model ? { ...m, cost: incoming.cost } : m) };
+  }
   return { ...route, models: [...route.models, ...definition.models] };
 }
 
@@ -196,7 +208,7 @@ export function configJobs(add, { config }, ctx, targets, done = {}) {
       pending.push('模型设置 ' + slot);
       continue;
     }
-    let provider, definition, ref;
+    let provider, definition, oldDefinition, ref;
     if (
       model.provider === 'openai-compatible' &&
       authorizedEndpoint(model) &&
@@ -217,19 +229,26 @@ export function configJobs(add, { config }, ctx, targets, done = {}) {
           },
         ],
       };
-      const price = config.pricing?.[model.model];
-      if (
-        price &&
-        (price.currency ?? 'USD') === 'USD' &&
-        [price.input, price.output, price.cached_input ?? price.input].every(
-          (value) => Number.isFinite(value) && value >= 0,
-        )
-      ) {
-        definition.models[0].cost = {
-          input: price.input,
-          output: price.output,
-          cacheRead: price.cached_input ?? price.input,
-        };
+      const price = legacyPrice(model, config.pricing ?? {});
+      if (price.currency === 'CNY') {
+        const message = label + ' ' + model.model + ' 的服务设置和密钥仅备份。' + price.reason +
+          (prior ? '\n' + changeNote(prior.ref === ref ? ref + ' 的人民币计价设置' : prior.ref + ' → ' + ref) : '');
+        add('config-' + slot, 'config', message, [ref, 'CNY'], 0, undefined, { details: { requiresSourceBackup: true } });
+        if (model.apiKey) add('secret-' + slot, 'secret', message, ref, 0, undefined, { sensitive: true, details: { requiresSourceBackup: true } });
+        unmappedPrices.delete(model.model);
+        continue;
+      }
+      if (price.cost) {
+        // Pre-R4 receipts omitted built-ins and had no cache-write rate.
+        oldDefinition = structuredClone(definition);
+        if (price.custom) {
+          const { input, output, cacheRead } = price.cost;
+          oldDefinition.models[0].cost = { input, output, cacheRead };
+        }
+        definition.models[0].cost = price.cost;
+        unmappedPrices.delete(model.model);
+      } else if (price.reason) {
+        pending.push(label + ' ' + model.model + '：' + price.reason);
         unmappedPrices.delete(model.model);
       }
       for (const field of Object.keys(model).filter(
@@ -261,19 +280,26 @@ export function configJobs(add, { config }, ctx, targets, done = {}) {
     const revision = digest([definition, ref]);
     const previous = prior?.catalog[ref];
     const switched = prior && prior.ref !== ref;
-    const modified = previous && previous !== revision;
+    const legacyRevision = oldDefinition && digest([oldDefinition, ref]);
+    const targetModel = Array.isArray(route?.models) && route.models.find((m) => m.id === model.model);
+    const repairPrice = !switched && previous && previous === legacyRevision;
+    const differentPrice = targetModel && !pricesMatch(targetModel.cost, definition?.models[0].cost);
+    const modified = previous && previous !== revision && !repairPrice;
     const note = unknown ? label + '的旧回执无法核实原型号，仅备份。请在新系统核对并手动选择。' :
       switched ? changeNote(prior.ref + ' → ' + ref) : modified ? changeNote(ref + ' 的服务设置已修改') : '';
-    const addDefinition = !unknown && !previous && (!switched || definition);
+    const addDefinition = !unknown && ((!previous && (!switched || definition)) || (repairPrice && targetModel));
     const routeConflict = definition && route &&
       (route.baseUrl !== definition.baseUrl || (route.api && route.api !== definition.api) || !Array.isArray(route.models));
     const options = routeConflict
       ? { status: 'conflict', reason: '目标模型服务的连接设置不同，请先在新系统手动核对。' + (note ? '\n' + note : '') }
-      : !definition ? conflict(ctx, selection, runtimeChoice) : {};
+      : differentPrice && (repairPrice || targetModel.cost) && !ctx.overwrite
+        ? { status: 'conflict', reason: '目标型号 ' + model.model + ' 的单价与旧版不同，请核对后确认更新费用设置。' + (note ? '\n' + note : '') }
+        : !definition ? conflict(ctx, selection, runtimeChoice) : {};
     add(
       'config-' + slot, 'config',
       label + ' 1 个（' + (model.model || 'gpt-6-astra') + '）' +
         (definition ? (ctx.includeSecrets && hasKey && !note ? '，密钥迁入成功后才切换模型' : '，仅导入服务设置，保留当前模型') : '') +
+        (repairPrice ? (targetModel ? '。本次核对旧版实际计价' : '。目标型号已移除，旧版单价请手动核对') : '') +
         (note ? '\n' + note : ''),
       [definition, ref], addDefinition,
       async () => {
@@ -283,7 +309,7 @@ export function configJobs(add, { config }, ctx, targets, done = {}) {
           if (definition) {
             draft.models ??= {};
             const providers = (draft.models.providers ??= {});
-            providers[provider] = mergeRoute(providers[provider], definition);
+            providers[provider] = mergeRoute(providers[provider], definition, ctx.overwrite);
           }
           if (model.provider === 'codex-cli') {
             const owner = modelOwner(draft, id, modelSetting(draft, id, key, Boolean(ctx.targetAgentId)));
@@ -293,15 +319,17 @@ export function configJobs(add, { config }, ctx, targets, done = {}) {
           if (!definition) chooseModel(draft, ctx, slot, ref, agentSdk, id);
         }, definition ? 'source' : 'runtime');
         rememberModel(done, slot, ref, revision);
+        if (repairPrice) prior.catalog[ref] = revision;
         return true;
       },
-      { modelRef: ref, details: { modelChange: Boolean(addDefinition && !definition &&
+      { legacyRevision, modelRef: ref, details: { modelChange: Boolean(addDefinition && !definition &&
           (selection[0] !== ref || !isDeepStrictEqual(...runtimeChoice))) }, ...(addDefinition && options) },
     );
     const secretId = 'secret-' + slot;
     if (definition && hasKey) {
       const secretData = [provider, definition, model.apiKey, ref];
-      const secretChanged = done[secretId] && done[secretId] !== digest(secretData);
+      const oldSecretRevision = oldDefinition && digest([provider, oldDefinition, model.apiKey, ref]);
+      const secretChanged = done[secretId] && done[secretId] !== digest(secretData) && done[secretId] !== oldSecretRevision;
       const skip = note || (secretChanged ? changeNote('模型凭据或服务设置已修改') : '');
       const eligible = !skip && !done[secretId] && ctx.includeSecrets;
       add(secretId, 'secret',
@@ -312,7 +340,7 @@ export function configJobs(add, { config }, ctx, targets, done = {}) {
           rememberModel(done, slot, ref, revision);
           return true;
         },
-        { modelRef: ref, sensitive: true, details: { modelChange: Boolean(eligible && selection[0] !== ref) },
+        { legacyRevision: oldSecretRevision, modelRef: ref, sensitive: true, details: { modelChange: Boolean(eligible && selection[0] !== ref) },
           ...(eligible && conflict(ctx, selection)),
           ...(!eligible && { reason: skip || (done[secretId] ? '此凭据已导入。' : '模型密钥需要单独确认。') }) },
       );

@@ -37,7 +37,7 @@ function summary(items) {
 }
 async function collect(source, ctx, targets, done = {}, now = Date.now()) {
   const jobs = new Map();
-  function add(id, kind, message, data, count, write, { baseline, modelRef, ...options } = {}) {
+  function add(id, kind, message, data, count, write, { baseline, modelRef, legacyRevision, ...options } = {}) {
     const item = {
       id,
       kind,
@@ -48,7 +48,7 @@ async function collect(source, ctx, targets, done = {}, now = Date.now()) {
       ...options,
       details: { ...options.details, revision: digest(data) },
     };
-    jobs.set(id, { item, write, baseline, modelRef });
+    jobs.set(id, { item, write, baseline, modelRef, legacyRevision });
   }
   await workspaceJobs(add, source, targets, now, done);
   await scheduleJobs(add, source, ctx, now, done);
@@ -79,7 +79,8 @@ async function restoreLegacyReceipts(done, targets, source) {
   const groups = ['memories', 'meetings', 'conversations', 'cards'].filter((id) => done[id] && !done.records?.[id]);
   const slots = ['chat', 'background'].filter((s) => !done.modelSlots?.[s] && (done['config-' + s] || done['secret-' + s]));
   const schedules = ['task', 'remind'].some((kind) => done['schedules-' + kind] && !done.schedules?.[kind]);
-  if ((!groups.length && !slots.length && !schedules) || !done.backup?.path) return;
+  const skills = done.skills && !done.skillNames;
+  if ((!groups.length && !slots.length && !schedules && !skills) || !done.backup?.path) return;
   const root = path.join(targets.stateDir, 'backups');
   if (!contains(root, done.backup.path)) return;
   const backup = await safePath(targets.stateDir, path.relative(targets.stateDir, done.backup.path));
@@ -88,8 +89,10 @@ async function restoreLegacyReceipts(done, targets, source) {
   const snapshot = await inventory(backup);
   if (schedules) restoreScheduleReceipt(done, snapshot.data.schedules, snapshot.config,
     info.mtimeMs, targets.agentId, digest(source));
-  if (!groups.length && !slots.length) return;
+  if (!groups.length && !slots.length && !skills) return;
   const jobs = await collect(snapshot, { config: {}, source }, {}, {}, info.mtimeMs);
+  if (skills && jobs.get('skills').item.details.revision === done.skills)
+    done.skillNames = Object.fromEntries(jobs.get('skills').baseline);
   for (const group of groups) {
     const job = jobs.get(group);
     if (job?.baseline && job.item.details.revision === done[group])
@@ -97,9 +100,10 @@ async function restoreLegacyReceipts(done, targets, source) {
   }
   for (const slot of slots) {
     const config = jobs.get('config-' + slot), secret = jobs.get('secret-' + slot);
-    if (config?.modelRef && (done['config-' + slot] === config.item.details.revision ||
-        (secret && done['secret-' + slot] === secret.item.details.revision)))
-      rememberModel(done, slot, config.modelRef, config.item.details.revision);
+    const matches = (job, revision) => revision && job &&
+      (job.item.details.revision === revision || job.legacyRevision === revision);
+    if (config?.modelRef && (matches(config, done['config-' + slot]) || matches(secret, done['secret-' + slot])))
+      rememberModel(done, slot, config.modelRef, done['config-' + slot] ?? config.item.details.revision);
   }
 }
 
@@ -145,8 +149,8 @@ function completedItem(item, done, current) {
   if (current && (item.details.revision !== current.details.revision ||
       (item.kind !== 'cron' && item.details.targetRevision !== current.details.targetRevision)))
     return errorItem(item, new MigrationError('来源或目标已变动，请重新预览逐条迁移清单。'));
-  // A source receipt cannot certify the contents of a mutable target schedule.
-  if (item.kind === 'cron' && !(current?.status === 'skipped' && current.details.revision === item.details.revision))
+  // Cron jobs and skill files need a fresh target check even with a source receipt.
+  if (['cron', 'skill'].includes(item.kind) && !(current?.status === 'skipped' && current.details.revision === item.details.revision))
     return item;
   if ((current ?? item).details.modelChange) return item;
   if (['planned', 'conflict'].includes(item.status) && done[item.id] === item.details.revision)
@@ -226,18 +230,20 @@ async function apply(ctx, reviewed, resolveTargets) {
       items.push({ ...item, status: 'skipped', deferredCompletion: true,
         message: backupMessage('这份旧资料已有完整备份', done.backup.skippedRuntimeFiles ?? []) });
     else {
-      if ((item.kind === 'cron' || item.details?.modelChange || done.records?.[item.id] ||
+      if ((['cron', 'skill'].includes(item.kind) || item.details?.modelChange || done.records?.[item.id] ||
           /^(config|secret)-(chat|background)$/.test(item.id)) &&
           item.status === 'planned' && done[item.id] === item.details.revision)
         currentJobs ??= await collect(await inventory(source), { ...ctx, source }, targets, done);
       items.push(completedItem(item, done, item.status === 'planned' ? currentJobs?.get(item.id)?.item : undefined));
     }
   }
-  if (items.some((i) => i.status === 'planned')) {
+  const hasWrites = items.some((i) => i.status === 'planned');
+  const revision = hasWrites || items.some((i) => i.details?.requiresSourceBackup)
+    ? (await backupInventory(source)).revision : undefined;
+  if (hasWrites || (revision && !await hasBackup(targets, done, revision))) {
     ctx.signal?.throwIfAborted();
     // Required even for --item and --no-backup: the CLI backup covers the
     // OpenClaw target, whereas this snapshot protects the entire Vivic source.
-    const { revision } = await backupInventory(source);
     const skippedRuntimeFiles = [];
     try {
       sourceBackup = await backupSource(source, targets.stateDir, skippedRuntimeFiles);
@@ -263,19 +269,21 @@ async function apply(ctx, reviewed, resolveTargets) {
       // before losing its receipt. Reconcile only the exact reviewed definition.
       const alreadyScheduled = item.kind === 'cron' && job?.item.details.targetMatches;
       if (!job || job.item.details.revision !== item.details?.revision ||
-          (!alreadyScheduled && (job.item.details.targetRevision !== item.details?.targetRevision || job.item.status !== 'planned'))) {
+          (!alreadyScheduled && (job.item.details.targetRevision !== item.details?.targetRevision || (job.item.status !== 'planned' && item.kind !== 'skill')))) {
         results.push(errorItem(item, new MigrationError('这项资料或迁移条件在确认后有变动，请重新预览。')));
         continue;
       }
       try {
-        const changed = await job.write(saveReceipt);
-        done[item.id] = item.details.revision;
+        const outcome = await job.write(saveReceipt);
+        const { changed, ...report } = typeof outcome === 'object' ? outcome : { changed: outcome };
+        if (report.status !== 'conflict') done[item.id] = item.details.revision;
         await saveReceipt();
         results.push({
           ...item,
           status: changed ? 'migrated' : 'skipped',
-          ...(!changed && { deferredCompletion: true }),
+          ...(!changed && !report.status && { deferredCompletion: true }),
           message: item.message + (changed ? '。已完成。' : '。已经迁移，跳过。'),
+          ...report,
         });
       } catch (error) {
         results.push(errorItem(item, error));
@@ -320,7 +328,7 @@ export function buildProvider(resolveTargets, runtime) {
     id: 'vivicloud',
     label: '旧版 Vivic',
     deferredApply: { retrySafe: true },
-    description: '搬入记忆、提醒、大屏卡片和个人资料。',
+    description: '搬入记忆、定时任务、大屏卡片和个人资料，备份旧提醒。',
     async detect(ctx) {
       const source = sourcePath(ctx.source);
       const found = Boolean((await stat(path.join(source, 'vivicloud.db')))?.isFile());
