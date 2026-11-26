@@ -1,5 +1,6 @@
-import { useEffect, useReducer } from "react";
+import { useEffect, useReducer, useRef } from "react";
 import { isKnownCoreBlock, type CoreBlock, type CoreCard, type KnownCoreBlock, type MindNode } from "@vivic/contracts";
+import { useScrollEdgeFade } from "@/components/surface/useScrollEdgeFade";
 import { CARD_INNER_HEIGHT } from "./metrics";
 import "./coreCard.css";
 
@@ -151,6 +152,8 @@ function ListBlock({ block }: { block: Extract<KnownCoreBlock, { type: "list" }>
 }
 
 export const CoreCardView = ({ card }: { card: CoreCard }) => {
+  const cardRef = useRef<HTMLDivElement>(null);
+  const scrollFade = useScrollEdgeFade(cardRef, card);
   const timed = card.displayProps.blocks.some(b => isKnownCoreBlock(b) && (b.type === "countdown" || (b.type === "list" && b.items.some(i => i.date))));
   const [, tick] = useReducer((n: number) => n + 1, 0);
   useEffect(() => {
@@ -167,7 +170,7 @@ export const CoreCardView = ({ card }: { card: CoreCard }) => {
   const checkLabel = refreshNotice && (formatRefreshedAt(refreshCheckedAt ?? refreshedAt, "检查失败") ?? "检查失败");
   const reason = card.displayProps.refreshError || (refreshNotice !== "检查失败" ? refreshNotice : null);
   return (
-    <div className="vivic-core-card" style={{ maxHeight: Math.max(56, card.layout.height - CARD_INNER_HEIGHT) }} data-vivic-core-card={card.sourceData.coreId} data-readonly-checklist={card.displayProps.readonlyChecklist || undefined}>
+    <div ref={cardRef} className="vivic-core-card" style={{ maxHeight: Math.max(56, card.layout.height - CARD_INNER_HEIGHT) }} data-vivic-core-card={card.sourceData.coreId} data-readonly-checklist={card.displayProps.readonlyChecklist || undefined} data-scroll-fade={scrollFade}>
       <div className="vivic-core-head">
         <div className="vivic-core-head-main">
           <span className="vivic-core-title">{card.displayProps.title}</span>

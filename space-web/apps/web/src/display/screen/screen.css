@@ -32,14 +32,15 @@
 .screen-canvas .react-flow__renderer { overflow: visible; }
 .screen-canvas .react-flow__pane { cursor: default; }
 .screen-static-node { position: absolute; }
-.space-screen .screen-tile { display: flex; flex-direction: column; padding: 34px 38px; min-width: 0;
-  --surface-radius: 34px; --surface-blur: blur(18px); outline: none;
+.space-screen .screen-tile { display: flex; flex-direction: column; min-width: 0;
+  --surface-radius: 34px; --surface-pad-y: 34px; --surface-pad-x: 38px; padding: var(--surface-pad-y) var(--surface-pad-x);
+  --surface-blur: blur(18px); outline: none;
   transition: transform 240ms cubic-bezier(.2,.8,.2,1), box-shadow 240ms ease; cursor: pointer; }
 .space-screen .vivic-card.ui-surface.screen-tile[data-focused="true"]:not([data-screen-expanded]) { transform: translateY(-2px) scale(1.05);
   box-shadow: 0 20px 54px rgba(20,32,53,.23), 0 0 0 2px rgba(207,229,255,.9), 0 0 44px rgba(160,204,255,.24); }
-.space-screen .screen-tile[data-screen-expanded] { padding: 52px 70px; cursor: default; animation: screen-expand 260ms cubic-bezier(.2,.8,.2,1); }
+.space-screen .screen-tile[data-screen-expanded] { --surface-pad-y: 52px; --surface-pad-x: 70px; cursor: default; animation: screen-expand 260ms cubic-bezier(.2,.8,.2,1); }
 @keyframes screen-expand { from { opacity: .55; transform: scale(.96); } to { opacity: 1; transform: none; } }
-.screen-scene .vivic-core-card { flex: 0 1 auto; min-height: 0; max-height: none !important; font: 400 26px/1.4 var(--vh-font); }
+.screen-scene .vivic-core-card { --scroll-fade-size: 56px; flex: 0 1 auto; min-height: 0; max-height: none !important; font: 400 26px/1.4 var(--vh-font); }
 .screen-scene .vivic-core-card > * { flex: none; }
 .screen-tile:not([data-screen-expanded]) .vivic-core-card { overflow: hidden; }
 .screen-scene .vivic-core-title { font: 500 42px/1.2 var(--vh-serif); letter-spacing: .005em; }
@@ -55,7 +56,7 @@
 .screen-scene .vivic-core-table td { padding: 12px 14px 12px 0; border-top: 1px solid var(--vh-stroke); }
 .screen-scene .vivic-core-track { background: var(--vh-wash); height: 9px; }
 .screen-scene .vivic-core-footer { border-top-color: var(--vh-stroke); padding-top: 12px; }
-.screen-tile[data-screen-expanded] .vivic-core-card { width: 100%; max-width: 1230px; margin: auto; font-size: 36px; }
+.screen-tile[data-screen-expanded] .vivic-core-card { --scroll-fade-size: 68px; width: 100%; max-width: 1230px; margin: auto; font-size: 36px; }
 .screen-tile[data-screen-expanded] .vivic-core-title { font-size: 56px; }
 .screen-tile[data-screen-expanded] .vivic-core-head { margin-bottom: 28px; }
 .screen-tile[data-screen-expanded] .vivic-core-table th, .screen-tile[data-screen-expanded] .vivic-core-muted { font-size: 30px; }
@@ -80,8 +81,9 @@
 
 .screen-layer { position: absolute; top: 0; }
 .screen-cell { display: flex; align-items: center; }
-.screen-layer[data-screen-layer=persistent] .screen-tile { height: 136px; padding: 22px 26px; --surface-radius: 26px; justify-content: center; }
+.screen-layer[data-screen-layer=persistent] .screen-tile { height: 136px; --surface-pad-y: 22px; --surface-pad-x: 26px; --surface-radius: 26px; justify-content: center; }
 /* A rail tile is a glance: the title and one line of what is inside. */
+.screen-scene:not([data-ambient]) .screen-layer[data-screen-layer=persistent] .vivic-core-card { -webkit-mask-image: none; mask-image: none; }
 .screen-layer[data-screen-layer=persistent] .vivic-core-card > :nth-child(n+3) { display: none; }
 .screen-layer[data-screen-layer=persistent] .vivic-core-card > :nth-child(2) { max-height: 1.45em; overflow: hidden; opacity: .78; }
 .screen-layer[data-screen-layer=persistent] .vivic-core-card > :nth-child(2) * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -116,7 +118,7 @@
 .screen-scene[data-ambient]:not([data-rail]) .screen-clock.large { left: 5%; right: 5%; text-align: center; }
 .screen-scene[data-ambient]:not([data-rail]) [data-vivic-layer=orb] { left: 0; width: 100%; }
 /* Ambient cards show their real content and fade out instead of being cut to a title. */
-.screen-scene[data-ambient] .screen-layer[data-screen-layer=persistent] .screen-tile { height: 100%; padding: 30px 36px; justify-content: flex-start; --surface-radius: 32px; }
+.screen-scene[data-ambient] .screen-layer[data-screen-layer=persistent] .screen-tile { height: 100%; --surface-pad-y: 30px; --surface-pad-x: 36px; justify-content: flex-start; --surface-radius: 32px; }
 .screen-scene[data-ambient] .screen-layer[data-screen-layer=persistent] .vivic-core-card > :nth-child(n+3) { display: revert; }
 .screen-scene[data-ambient] .screen-layer[data-screen-layer=persistent] .vivic-core-sentence { display: flex; }
 .screen-scene[data-ambient] .screen-layer[data-screen-layer=persistent] .vivic-core-footer { display: flex; }
@@ -127,9 +129,6 @@
 .screen-scene[data-ambient] .screen-layer[data-screen-layer=persistent] .vivic-core-sentence-runs { font-size: 1.15em; }
 .screen-scene[data-ambient] .screen-layer[data-screen-layer=persistent] .vivic-core-card {
   gap: 10px; font-size: 26px; overflow: hidden;
-}
-.screen-scene[data-ambient] .screen-layer[data-screen-layer=persistent] .screen-tile[data-overflow="true"] .vivic-core-card {
-  -webkit-mask-image: linear-gradient(#000 78%, transparent); mask-image: linear-gradient(#000 78%, transparent);
 }
 .screen-scene[data-ambient] .screen-layer[data-screen-layer=persistent] .vivic-core-title { font-size: 38px; }
 .screen-scene[data-ambient] .screen-layer[data-screen-layer=persistent] .vivic-core-stat-value { font-size: 48px; }

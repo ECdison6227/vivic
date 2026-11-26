@@ -37,49 +37,58 @@ it("updates the idle clock and greeting together at 11:00 without a display even
   }
 });
 
-it("marks ambient persistent cards with data-overflow only when card content actually exceeds height", async () => {
+it("updates scroll edge fade direction as an expanded reading card scrolls from top to bottom", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  let resizeCallback: (() => void) | undefined;
+  const resizeCallbacks: Array<(entries: unknown[]) => void> = [];
   vi.stubGlobal("ResizeObserver", class {
-    constructor(cb: () => void) { resizeCallback = cb; }
+    constructor(cb: (entries: unknown[]) => void) { resizeCallbacks.push(cb); }
     observe() {}
     disconnect() {}
   });
   const node: ScreenNode = {
-    x: 0, y: 0, width: 600, height: 320,
+    x: 0, y: 0, width: 1640, height: 920,
     record: {
-      id: "core-1",
+      id: "core-reading",
       type: "CoreCard",
       variant: "standard",
       sources: [],
-      layout: { x: 0, y: 0, width: 600, height: 320, pinned: true },
+      layout: { x: 0, y: 0, width: 1640, height: 920, pinned: false },
       displayProps: {
-        title: "明天的安排",
+        title: "本周计划",
         kind: "pinned",
-        blocks: [{ type: "list", items: [{ title: "上午10点 数据结构课" }, { title: "晚上8点 健身" }] }],
+        blocks: [{ type: "list", items: [{ title: "整理文档" }, { title: "同步进度" }] }],
       },
-      sourceData: { coreId: "core-1", version: 1 },
-      metadata: { createdAt: "2026-11-24T00:00:00.000Z", updatedAt: "2026-11-24T00:00:00.000Z", aliases: ["明天的安排"] },
+      sourceData: { coreId: "core-reading", version: 1 },
+      metadata: { createdAt: "2026-11-26T00:00:00.000Z", updatedAt: "2026-11-26T00:00:00.000Z", aliases: ["本周计划"] },
     },
   };
   const parent = document.body.appendChild(document.createElement("div"));
   const root = createRoot(parent);
   try {
     await act(async () => root.render(
-      <ScreenCanvas layer="persistent" nodes={[node]} open={vi.fn()} simple left={0} width={600} />,
+      <ScreenCanvas layer="reading" nodes={[node]} open={vi.fn()} simple left={0} width={1640} />,
     ));
-    const tile = parent.querySelector<HTMLElement>(".screen-tile")!;
     const card = parent.querySelector<HTMLElement>(".vivic-core-card")!;
-    expect(tile.dataset.overflow).toBeUndefined();
+    let scrollHeight = 800;
+    let scrollTop = 0;
+    Object.defineProperty(card, "clientHeight", { configurable: true, value: 800 });
+    Object.defineProperty(card, "scrollHeight", { configurable: true, get: () => scrollHeight });
+    Object.defineProperty(card, "scrollTop", { configurable: true, get: () => scrollTop, set: v => { scrollTop = v; } });
 
-    Object.defineProperty(card, "clientHeight", { configurable: true, value: 260 });
-    Object.defineProperty(card, "scrollHeight", { configurable: true, value: 260 });
-    await act(async () => { resizeCallback?.(); });
-    expect(tile.dataset.overflow).toBeUndefined();
+    await act(async () => { for (const cb of resizeCallbacks) cb([]); });
+    expect(card.dataset.scrollFade).toBeUndefined();
 
-    Object.defineProperty(card, "scrollHeight", { configurable: true, value: 420 });
-    await act(async () => { resizeCallback?.(); });
-    expect(tile.dataset.overflow).toBe("true");
+    scrollHeight = 1400;
+    await act(async () => { for (const cb of resizeCallbacks) cb([]); });
+    expect(card.dataset.scrollFade).toBe("bottom");
+
+    scrollTop = 240;
+    await act(async () => { card.dispatchEvent(new Event("scroll")); });
+    expect(card.dataset.scrollFade).toBe("both");
+
+    scrollTop = 600;
+    await act(async () => { card.dispatchEvent(new Event("scroll")); });
+    expect(card.dataset.scrollFade).toBe("top");
   } finally {
     await act(async () => root.unmount());
     parent.remove();
