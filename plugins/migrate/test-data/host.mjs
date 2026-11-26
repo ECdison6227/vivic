@@ -97,71 +97,6 @@ await runWithLocalStateOwner({
       }
       return;
     }
-    if (scenario === 'pricing') {
-      const { calculateUsageCost } = await import('@openclaw/ai');
-      const file = ctx.source + '/config.json';
-      const cfg = JSON.parse(await fs.readFile(file));
-      ctx.includeSecrets = false;
-      async function check(chat, background, costs, pricing = {}) {
-        cfg.models = { chat: { provider:'openai-compatible', ...chat }, background: { provider:'openai-compatible', ...background } };
-        cfg.pricing = pricing;
-        await fs.writeFile(file, JSON.stringify(cfg));
-        ctx.config = current();
-        const plan = await provider.plan(ctx);
-        const result = await applyItems(ctx, plan, 'config-chat', 'config-background');
-        assert.equal(result.summary.errors + result.summary.conflicts, 0, JSON.stringify(result.items));
-        const providers = current().models.providers;
-        for (const [i, slot] of ['chat', 'background'].entries()) {
-          const model = cfg.models[slot];
-          const route = providers['vivic-' + slot + '-' + digest(model.baseUrl).slice(0,12)];
-          const cost = route.models.find((m) => m.id === model.model).cost;
-          if (!costs[i]) { assert.equal(cost, undefined); continue; }
-          const { input, output, cacheRead } = costs[i];
-          assert.deepEqual(cost, { input, output, cacheRead, cacheWrite:input });
-          assert.equal(calculateUsageCost({input:1e6, output:1e6}, cost).total, input + output);
-          const mixed = calculateUsageCost({input:500000, cacheRead:400000, cacheWrite:100000, output:1e6}, cost).total;
-          assert(Math.abs(mixed - (0.6 * input + 0.4 * cacheRead + output)) < 1e-10);
-        }
-        return plan;
-      }
-      const openai = { baseUrl:'https://api.openai.com/v1', preset:'deepseek' };
-      const deepseek = { baseUrl:'https://api.deepseek.com', preset:'openai' };
-      await check({ ...openai, model:'gpt-4o-mini' }, { ...deepseek, model:'deepseek-flash' },
-        [{input:0.15,output:0.6,cacheRead:0.075},{input:0.3,output:1.2,cacheRead:0.006}]);
-      // A real pre-R4 receipt signed this model without a built-in price.
-      const receipts = stateDir + '/vivic-migrate/receipts';
-      const receiptFile = receipts + '/' + (await fs.readdir(receipts))[0];
-      const prior = JSON.parse(await fs.readFile(receiptFile));
-      const ref = prior.modelSlots.chat.ref;
-      const oldDefinition = { api:'openai-completions', baseUrl:openai.baseUrl,
-        models:[{ id:'gpt-4o-mini', name:'gpt-4o-mini' }] };
-      prior['config-chat'] = prior.modelSlots.chat.catalog[ref] = digest([oldDefinition, ref]);
-      await fs.writeFile(receiptFile, JSON.stringify(prior));
-      await mutateConfigFile({base:'source', afterWrite:{mode:'auto'}, mutate(draft) {
-        delete draft.models.providers[ref.split('/')[0]].models[0].cost;
-      }});
-      ctx.config = current();
-      assert.equal(item(await provider.plan(ctx), 'config-chat').status, 'conflict');
-      const confirm = {...ctx, overwrite:true};
-      assert.equal((await applyItems(confirm, await provider.plan(confirm), 'config-chat')).summary.errors, 0);
-      assert.equal(current().models.providers[ref.split('/')[0]].models[0].cost.input, 0.15);
-      await check({ ...openai, model:'gpt-4.1-mini-2025-04-14' }, { ...deepseek, model:'deepseek-v4-pro' },
-        [{input:0.4,output:1.6,cacheRead:0.1},{input:1.32,output:3.96,cacheRead:0.044}]);
-      await check({ ...openai, model:'gpt-4o-mini-2024-07-18' }, { ...deepseek, model:'gpt-4o-mini' },
-        [{input:2,output:3,cacheRead:2},null], { 'gpt-4o-mini-2024-07-18': { input:2,output:3 } });
-      await check({ ...openai, model:'gpt-4.1-mini' },
-        { baseUrl:'https://other.invalid/v1', preset:'openai', model:'gpt-4o-mini' },
-        [{input:0.4,output:1.6,cacheRead:0.1},null]);
-      cfg.pricing = { 'gpt-4.1-mini': {currency:'CNY',input:0.5,output:2} };
-      cfg.models.chat.apiKey = 'not-for-export';
-      await fs.writeFile(file, JSON.stringify(cfg));
-      const cny = await provider.plan({...ctx,includeSecrets:true,overwrite:true});
-      for (const id of ['config-chat','secret-chat']) {
-        assert.equal(item(cny,id).status, 'skipped');
-        assert.match(item(cny,id).message, /人民币.*美元.*手动配置/);
-      }
-      return;
-    }
     if (scenario === 'read-only') {
       const db = new DatabaseSync(ctx.source + '/vivicloud.db');
       try { db.exec("UPDATE schedules SET prompt='给团队发信并写入文件' WHERE id='once'"); } finally { db.close(); }
@@ -171,43 +106,6 @@ await runWithLocalStateOwner({
       const [job] = (await loadCronStore(await resolveCronStorePathAsync())).jobs;
       assert.deepEqual(job.payload.toolsAllow, ['read']);
       assert.equal(job.delivery.mode, 'none');
-      return;
-    }
-    if (scenario === 'model-switch') {
-      const configPath = ctx.source + '/config.json';
-      const original = JSON.parse(await fs.readFile(configPath));
-      const apply = async () => {
-        ctx.config = current();
-        const plan = await provider.plan(ctx);
-        const result = await applyItems(ctx, plan, 'config-chat', 'secret-chat');
-        assert.equal(result.summary.errors, 0, JSON.stringify(result.items));
-        return plan;
-      };
-      await apply();
-      const first = current().agents.defaults.model;
-      const providerId = first.split('/')[0];
-      const modelA = current().models.providers[providerId].models[0];
-      original.models.chat.model = 'second';
-      original.models.chat.apiKey = 'second-secret';
-      await fs.writeFile(configPath, JSON.stringify(original));
-      ctx.overwrite = true;
-      for (const include of [false, true]) {
-        ctx.includeSecrets = include;
-        const plan = await apply();
-        assert.match(item(plan, 'config-chat').message, /旧版有变动，未同步：对话模型.*手动选择/);
-        assert.equal(item(plan, 'secret-chat').status, 'skipped');
-        const cfg = current();
-        assert.equal(cfg.agents.defaults.model, first);
-        assert.deepEqual(cfg.models.providers[providerId].models.map((m) => m.id), ['test-chat','second']);
-        assert.deepEqual(cfg.models.providers[providerId].models[0], modelA);
-        const auth = await loadAuthProfileStoreWithoutExternalProfilesAsync(stateDir + '/agents/main/agent');
-        assert.equal(auth.profiles[providerId + ':vivicloud'].key, 'synthetic-only');
-        assert.doesNotMatch(JSON.stringify(plan), /second-secret|synthetic-only/);
-      }
-      delete original.models.chat;
-      await fs.writeFile(configPath, JSON.stringify(original));
-      assert.match(item(await apply(), 'config-chat').message, /旧版有变动，未同步：对话模型.*test-chat 已从旧版移除/);
-      assert.equal(current().agents.defaults.model, first);
       return;
     }
     if (scenario === 'card-changes' || scenario === 'card-errors') {
@@ -270,11 +168,6 @@ await runWithLocalStateOwner({
       const stagedCtx = { ...ctx, stateDir: root + '/stage/state', reportDir: root + '/stage/state/migration/test',
         configRuntime: { current, mutateConfigFile() { assert.fail('staged config write'); } } };
       await provider.apply(stagedCtx, staged);
-      const withChat = await provider.plan({ ...ctx, includeSecrets: true });
-      assert.match(withChat.warnings.join(' '), /暂存阶段验证新对话模型.*openclaw migrate vivicloud/);
-      const chatStage = { ...withChat, items: withChat.items.map((i) =>
-        i.applyPhase === 'after-promotion' && i.status === 'planned' ? { ...i, status: 'skipped' } : i) };
-      await assert.rejects(provider.apply(stagedCtx, chatStage), /openclaw migrate vivicloud/);
       await assert.rejects(fs.stat(root + '/stage'), { code: 'ENOENT' });
       await assert.rejects(fs.stat(stateDir + '/backups'), { code: 'ENOENT' });
       const durable = { ...ctx, configRuntime: { current, mutateConfigFile } };
@@ -310,43 +203,6 @@ await runWithLocalStateOwner({
       assert((await fs.stat(root + '/bob/memory/imports/vivicloud/permanent.md')).isFile());
       assert.equal((await loadCronStore(await resolveCronStorePathAsync())).jobs[0].agentId, 'bob');
       await assert.rejects(fs.stat(root + '/alice'), { code: 'ENOENT' });
-      return;
-    }
-    if (scenario === 'utility') {
-      await mutateConfigFile({
-        base: 'runtime', afterWrite: { mode: 'auto' },
-        mutate(draft) {
-          draft.agents.defaults.utilityModel = 'other/shared';
-          draft.agents.entries = { main: { utilityModel: { primary: 'other/local', fallbacks: ['other/fallback'] } } };
-        },
-      });
-      ctx.config = current();
-      const id = 'config-background';
-      assert.equal(item(await provider.plan(ctx), id).status, 'conflict');
-      ctx.overwrite = true;
-      assert.equal((await applyItems(ctx, await provider.plan(ctx), id)).summary.errors, 0);
-      const { defaults, entries } = current().agents;
-      assert.equal(defaults.utilityModel, 'other/shared');
-      assert.deepEqual(entries.main.utilityModel, { primary: 'openai/gpt-6-astra', fallbacks: ['other/fallback'] });
-      assert.deepEqual(entries.main.models['openai/gpt-6-astra'].agentRuntime, { id: 'codex' });
-      assert.equal(defaults.models?.['openai/gpt-6-astra'], undefined);
-      const sourceConfig = JSON.parse(await fs.readFile(ctx.source + '/config.json'));
-      sourceConfig.models.background = sourceConfig.models.chat;
-      await fs.writeFile(ctx.source + '/config.json', JSON.stringify(sourceConfig));
-      await mutateConfigFile({
-        base: 'runtime', afterWrite: { mode: 'auto' },
-        mutate(draft) { draft.agents.entries.main.utilityModel = { fallbacks: ['other/fallback'] }; },
-      });
-      ctx.config = current();
-      ctx.overwrite = false;
-      assert.equal(item(await provider.plan(ctx), 'secret-background').status, 'skipped');
-      ctx.overwrite = true;
-      const withKey = await provider.plan(ctx);
-      assert.equal((await applyItems(ctx, withKey, id, 'secret-background')).summary.errors, 0);
-      assert.match(item(withKey, id).message, /旧版有变动，未同步：后台模型/);
-      assert.equal(current().agents.entries.main.utilityModel.primary, undefined);
-      assert.deepEqual(current().agents.entries.main.utilityModel.fallbacks, ['other/fallback']);
-      assert.equal(current().agents.defaults.utilityModel, 'other/shared');
       return;
     }
     if (scenario === 'deleted-schedules' || scenario === 'legacy-deleted') {
@@ -441,35 +297,6 @@ await runWithLocalStateOwner({
       }
       return;
     }
-    if (scenario === 'model') {
-      await mutateConfigFile({
-        base: 'runtime', afterWrite: { mode: 'auto' },
-        mutate(draft) { draft.agents.defaults.model = 'other/working'; },
-      });
-      const skipKey = { ...ctx, config: current(), overwrite: true, includeSecrets: false };
-      const skipped = await provider.plan(skipKey);
-      assert.match(item(skipped, 'config-chat').message, /仅导入服务设置/);
-      assert.equal((await applyItems(skipKey, skipped, 'config-chat', 'secret-chat')).summary.errors, 0);
-      assert.equal(current().agents.defaults.model, 'other/working');
-      assert(Object.values(current().models.providers).some((p) => p.baseUrl === 'https://example.invalid/v1'));
-      const includeKey = { ...skipKey, config: current(), includeSecrets: true };
-      const withKey = await provider.plan(includeKey);
-      assert.equal((await applyItems(includeKey, withKey, 'config-chat')).summary.errors, 0);
-      assert.equal(current().agents.defaults.model, 'other/working');
-      await mutateConfigFile({
-        base: 'runtime', afterWrite: { mode: 'auto' },
-        mutate(draft) { delete draft.models.providers[Object.keys(draft.models.providers)[0]]; },
-      });
-      assert.equal((await applyItems(includeKey, withKey, 'secret-chat')).summary.errors, 1);
-      assert.equal(current().agents.defaults.model, 'other/working');
-      await mutateConfigFile({
-        base: 'runtime', afterWrite: { mode: 'auto' },
-        mutate(draft) { draft.models.providers = includeKey.config.models.providers; },
-      });
-      assert.equal((await applyItems(includeKey, withKey, 'secret-chat')).summary.errors, 0);
-      assert.match(current().agents.defaults.model, /^vivic-chat-.+\/test-chat$/);
-      return;
-    }
     if (scenario === 'reschedule') {
       const id = 'schedules-task';
       const initial = new DatabaseSync(ctx.source + '/vivicloud.db');
@@ -519,8 +346,15 @@ await runWithLocalStateOwner({
       assert.equal((await loadCronStore(key)).jobs[0].enabled, false);
       return;
     }
-    const noSecrets = await provider.plan({ ...ctx, includeSecrets: false });
-    assert.equal(noSecrets.items.find((i) => i.id === 'secret-chat').status, 'skipped');
+    const original = current();
+    const { updateAuthProfileStoreWithLock } = await import('openclaw/plugin-sdk/provider-auth');
+    const agentDir = stateDir + '/agents/main/agent';
+    await updateAuthProfileStoreWithLock({ stateDir, agentDir, updater(store) {
+      store.profiles['existing:owner'] = { provider: 'existing', type: 'api_key', key: 'existing-only' };
+      return true;
+    } });
+    const profilesBefore = await loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
+    assert.equal(profilesBefore.profiles['existing:owner'].key, 'existing-only');
     const plan = await provider.plan(ctx);
     assert.doesNotMatch(JSON.stringify(plan), /synthetic-only|聊天内容|合成用户|encrypted-totp/);
     const result = await provider.apply(ctx, plan);
@@ -550,7 +384,8 @@ await runWithLocalStateOwner({
       assert.equal(version, 7);
       assert.equal(feed.length, 7);
       assert.deepEqual(
-        feed.filter((c) => c.id.startsWith('panel:')).map((c) => [c.title, c.vivicloud.position]),
+        await Promise.all(feed.filter((c) => c.id.startsWith('panel:')).map(async (c) =>
+          [c.title, (await stores.cards.lookup(c.id)).vivicloud.position])),
         [
           ['前面', -1],
           ['后面', 1],
@@ -632,15 +467,13 @@ await runWithLocalStateOwner({
       assert.equal(cards.get('task:result').status, 'archived');
       assert(cards.get('task:result').saved);
       const creds = await loadAuthProfileStoreWithoutExternalProfilesAsync(stateDir + '/agents/main/agent');
-      const provider = current().agents.defaults.model.split('/')[0];
-      assert.equal(creds.profiles[provider + ':vivicloud'].key, 'synthetic-only');
+      assert.deepEqual(creds.profiles, profilesBefore.profiles);
       const config = current();
-      assert.doesNotMatch(JSON.stringify(config), /synthetic-only/);
       assert.equal(config.agents.defaults.userTimezone, 'Pacific/Honolulu');
-      assert.equal(config.agents.defaults.model, provider + '/test-chat');
-      assert.equal(config.agents.defaults.utilityModel, 'openai/gpt-6-astra');
-      assert.equal(config.models.providers[provider].api, 'openai-completions');
-      assert.equal(config.auth.profiles[provider + ':vivicloud'].mode, 'api_key');
+      assert.deepEqual(config.agents.defaults.model, original.agents.defaults.model);
+      assert.deepEqual(config.agents.defaults.utilityModel, original.agents.defaults.utilityModel);
+      assert.deepEqual(config.models, original.models);
+      assert.deepEqual(config.auth, original.auth);
       assert.doesNotMatch(
         await fs.readFile(ctx.reportDir + '/report.json', 'utf8'),
         /synthetic-only|encrypted-totp|聊天内容/,

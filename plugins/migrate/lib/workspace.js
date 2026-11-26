@@ -16,6 +16,20 @@ export function validZone(value) {
   }
 }
 
+// Keep the legacy message itself and any unrelated structured metadata.
+function withoutMemoryChanges(row) {
+  if (row.meta == null) return row;
+  try {
+    const meta = JSON.parse(row.meta);
+    if (meta && typeof meta === 'object' && !Array.isArray(meta)) {
+      if (!Object.hasOwn(meta, 'memory')) return row;
+      delete meta.memory;
+      return { ...row, meta: JSON.stringify(meta) };
+    }
+  } catch { /* Unreadable metadata stays in the source backup. */ }
+  return { ...row, meta: null };
+}
+
 // Daily files are append-only. Stable source ids allow later imports on the
 // same day without replacing edits or duplicating already archived messages.
 async function saveConversations(workspace, threads, messages, zone, tracking, saveReceipt) {
@@ -270,6 +284,8 @@ export async function workspaceJobs(add, source, targets, now, done) {
     ...messages.map((r) => ['消息 ' + r.id, digest(r)]),
   ];
   const conversations = trackRecords(done, 'conversations', conversationEntries, '请对照旧版完整记录，手动补入对应日期的对话归档。');
+  const archivedMessages = source.memoryPaused ? messages.map(withoutMemoryChanges) : messages;
+  const withheld = archivedMessages.filter((row, index) => row !== messages[index]);
   const newConversationCount = conversationEntries.filter(([id]) => conversations.fresh(id)).length;
   add(
     'conversations',
@@ -277,11 +293,13 @@ export async function workspaceJobs(add, source, targets, now, done) {
     `对话 ${threads.length} 个、消息 ${messages.length} 条，按日期归档。` +
       `项目对话（含回收站）及无法确认归属的消息仅备份：${data.threads.length - threads.length} 个对话、${data.messages.length - scoped.length} 条消息，新系统无法保留原访问范围` +
       (scoped.length > messages.length ? `。另有 ${scoped.length - messages.length} 条旧版隐藏的语音记录仅备份` : '') +
+      (withheld.length ? `。旧版已暂停记忆，${withheld.length} 条消息的记忆变更或无法解析的元数据仅备份，聊天正文照常归档` : '') +
+      (withheld.length && done.conversations ? '。如果先前迁入过完整消息，请手动核对旧归档中的记忆变更记录' : '') +
       `。本次新增导入 ${newConversationCount} 条。` + conversations.notes,
     [threads, messages, config.timezone],
     newConversationCount,
-    (saveReceipt) => saveConversations(workspace, threads, messages, config.timezone, conversations, saveReceipt),
-    { baseline: conversationEntries },
+    (saveReceipt) => saveConversations(workspace, threads, archivedMessages, config.timezone, conversations, saveReceipt),
+    { baseline: conversationEntries, ...(withheld.length && { details: { targetRevision: 'paused-memory-metadata' } }) },
   );
   for (const [name, field, label] of [
     ['meetings', 'id', '会议'],
@@ -314,7 +332,7 @@ export async function workspaceJobs(add, source, targets, now, done) {
     r.project_id == null && messageIds.has(r.message_id) && typeof r.id === 'string' && /^[\w-]+$/.test(r.id));
   const excludedCount = data.attachments.length - eligibleAttachments.length;
   const files = new Set(source.attachments.map(({ rel }) => rel));
-  const missing = eligibleAttachments.filter((r) => !files.has(r.id));
+  const missing = data.attachments.filter((r) => !files.has(r.id));
   const attachmentRows = eligibleAttachments.filter((r) => files.has(r.id));
   const allowed = new Set(attachmentRows.flatMap(({ id }) =>
     [id, ...[id + '.thumb', id + '.txt'].filter((name) => !registered.has(name))]));
@@ -324,7 +342,7 @@ export async function workspaceJobs(add, source, targets, now, done) {
     'attachments',
     'file',
     '附件 ' + attachmentRows.length + ' 条登记、' + attachments.length + ' 个文件' +
-      (missing.length ? `，${missing.length} 条原件缺失，登记及衍生文件仅备份（旧编号：${missing.map((r) => r.id).join('、')}）` : '') +
+      (missing.length ? `，${missing.length} 条原件缺失，整包备份需补齐原件（旧编号：${missing.map((r) => r.id).join('、')}）` : '') +
       (excludedCount ? `，另有 ${excludedCount} 条项目、未迁消息或归属不明的附件仅备份` : '') +
       (leftover ? `。${leftover} 个文件没有合格登记或可确认的归属，仅备份` : ''),
     [attachments, attachmentRows, missing.map((r) => r.id)],

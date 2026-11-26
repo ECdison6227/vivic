@@ -6,6 +6,6 @@
   "files": ["index.js", "lib", "openclaw.plugin.json", "README.md"],
   "engines": { "node": ">=24" },
   "openclaw": { "extensions": ["./index.js"], "compat": { "minGatewayVersion": "2026.11.7" } },
-  "peerDependencies": { "openclaw": ">=2026.11.7", "@vivic/openclaw-space": "^0.1.1" },
+  "peerDependencies": { "openclaw": ">=2026.11.7", "@vivic/openclaw-space": "^0.1.2" },
   "scripts": { "test": "node --test" }
 }

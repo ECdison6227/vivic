@@ -534,7 +534,7 @@ export async function writeCards(rows, ctx, checkpoint, revisions) {
   let version = view.feed().version,
     changed = false;
   for (const row of rows) {
-    const old = view.get(row.id);
+    const old = await cards.lookup(row.id);
     const sourceRevision = revisions?.get(row.id);
     if (old) {
       if (!old.vivicloud || old.vivicloud.sourceRevision !== sourceRevision)
@@ -647,13 +647,13 @@ export async function spaceJob(add, { data, config, callerRestrictedTaskIds }, c
     'timestamps.js': ['checkCardTimes', 'isTimestamp'],
     'todo-markdown.js': ['splitChecklistSource'],
     'storage.js': ['pluginStores'],
-    'cards.js': ['openCards'],
+    'cards.js': ['openCards', 'deletionRecord'],
   };
   for (const [file, names] of rows.length ? Object.entries(required) : []) {
     const api = await load(file).catch(() => ({}));
     const missing = names.filter((name) => typeof api[name] !== 'function');
     if (missing.length) {
-      const reason = message + '。卡片仅备份，请安装 Vivic Space 0.1.1 或兼容新版再迁移。缺少接口：' +
+      const reason = message + '。卡片仅备份，请安装 Vivic Space 0.1.2 或兼容新版再迁移。缺少接口：' +
         missing.join('、') + failureNotes() + tracking.notes;
       add('cards', 'workspace', reason, [], 0, undefined, {
         status: 'error', reason, details: { failedCardIds: failures.map((f) => f.id), requiresSourceBackup: true },

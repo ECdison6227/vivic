@@ -184,7 +184,11 @@ async function runHost(t, scenario = 'full') {
   await fs.mkdir(root + '/tmp');
   await fs.writeFile(
     ctx.stateDir + '/openclaw.json',
-    JSON.stringify({ agents: { defaults: { workspace: targets.workspaceDir } } }),
+    JSON.stringify(scenario === 'full' ? {
+      agents: { defaults: { workspace: targets.workspaceDir, model: 'existing/chat', utilityModel: 'existing/utility' } },
+      models: { providers: { existing: { baseUrl: 'https://target.invalid/v1', api: 'openai-completions',
+        models: [{ id: 'chat', name: 'chat', cost: { input: 5, output: 8, cacheRead: 2, cacheWrite: 3 } }] } } },
+    } : { agents: { defaults: { workspace: targets.workspaceDir } } }),
   );
   const run = spawnSync(process.execPath, [path.join(plugin, 'test-data/host.mjs'), root, scenario], {
     env: {
@@ -202,7 +206,7 @@ async function runHost(t, scenario = 'full') {
   return { root, ctx, targets };
 }
 
-test('从注册入口迁入后，从实际模型凭据、定时任务和大屏存储读回', async (t) => {
+test('从注册入口迁入时区、定时任务和大屏资料，保留目标模型、价格和凭据', async (t) => {
   const { ctx, targets } = await runHost(t);
   const files = (await walk(targets.workspaceDir)).map((row) => row.rel);
   assert(files.includes('skills/vivic-learned-example-org/SKILL.md'));
@@ -264,19 +268,24 @@ test('整包备份失败时，所有迁入项目都保持未写入', async (t) =
   await assert.rejects(fs.stat(targets.workspaceDir), { code: 'ENOENT' });
 });
 
-test('现有模型设置冲突在确认前显示，未选凭据的计划不带密钥', async (t) => {
+test('模型设置只列服务名和型号，包含密钥或确认覆盖也只迁时区', async (t) => {
   const { ctx, provider } = await setup(t);
   (await fixture(ctx.source)).close();
-  ctx.config = { agents: { defaults: { model: '其他服务/模型', userTimezone: 'UTC' } } };
-  const plan = await provider.plan(ctx);
-  assert.equal(plan.items.find((i) => i.id === 'config-chat').status, 'planned');
-  const withKey = await provider.plan({ ...ctx, includeSecrets: true });
-  assert.equal(withKey.items.find((i) => i.id === 'secret-chat').status, 'conflict');
-  assert.equal(plan.items.find((i) => i.id === 'config-timezone').status, 'conflict');
-  assert.equal(plan.items.find((i) => i.id === 'secret-chat').status, 'skipped');
-  assert(!JSON.stringify(plan).includes('synthetic-only'));
-  const override = await provider.plan({ ...ctx, overwrite: true });
-  assert.equal(override.summary.conflicts, 0);
+  const file = ctx.source + '/config.json';
+  const old = JSON.parse(await fs.readFile(file));
+  old.models.chat.baseUrl = 'https://user:private-auth@host.example:9000/path-secret?key=query-secret#fragment-secret';
+  old.pricing = { 'test-chat': { input: 789123 } };
+  await fs.writeFile(file, JSON.stringify(old));
+  ctx.config = { agents: { defaults: { model: 'other/chat', utilityModel: 'other/utility', userTimezone: 'UTC' } } };
+  for (const flags of [{}, { includeSecrets: true, overwrite: true }]) {
+    const plan = await provider.plan({ ...ctx, ...flags });
+    const notice = plan.items.find((i) => i.id === 'manual-models');
+    assert.equal(notice.message, '模型设置不搬，请在安装向导里重新选择模型；旧版的服务地址和型号如下：host.example:9000（test-chat）、Codex CLI（gpt-6-astra）');
+    assert.equal(notice.status, 'skipped');
+    assert.deepEqual(plan.items.filter((i) => ['secret', 'config'].includes(i.kind)).map((i) => i.id), ['config-timezone']);
+    assert.equal(plan.items.find((i) => i.id === 'config-timezone').status, flags.overwrite ? 'planned' : 'conflict');
+    assert.doesNotMatch(JSON.stringify(plan), /synthetic-only|private-auth|path-secret|query-secret|fragment-secret|789123/);
+  }
 });
 
 test('旧待办卡和含清单面板转为 Space 新结构后读回一致，搬两次不重复', async (t) => {
@@ -386,8 +395,8 @@ test('旧待办卡和含清单面板转为 Space 新结构后读回一致，搬�
   );
   assert.equal(rich.blocks[1].text, '周五前汇总');
   assert.equal(rich.data.record.displayProps.blocks, undefined);
-  assert(rich.vivicloud.unmapped.some((u) => u.field === 'data.record.displayProps.blocks'));
-  assert(rich.vivicloud.unmapped.some((u) => u.field === 'blocks[0].title'));
+  assert(stores.cards.lookup(rich.id).vivicloud.unmapped.some((u) => u.field === 'data.record.displayProps.blocks'));
+  assert(stores.cards.lookup(rich.id).vivicloud.unmapped.some((u) => u.field === 'blocks[0].title'));
   assert.deepEqual(stores.cards.lookup('c_todo').blocks, [{ type: 'text', text: '周五前汇总' }]);
 
   // Legacy blocks-only TodoCard.
@@ -524,10 +533,6 @@ test('没有明确收件人的定时任务关闭自动投递', async (t) => {
   await runHost(t, 'delivery');
 });
 
-test('跳过或单独排除密钥时仅迁服务，凭据写入成功后才切换模型', async (t) => {
-  await runHost(t, 'model');
-});
-
 test('待办勾选项与说明分开显示，无法转换的原文记入卡片', async (t) => {
   const { ctx } = await setup(t);
   const db = await fixture(ctx.source);
@@ -624,7 +629,6 @@ for (const [name, scenario] of [
   ['提醒仅备份并列出本地重建方法，调度器和模型均不接收原文', 'reminder-delivery'],
   ['向导暂存阶段零写入，正式阶段备份并登记回执，重试可确认完成', 'wizard'],
   ['多助手无默认标记时按显式目标写入工作区和任务', 'explicit-agent'],
-  ['后台模型在目标助手的覆盖项检查冲突并保留共享默认值', 'utility'],
   ['按回执列出旧版已删除的任务，确认后仅停用同来源任务', 'deleted-schedules'],
   ['旧任务整批回执经备份核实后可确认停用已删除提醒', 'legacy-deleted'],
 ]) {
@@ -742,7 +746,7 @@ test('预览逐项检查大屏接口，缺转换函数时报告升级并保留�
   const { ctx } = await setup(t);
   (await fixture(ctx.source)).close();
   const inventoryData = await inventory(ctx.source);
-  for (const missing of ['blockDate', 'splitChecklistSource', 'openCards']) {
+  for (const missing of ['blockDate', 'splitChecklistSource', 'openCards', 'deletionRecord']) {
     let reported = false;
     const load = async (file) => {
       const api = { ...await import('../../space/lib/' + file) };
@@ -753,7 +757,7 @@ test('预览逐项检查大屏接口，缺转换函数时报告升级并保留�
       reported = true;
       assert.equal(id, 'cards');
       assert.equal(options.status, 'error');
-      assert.match(message, /仅备份.*0\.1\.1/);
+      assert.match(message, /仅备份.*0\.1\.2/);
       assert(message.includes(missing));
       assert.equal(write, undefined);
     }, inventoryData, ctx, Date.now(), load);
@@ -761,7 +765,7 @@ test('预览逐项检查大屏接口，缺转换函数时报告升级并保留�
   }
 });
 
-test('附件原件缺失时逐项列出，仅将原件齐全的登记和文件迁入', async (t) => {
+test('附件原件缺失时预览逐项列出，整包备份失败且不写入目标', async (t) => {
   const { ctx, provider, targets } = await setup(t);
   const db = await fixture(ctx.source);
   db.exec("INSERT INTO attachments VALUES ('lost','附件一','m'),('absent','附件二','m')");
@@ -770,11 +774,10 @@ test('附件原件缺失时逐项列出，仅将原件齐全的登记和文件�
   await fs.writeFile(ctx.source + '/attachments/lost.txt', '仅存提取文本');
   const plan = selected(await provider.plan(ctx), 'attachments');
   assert.match(plan.items[0].message, /1 条登记.*2 条原件缺失.*absent、lost/);
-  const result = await provider.apply(ctx, plan);
-  assert.equal(result.summary.errors, 0);
-  assert.deepEqual(await fs.readdir(targets.workspaceDir + '/attachments'), ['att', 'att.thumb']);
-  assert.deepEqual(JSON.parse(await fs.readFile(targets.workspaceDir + '/vivic-archive/attachments.json')).map((r) => r.id), ['att']);
-  assert.equal(await fs.readFile(result.metadata.sourceBackup + '/attachments/lost.thumb', 'utf8'), '仅存缩略图');
+  await assert.rejects(provider.apply(ctx, plan), /完整备份失败.*3 次.*absent/);
+  assert.deepEqual(await fs.readdir(ctx.stateDir + '/backups'), []);
+  await assert.rejects(fs.stat(ctx.stateDir + '/vivic-migrate'), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(targets.workspaceDir), { code: 'ENOENT' });
 });
 
 test('附件仅复制可见消息登记的原件和衍生文件，清理残留仅备份', async (t) => {
@@ -882,7 +885,6 @@ test('整包备份记录并跳过 Unix 套接字和命名管道，保留服务�
 
 for (const [name, scenario] of [
   ['定时任务只允许读取工具，外发和写操作须重新授权', 'read-only'],
-  ['模型重迁按型号追加服务配置，跳过密钥及确认覆盖均保留当前选择', 'model-switch'],
   ['已导入卡片的勾选、编辑和删除逐张提示，仅新增卡片写入大屏', 'card-changes'],
   ['单卡超限或格式错误按编号仅备份，其余卡片和记忆继续迁入', 'card-errors'],
 ]) test(name, async (t) => { await runHost(t, scenario); });
@@ -974,5 +976,150 @@ test('技能冲突按旧编号列出，其余新增技能当次写入，重试�
 for (const [name, scenario] of [
   ['任务编号隔离来源和助手，覆盖仍拒绝其他所有者', 'schedule-owners'],
   ['旧编号任务经确认后改用所属助手的新编号，只保留一个定时器', 'schedule-rekey'],
-  ['按实际服务和型号计价，宿主读回内置价与覆盖价后计算费用一致', 'pricing'],
 ]) test(name, async (t) => { await runHost(t, scenario); });
+
+test('迁入待办的搬家原文只留内部存储，增量、删除通知和清理记录仅返回同步字段', async (t) => {
+  const { root, ctx } = await setup(t);
+  const db = await fixture(ctx.source);
+  const markdown = '旧版勾选原文\n\n- [x] 签字';
+  db.prepare("UPDATE cards SET data=NULL, blocks=? WHERE id='c_todo'").run(JSON.stringify([{ type:'text', text:markdown }]));
+  db.close();
+  const row = (await convertedCards(ctx)).rows.find((r) => r.id === 'c_todo');
+  assert(row.vivicloud.unmapped.some((field) => field.value === markdown));
+  const stores = await localStores(root + '/space-store');
+  t.after(() => stores.close());
+  stores.cards.register(row.id, { ...row, version: 1 });
+  const events = [];
+  const cards = await openCards(stores.cards, (event) => events.push(event), Date.now);
+  for (const change of [cards.get(row.id), ...cards.feed(0).cards, ...cards.list(0, true).cards]) {
+    assert.equal(change.vivicloud, undefined);
+    assert(!JSON.stringify(change).includes('- [x]'));
+  }
+  const { version } = cards.feed();
+  await cards.write('delete', { id: row.id });
+  const tombstone = { id: row.id, version: version + 1, status: 'deleted' };
+  assert.deepEqual(cards.feed(version).cards, [tombstone]);
+  assert.deepEqual(cards.get(row.id), tombstone);
+  assert.deepEqual(events.at(-1), { card: tombstone });
+  assert.deepEqual(stores.cards.lookup(row.id).vivicloud, row.vivicloud);
+  await cards.sweep(Date.now() + 31 * 86400000);
+  const removed = { id: row.id, version: version + 2 };
+  assert.deepEqual(cards.feed(tombstone.version).removed, [removed]);
+  assert.deepEqual(events.at(-1), { removed });
+});
+
+test('暂停记忆后聊天归档保留正文和卡片引用，消息记忆变更及损坏的元数据只在备份中', async (t) => {
+  const { ctx, targets, provider } = await setup(t);
+  const db = await fixture(ctx.source);
+  t.after(() => db.close());
+  const meta = JSON.stringify({ cards:['c_1'], memory:[{ op:'add', memory:{ content:'仅备份的记忆' } }] });
+  db.prepare("UPDATE messages SET meta=? WHERE id='n'").run(meta);
+  db.prepare("UPDATE messages SET meta=? WHERE id='m'").run('{"memory":"损坏记录"');
+  const plan = async () => selected(await provider.plan(ctx), 'conversations');
+  const before = await plan();
+  db.exec("INSERT INTO settings VALUES ('memory.paused','true')");
+  assert.equal((await provider.apply(ctx, before)).summary.errors, 1);
+  await assert.rejects(fs.stat(targets.workspaceDir), { code:'ENOENT' });
+  const reviewed = await plan();
+  assert.match(reviewed.items[0].message, /暂停记忆，2 条消息.*仅备份.*正文照常归档/);
+  const result = await provider.apply(ctx, reviewed);
+  assert.equal(result.summary.errors, 0);
+  const archive = targets.workspaceDir + '/memory/vivic-archive';
+  const text = (await Promise.all((await fs.readdir(archive)).map((file) => fs.readFile(path.join(archive, file), 'utf8')))).join('\n');
+  for (const value of ['回复内容', '聊天内容', 'c_1']) assert(text.includes(value));
+  assert.doesNotMatch(text, /仅备份的记忆|损坏记录/);
+  const backup = new DatabaseSync(result.metadata.sourceBackup + '/vivicloud.db', { readOnly:true });
+  try { assert.equal(backup.prepare("SELECT meta FROM messages WHERE id='n'").get().meta, meta); }
+  finally { backup.close(); }
+  // When memory is enabled, a new message retains its original metadata.
+  db.exec("UPDATE settings SET value='false' WHERE key='memory.paused'");
+  db.prepare("INSERT INTO messages SELECT 'new',thread_id,role,content,?,created_at FROM messages WHERE id='n'")
+    .run(JSON.stringify({ memory:[{ memory:{ content:'启用后的变更' } }] }));
+  assert.equal((await provider.apply(ctx, await plan())).summary.errors, 0);
+  const updated = (await Promise.all((await fs.readdir(archive)).map((file) => fs.readFile(path.join(archive, file), 'utf8')))).join('\n');
+  assert.match(updated, /启用后的变更/);
+  assert.doesNotMatch(updated, /仅备份的记忆|损坏记录/);
+});
+
+for (const [name, continuous] of [
+  ['只迁时区时备份中途新增附件，重新取完整副本并登记成功那次的摘要', false],
+  ['备份期间持续新增附件，三次失败后没有时区写入、完整备份或回执', true],
+]) test(name, async (t) => {
+  const { ctx, provider } = await setup(t);
+  const db = await fixture(ctx.source);
+  t.after(() => db.close());
+  ctx.configRuntime = { mutateConfigFile({ mutate }) { mutate(ctx.config); } };
+  const plan = selected(await provider.plan(ctx), 'config-timezone');
+  const copyFile = fs.copyFile;
+  let attempts = 0;
+  const mock = t.mock.method(fs.default, 'copyFile', async (from, to, ...options) => {
+    await copyFile(from, to, ...options);
+    if (from !== path.join(ctx.source, 'extra-file')) return;
+    attempts++;
+    if (continuous || attempts === 1) {
+      const id = 'late-' + attempts;
+      await fs.writeFile(path.join(ctx.source, 'attachments', id), '新原件' + attempts);
+      db.prepare('INSERT INTO attachments VALUES (?,?,?)').run(id, '上传中', null);
+    }
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  if (continuous) {
+    await assert.rejects(provider.apply(ctx, plan), /完整备份失败.*3 次.*late-3/);
+    assert.equal(attempts, 3);
+    assert.deepEqual(ctx.config, {});
+    assert.deepEqual(await fs.readdir(ctx.stateDir + '/backups'), []);
+    await assert.rejects(fs.stat(ctx.stateDir + '/vivic-migrate/receipts'), { code:'ENOENT' });
+    return;
+  }
+  const result = await provider.apply(ctx, plan);
+  assert.equal(result.summary.errors, 0);
+  assert.equal(attempts, 2);
+  assert.equal(ctx.config.agents.defaults.userTimezone, 'Pacific/Honolulu');
+  const dest = result.metadata.sourceBackup;
+  assert.deepEqual(await fs.readdir(ctx.stateDir + '/backups'), [path.basename(dest)]);
+  const backup = new DatabaseSync(dest + '/vivicloud.db', { readOnly:true });
+  try { assert(backup.prepare("SELECT id FROM attachments WHERE id='late-1'").get()); }
+  finally { backup.close(); }
+  assert.equal(await fs.readFile(dest + '/attachments/late-1', 'utf8'), '新原件1');
+  const receiptDir = ctx.stateDir + '/vivic-migrate/receipts';
+  const receipt = JSON.parse(await fs.readFile(path.join(receiptDir, (await fs.readdir(receiptDir))[0])));
+  const [backupItem] = selected(await provider.plan(ctx), 'backup').items;
+  assert.equal(backupItem.status, 'skipped');
+  assert.equal(receipt.backup.path, dest);
+  assert.equal(receipt.backup.revision, backupItem.details.revision);
+});
+
+test('附件按登记大小和内容摘要核对，同大小的错误原件也不能完成备份', async (t) => {
+  const { ctx, provider } = await setup(t);
+  const db = await fixture(ctx.source);
+  t.after(() => db.close());
+  const file = ctx.source + '/attachments/att';
+  const expected = await fs.readFile(file);
+  db.exec('ALTER TABLE attachments ADD COLUMN size INTEGER; ALTER TABLE attachments ADD COLUMN sha256 TEXT');
+  db.prepare("UPDATE attachments SET size=?, sha256=? WHERE id='att'").run(expected.length, await fileHash(file));
+  for (const invalid of [Buffer.alloc(expected.length), Buffer.alloc(expected.length + 1)]) {
+    await fs.writeFile(file, invalid);
+    const plan = selected(await provider.plan(ctx), 'backup');
+    await assert.rejects(provider.apply(ctx, plan), /完整备份失败.*3 次.*att/);
+    assert.deepEqual(await fs.readdir(ctx.stateDir + '/backups'), []);
+  }
+  await fs.writeFile(file, expected);
+  const result = await provider.apply(ctx, selected(await provider.plan(ctx), 'backup'));
+  assert.equal(result.summary.migrated, 1);
+  assert.deepEqual(await fs.readFile(result.metadata.sourceBackup + '/attachments/att'), expected);
+});
+
+test('重新执行已确认的备份计划时重新核对来源，旧回执不能掩盖新登记缺少原件', async (t) => {
+  const { ctx, provider } = await setup(t);
+  const db = await fixture(ctx.source);
+  t.after(() => db.close());
+  const plan = selected(await provider.plan(ctx), 'backup');
+  const first = await provider.apply(ctx, plan);
+  assert.equal(first.summary.migrated, 1);
+  db.exec("INSERT INTO attachments VALUES ('missing','上传中',NULL)");
+  const current = await provider.plan(ctx);
+  assert.match(selected(current, 'attachments').items[0].message, /原件缺失.*missing/);
+  await assert.rejects(provider.apply(ctx, plan), /完整备份失败.*3 次.*missing/);
+  assert.deepEqual(await fs.readdir(ctx.stateDir + '/backups'), [path.basename(first.metadata.sourceBackup)]);
+});

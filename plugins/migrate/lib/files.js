@@ -18,6 +18,7 @@ export async function fileHash(file) {
 }
 
 export class MigrationError extends Error {}
+class SourceChanged extends MigrationError {}
 export function fail(message) {
   throw new MigrationError(message);
 }
@@ -77,14 +78,14 @@ export async function readJson(file, fallback) {
 }
 
 export async function readDatabase(file, consume) {
-  if (!(await stat(file))?.isFile()) fail('没有找到可读取的旧数据库。');
+  if (!(await stat(file))?.isFile()) throw new SourceChanged('没有找到可读取的旧数据库。');
   const wal = await stat(file + '-wal');
   const shm = await stat(file + '-shm');
   if ((wal && !wal.isFile()) || (shm && !shm.isFile())) fail('旧数据库的日志文件类型异常。');
   // A sealed WAL-mode snapshot has no sidecars. An ordinary ro connection
   // would create them. A live DB must use the WAL index and SQLite read locks.
   const live = Boolean(wal?.size);
-  if (live && !shm) fail('旧数据库带有写入日志，但缺少对应索引，请使用完整的在线快照。');
+  if (live && !shm) throw new SourceChanged('旧数据库带有写入日志，但缺少对应索引，请使用完整的在线快照。');
   const journal = await stat(file + '-journal');
   if (journal && !journal.isFile()) fail('旧数据库的回滚日志文件类型异常。');
   // A rollback journal may contain recovery data. Let SQLite take its normal
@@ -104,7 +105,7 @@ export async function readDatabase(file, consume) {
         after.size !== before.size ||
         after.mtimeNs !== before.mtimeNs
       )
-        fail('旧资料正在变化，请重新预览。');
+        throw new SourceChanged('旧资料正在变化，请重新预览。');
     }
     return value;
   } finally {
@@ -138,53 +139,116 @@ async function sqliteFile(file, info) {
   }
 }
 
-export const runtimeFile = (info) => info.isSocket() || info.isFIFO();
+const runtimeFile = (info) => info.isSocket() || info.isFIFO();
 
-export async function backupSource(source, stateDir, skippedRuntimeFiles = []) {
+async function backupManifest(source, files) {
+  // Only SQLite's shared-memory index changes as a side effect of reading.
+  // Keep unrelated and attachment files even if their names end in "-shm".
+  const indexed = new Map(files.map(({ rel, info }) => [rel, info]));
+  const entries = [];
+  for (const { rel, info } of files) {
+    if (rel.endsWith('-shm') && !rel.startsWith('attachments' + path.sep)) {
+      const base = rel.slice(0, -4);
+      if (indexed.has(base) && await sqliteFile(path.join(source, base), indexed.get(base))) continue;
+    }
+    entries.push([rel, info.ino, info.mode, info.size, info.mtimeMs, info.ctimeMs]);
+  }
+  return {
+    revision: digest(['verified-attachments-v1', entries]),
+    skippedRuntimeFiles: files.filter(({ info }) => runtimeFile(info)).map(({ rel }) => rel),
+  };
+}
+
+export async function backupInventory(source) {
+  return backupManifest(source, await walk(source));
+}
+
+async function copySnapshot(source, temp, files) {
+  const databases = new Set();
+  for (const { rel, info } of files) {
+    if (!rel.startsWith('attachments' + path.sep) && await sqliteFile(path.join(source, rel), info)) databases.add(rel);
+  }
+  for (const { rel, info } of files) {
+    const from = path.join(source, rel),
+      to = path.join(temp, rel);
+    const base = rel.replace(/-(wal|shm|journal)$/, '');
+    if (base !== rel && databases.has(base)) continue;
+    if (runtimeFile(info)) continue;
+    if (info.isDirectory()) await fs.mkdir(to, { mode: 0o700 });
+    else if (info.isSymbolicLink()) await fs.symlink(await fs.readlink(from), to);
+    else if (databases.has(rel)) {
+      await readDatabase(from, (db) => backup(db, to));
+      // A sealed backup should also open on a read-only volume without
+      // asking the next SQLite reader to create an empty WAL and index.
+      const sealed = new DatabaseSync(to);
+      try {
+        sealed.exec('PRAGMA journal_mode=DELETE');
+      } finally {
+        sealed.close();
+      }
+      await fs.chmod(to, 0o600);
+    } else if (info.isFile()) {
+      await fs.copyFile(from, to);
+      await fs.chmod(to, 0o600 | (info.mode & 0o100));
+    } else fail('旧目录含有不能备份的特殊文件，迁移尚未开始。');
+  }
+}
+
+async function verifyAttachmentOriginals(temp, source) {
+  const rows = await readDatabase(path.join(temp, 'vivicloud.db'), (db) => {
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='attachments'").get()) return [];
+    const columns = db.prepare('PRAGMA table_info(attachments)').all().map((c) => c.name);
+    const fields = ['id', ...['size', 'sha256'].filter((key) => columns.includes(key))];
+    return db.prepare('SELECT ' + fields.join(', ') + ' FROM attachments ORDER BY id').all();
+  });
+  if (!rows.length) return;
+  const copyDir = path.join(temp, 'attachments');
+  const sourceDir = path.join(source, 'attachments');
+  if (!(await stat(copyDir))?.isDirectory())
+    throw new SourceChanged('附件登记与原件不一致，备份中缺少附件目录。');
+  for (const { id, size, sha256 } of rows) {
+    if (typeof id !== 'string' || !/^[\w-]+$/.test(id))
+      fail('完整备份失败，数据库含有无法对应到原件的附件编号。');
+    const mismatch = new SourceChanged('附件登记与原件不一致（旧编号：' + id + '）。');
+    const copy = path.join(copyDir, id);
+    const info = await stat(copy);
+    if (!info?.isFile() || (size != null && info.size !== size)) throw mismatch;
+    // Older schemas lack a checksum. Compare against the original inside
+    // the same before/after inventory boundary, without following links.
+    let expected = sha256;
+    if (expected == null) {
+      const original = path.join(sourceDir, id);
+      if (!(await stat(sourceDir))?.isDirectory() || !(await stat(original))?.isFile()) throw mismatch;
+      expected = await fileHash(original);
+    }
+    if (await fileHash(copy) !== expected) throw mismatch;
+  }
+}
+
+export async function backupSource(source, stateDir) {
   const root = await safePath(stateDir, 'backups');
   await fs.mkdir(root, { recursive: true, mode: 0o700 });
-  const temp = await fs.mkdtemp(path.join(root, '.vivicloud-'));
-  const dest = path.join(
-    root,
-    'vivicloud-' + new Date().toISOString().replaceAll(':', '-') + '-' + randomUUID().slice(0, 8),
-  );
-  try {
-    const files = await walk(source);
-    const databases = new Set();
-    for (const { rel, info } of files) {
-      if (await sqliteFile(path.join(source, rel), info)) databases.add(rel);
-    }
-    for (const { rel, info } of files) {
-      const from = path.join(source, rel),
-        to = path.join(temp, rel);
-      const base = rel.replace(/-(wal|shm|journal)$/, '');
-      if (base !== rel && databases.has(base)) continue;
-      if (runtimeFile(info)) {
-        skippedRuntimeFiles.push(rel);
-        continue;
+  const attempts = 3;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const temp = await fs.mkdtemp(path.join(root, '.vivicloud-'));
+    try {
+      const files = await walk(source);
+      const details = await backupManifest(source, files);
+      await copySnapshot(source, temp, files);
+      await verifyAttachmentOriginals(temp, source);
+      if ((await backupInventory(source)).revision !== details.revision)
+        throw new SourceChanged('复制期间旧资料有变动。');
+      const dest = path.join(root, 'vivicloud-' + new Date().toISOString().replaceAll(':', '-') + '-' + randomUUID().slice(0, 8));
+      await fs.rename(temp, dest);
+      return { path: dest, ...details };
+    } catch (error) {
+      await fs.rm(temp, { recursive: true, force: true });
+      if (!(error instanceof SourceChanged) && error.code !== 'ENOENT' &&
+          !(error.code === 'ERR_SQLITE_ERROR' && [5, 6].includes(error.errcode & 255))) throw error;
+      if (attempt === attempts) {
+        const reason = error instanceof SourceChanged ? error.message : '旧资料正在变化或被占用。';
+        fail('完整备份失败，连续 ' + attempts + ' 次未能取得一致副本。' + reason + '请核对原件并暂停旧版写入后重试。');
       }
-      if (info.isDirectory()) await fs.mkdir(to, { mode: 0o700 });
-      else if (info.isSymbolicLink()) await fs.symlink(await fs.readlink(from), to);
-      else if (databases.has(rel)) {
-        await readDatabase(from, (db) => backup(db, to));
-        // A sealed backup should also open on a read-only volume without
-        // asking the next SQLite reader to create an empty WAL and index.
-        const sealed = new DatabaseSync(to);
-        try {
-          sealed.exec('PRAGMA journal_mode=DELETE');
-        } finally {
-          sealed.close();
-        }
-        await fs.chmod(to, 0o600);
-      } else if (info.isFile()) {
-        await fs.copyFile(from, to);
-        await fs.chmod(to, 0o600 | (info.mode & 0o100));
-      } else fail('旧目录含有不能备份的特殊文件，迁移尚未开始。');
     }
-    await fs.rename(temp, dest);
-    return dest;
-  } catch (error) {
-    await fs.rm(temp, { recursive: true, force: true });
-    throw error;
   }
 }

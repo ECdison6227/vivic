@@ -52,12 +52,15 @@ function checkedFields(input, previous, isOwner, target) {
     return fields;
 }
 
-export function outward({ manuallyActive, lastCompletion, refreshHash, refreshAgentId, refreshSince, refresh, ...card }, mainTarget) {
+// A deletion carries only its identity, cursor and scope. Retained source
+// material can still be used internally to restore or reconcile a card.
+export function deletionRecord({ id, version, status, projectId }) {
+    return { id, version, ...(status && { status }), ...(projectId != null && { projectId }) };
+}
+
+export function outward({ vivicloud, manuallyActive, lastCompletion, refreshHash, refreshAgentId, refreshSince, refresh, ...card }, mainTarget) {
+    if (!card.status || card.status === 'deleted') return deletionRecord(card);
     if (manuallyActive) card.expiresAt = null;
-    if (card.status === 'deleted') {
-        const { icon, type, data, sources, buttons, refreshStatus, refreshError, refreshCheckedAt, refreshedAt, ...rest } = card;
-        return { ...rest, ...(refresh !== undefined && { refresh: null }), title: '', blocks: [] };
-    }
     if (card.type === 'TodoCard') {
         const lists = todoBlocks(card.data, refresh?.timezone);
         card.blocks = [...JSON.parse(JSON.stringify(lists)), ...card.blocks];
@@ -236,7 +239,7 @@ export async function openCards(store, publish, now, panelHost, logger = console
         // Component validation leaves absent optional fields undefined. SDK
         // state accepts exactly JSON values, as does the Vivic wire format.
         const row = JSON.parse(JSON.stringify({ ...value, version: version + 1 }));
-        const event = row.status ? { card: present(row) } : { removed: row };
+        const event = row.status ? { card: present(row) } : { removed: deletionRecord(row) };
         await save(row, assertCurrent);
         version = row.version;
         if (isMainCard(row)) mainVersion = version;
