@@ -37,13 +37,18 @@
 .vivic-pair-aside { animation: vivic-pop-in var(--spring-duration) var(--spring) 120ms both; }
 .vivic-pair-code { display: flex; flex-direction: column; align-items: center; }
 .vivic-pair-tile {
-  width: 500px; height: 500px; border-radius: 56px; padding: 34px; display: grid; place-items: center;
+  --surface-radius: 56px;
+  --surface-pad-y: 34px;
+  --surface-pad-x: 34px;
+  --surface-inset: max(var(--surface-pad-y), var(--surface-pad-x));
+  --surface-inner-radius: max(0px, calc(var(--surface-radius) - var(--surface-inset)));
+  width: 500px; height: 500px; border-radius: var(--surface-radius); padding: var(--surface-pad-y) var(--surface-pad-x); display: grid; place-items: center;
   background: #fff; color: #1d1d1f;
   box-shadow: 0 40px 120px rgba(8, 12, 28, .48), 0 0 0 1px rgba(255, 255, 255, .5), 0 0 96px rgba(160, 200, 255, .2);
 }
 .vivic-pair-tile .vivic-dots { color: #8b68d4; transform: scale(2); }
 .vivic-pair-code[data-ready] .vivic-pair-tile { animation: vivic-pop-in var(--spring-duration) var(--spring) both; }
-.vivic-pair .core-display-pair-qr { width: 100%; height: 100%; margin: 0; border-radius: 0; image-rendering: pixelated; }
+.vivic-pair .core-display-pair-qr { width: 100%; height: 100%; margin: 0; border-radius: var(--surface-inner-radius); image-rendering: pixelated; }
 .vivic-pair .core-display-code { margin: 0; color: #1d1d1f; font-weight: 500; font-size: 108px; line-height: 1; letter-spacing: .04em; font-variant-numeric: tabular-nums; }
 .vivic-pair .core-display-countdown {
   display: inline-flex; align-items: center; gap: 10px; margin-top: 30px; padding: 10px 22px; border-radius: 999px;
