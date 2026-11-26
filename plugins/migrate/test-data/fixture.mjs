@@ -73,6 +73,57 @@ export async function fixture(source) {
     { type: 'text', text: '第一个组件' },
     { type: 'text', text: '第二个组件' },
   ]);
+  const longTodoText =
+    '核对季度财务报表并整理异常项目的详细原因说明与下一步处理方案，确保周五前发给团队审阅';
+  const todoBlocksOld = JSON.stringify([
+    {
+      type: 'list',
+      title: '本周清单',
+      items: [
+        { id: 'todo_1', title: longTodoText.slice(0, 39) + '…', done: false, note: '重点' },
+        { id: 'todo_2', title: '寄出签名合同原件', done: true },
+      ],
+    },
+    { type: 'text', text: '周五前汇总' },
+  ]);
+  const todoDataOld = JSON.stringify({
+    record: {
+      displayProps: {
+        title: '本周待办',
+        items: [
+          {
+            id: 'todo_1',
+            text: longTodoText,
+            done: false,
+            note: '重点',
+            due: later,
+            remind: now,
+            assignee: '小张',
+          },
+          { id: 'todo_2', text: '寄出签名合同原件', done: true, day: '2026-12-01' },
+        ],
+        blocks: [{ type: 'list', items: [{ id: 'todo_1', title: '旧详情副本', done: false }] }],
+      },
+    },
+  });
+  const legacyTodoBlocks = JSON.stringify([
+    {
+      type: 'list',
+      items: [
+        { title: '买牛奶', done: false },
+        { title: '交水电费', done: true, note: '自动扣款' },
+      ],
+    },
+  ]);
+  const checklistPanelBlocks = JSON.stringify([
+    {
+      type: 'list',
+      items: [
+        { title: '晨跑', done: true },
+        { title: '背单词', done: false, note: '30分钟' },
+      ],
+    },
+  ]);
   table(
     'cards',
     'id TEXT PRIMARY KEY, kind TEXT, title TEXT, blocks TEXT, icon TEXT, type TEXT, data TEXT, pinned INTEGER, saved INTEGER, status TEXT, origin_app TEXT, origin_ref TEXT, created_at INTEGER, updated_at INTEGER, expires_at INTEGER',
@@ -94,6 +145,40 @@ export async function fixture(source) {
         now,
         null,
       ],
+      [
+        'c_todo',
+        'pinned',
+        '本周待办',
+        todoBlocksOld,
+        'check-square',
+        'TodoCard',
+        todoDataOld,
+        1,
+        1,
+        'active',
+        'old',
+        'todo',
+        earlier,
+        now,
+        null,
+      ],
+      [
+        'c_todo_blocks',
+        'doc',
+        '旧清单待办',
+        legacyTodoBlocks,
+        null,
+        'TodoCard',
+        null,
+        0,
+        1,
+        'active',
+        'old',
+        'todo-blocks',
+        earlier,
+        now,
+        null,
+      ],
     ],
   );
   table(
@@ -102,6 +187,7 @@ export async function fixture(source) {
     [
       ['z', '前面', 'list', blocks, -1, earlier, earlier],
       ['a', '后面', 'list', blocks, 1, now, now],
+      ['checklist', '每日清单', 'list', checklistPanelBlocks, 2, now, now],
     ],
   );
   table('tasks', 'id TEXT PRIMARY KEY, status TEXT, card TEXT, created_at INTEGER, updated_at INTEGER', [

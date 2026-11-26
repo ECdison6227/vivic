@@ -63,15 +63,21 @@ await runWithLocalStateOwner({
         openKeyedStoreV2: (options) =>
           createPluginStateKeyedStoreV2('vivic-space', options, { assertCurrent() {} }),
       });
-      const cards = await openCards(stores.cards, () => {});
+      const warnings = [];
+      const cards = await openCards(stores.cards, () => {}, Date.now, undefined, {
+        ...console,
+        warn: (msg) => warnings.push(msg),
+      });
+      assert.deepEqual(warnings, []);
       const { cards: feed, version } = cards.feed();
-      assert.equal(version, 4);
-      assert.equal(feed.length, 4);
+      assert.equal(version, 7);
+      assert.equal(feed.length, 7);
       assert.deepEqual(
-        feed.filter((c) => c.kind === 'pinned').map((c) => [c.title, c.vivicloud.position]),
+        feed.filter((c) => c.id.startsWith('panel:')).map((c) => [c.title, c.vivicloud.position]),
         [
           ['前面', -1],
           ['后面', 1],
+          ['每日清单', 2],
         ],
       );
       assert.deepEqual(
@@ -79,7 +85,73 @@ await runWithLocalStateOwner({
         ['第一个组件', '第二个组件'],
       );
       assert(cards.get('panel:z').pinned);
+      const panelChecklist = cards.get('panel:checklist');
+      assert.deepEqual(
+        panelChecklist.blocks[0].items.map(({ title, done, note }) => ({ title, done, ...(note && { note }) })),
+        [
+          { title: '晨跑', done: true },
+          { title: '背单词', done: false, note: '30分钟' },
+        ],
+      );
+      assert(panelChecklist.blocks[0].items.every((item) => /^[A-Za-z0-9_-]{1,64}$/.test(item.id)));
       assert.deepEqual(cards.get('c_1').data, { hello: true });
+      const todo = cards.get('c_todo');
+      assert.equal(todo.type, 'TodoCard');
+      assert.equal(todo.data.record.displayProps.blocks, undefined);
+      assert.deepEqual(
+        todo.data.record.displayProps.items.map(({ id, text, done, note, assignee, day }) => ({
+          id,
+          text,
+          done,
+          ...(note && { note }),
+          ...(assignee && { assignee }),
+          ...(day && { day }),
+        })),
+        [
+          {
+            id: 'todo_1',
+            text: '核对季度财务报表并整理异常项目的详细原因说明与下一步处理方案，确保周五前发给团队审阅',
+            done: false,
+            note: '重点',
+            assignee: '小张',
+          },
+          { id: 'todo_2', text: '寄出签名合同原件', done: true, day: '2026-12-01' },
+        ],
+      );
+      assert.equal(todo.blocks.length, 2);
+      assert.deepEqual(
+        todo.blocks[0].items.map(({ id, done }) => [id, done]),
+        [
+          ['todo_1', false],
+          ['todo_2', true],
+        ],
+      );
+      assert.equal(todo.blocks[1].text, '周五前汇总');
+      const storedTodo = (await stores.cards.entries()).find((row) => row.key === 'c_todo').value;
+      assert.deepEqual(storedTodo.blocks, [{ type: 'text', text: '周五前汇总' }]);
+      assert.equal(storedTodo.data.record.displayProps.blocks, undefined);
+      const legacyTodo = cards.get('c_todo_blocks');
+      assert.equal(legacyTodo.type, 'TodoCard');
+      assert.deepEqual(
+        legacyTodo.data.record.displayProps.items.map(({ text, done, note }) => ({
+          text,
+          done,
+          ...(note && { note }),
+        })),
+        [
+          { text: '买牛奶', done: false },
+          { text: '交水电费', done: true, note: '自动扣款' },
+        ],
+      );
+      assert.deepEqual(
+        legacyTodo.blocks[0].items.map(({ title, done }) => [title, done]),
+        [
+          ['买牛奶', false],
+          ['交水电费', true],
+        ],
+      );
+      const storedLegacyTodo = (await stores.cards.entries()).find((row) => row.key === 'c_todo_blocks').value;
+      assert.deepEqual(storedLegacyTodo.blocks, []);
       assert.equal(cards.get('task:result').status, 'archived');
       assert(cards.get('task:result').saved);
       const creds = await loadAuthProfileStoreWithoutExternalProfilesAsync(stateDir + '/agents/main/agent');

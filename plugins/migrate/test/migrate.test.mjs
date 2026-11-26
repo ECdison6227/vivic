@@ -8,6 +8,10 @@ import test from 'node:test';
 import { fixture, ignored } from '../test-data/fixture.mjs';
 import { buildProvider } from '../lib/provider.js';
 import { fileHash, walk } from '../lib/files.js';
+import { inventory } from '../lib/source.js';
+import { spaceJob } from '../lib/space.js';
+import { openCards } from '../../space/lib/cards.js';
+import { localStores } from '../../space/lib/storage.js';
 
 const plugin = path.resolve(import.meta.dirname, '..');
 async function setup(t) {
@@ -267,4 +271,177 @@ test('现有模型设置冲突在确认前显示，未选凭据的计划不带�
   assert(!JSON.stringify(plan).includes('synthetic-only'));
   const override = await provider.plan({ ...ctx, overwrite: true });
   assert.equal(override.summary.conflicts, 0);
+});
+
+test('旧待办卡和含清单面板转为 Space 新结构后读回一致，搬两次不重复', async (t) => {
+  const { root, ctx } = await setup(t);
+  const db = await fixture(ctx.source);
+  const now = Date.now();
+  try {
+    db.prepare(
+      'INSERT INTO cards VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    ).run(
+      'c_todo_flat',
+      'doc',
+      '扁平待办',
+      '[]',
+      null,
+      'TodoCard',
+      JSON.stringify({ items: ['纯文字待办', { title: '已完成项', completed: 1, note: '旧字段' }] }),
+      0,
+      1,
+      'active',
+      'old',
+      'todo-flat',
+      now - 1000,
+      now,
+      null,
+    );
+    db.prepare(
+      'INSERT INTO cards VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    ).run(
+      'c_todo_md',
+      'doc',
+      'Markdown待办',
+      JSON.stringify([{ type: 'text', text: '- [ ] 准备材料\n- [x] 发回执' }]),
+      null,
+      'TodoCard',
+      null,
+      0,
+      1,
+      'active',
+      'old',
+      'todo-md',
+      now - 1000,
+      now,
+      null,
+    );
+  } finally {
+    db.close();
+  }
+
+  const collectRows = async () => {
+    let rows;
+    await spaceJob(
+      (id, _kind, _msg, data) => {
+        if (id === 'cards') rows = data;
+      },
+      await inventory(ctx.source),
+      ctx,
+      now,
+    );
+    return rows;
+  };
+
+  const firstRows = await collectRows();
+  const secondRows = await collectRows();
+  assert.deepEqual(secondRows, firstRows);
+
+  const stores = await localStores(path.join(root, 'space-store'));
+  t.after(() => stores.close());
+
+  const writeInto = async (rows) => {
+    const warnings = [];
+    const view = await openCards(stores.cards, () => {}, Date.now, undefined, {
+      ...console,
+      warn: (msg) => warnings.push(msg),
+    });
+    assert.deepEqual(warnings, []);
+    let version = view.feed().version,
+      written = 0;
+    for (const row of rows) {
+      if (view.get(row.id)) continue;
+      assert.equal(stores.cards.registerIfAbsent(row.id, { ...row, version: ++version }), true);
+      written++;
+    }
+    return written;
+  };
+
+  assert.equal(await writeInto(firstRows), firstRows.length);
+  assert.equal(await writeInto(secondRows), 0);
+
+  const warnings = [];
+  const space = await openCards(stores.cards, () => {}, Date.now, undefined, {
+    ...console,
+    warn: (msg) => warnings.push(msg),
+  });
+  assert.deepEqual(warnings, []);
+  assert.equal(space.feed().cards.length, firstRows.length);
+  assert.equal(space.feed().version, firstRows.length);
+
+  // Rich old TodoCard: single source of truth, extra text block kept, unmapped fields recorded.
+  const rich = space.get('c_todo');
+  assert.deepEqual(
+    rich.blocks[0].items.map(({ id, done }) => [id, done]),
+    [
+      ['todo_1', false],
+      ['todo_2', true],
+    ],
+  );
+  assert.equal(rich.blocks[1].text, '周五前汇总');
+  assert.equal(rich.data.record.displayProps.blocks, undefined);
+  assert(rich.vivicloud.unmapped.some((u) => u.field === 'data.record.displayProps.blocks'));
+  assert(rich.vivicloud.unmapped.some((u) => u.field === 'blocks[0].title'));
+  assert.deepEqual(stores.cards.lookup('c_todo').blocks, [{ type: 'text', text: '周五前汇总' }]);
+
+  // Legacy blocks-only TodoCard.
+  const blocksOnly = space.get('c_todo_blocks');
+  assert.deepEqual(
+    blocksOnly.blocks[0].items.map(({ title, done }) => [title, done]),
+    [
+      ['买牛奶', false],
+      ['交水电费', true],
+    ],
+  );
+  assert.deepEqual(stores.cards.lookup('c_todo_blocks').blocks, []);
+
+  // Flat data.items TodoCard.
+  const flat = space.get('c_todo_flat');
+  assert.deepEqual(
+    flat.data.record.displayProps.items.map(({ text, done, note }) => ({
+      text,
+      done,
+      ...(note && { note }),
+    })),
+    [
+      { text: '纯文字待办', done: false },
+      { text: '已完成项', done: true, note: '旧字段' },
+    ],
+  );
+  assert.deepEqual(
+    flat.blocks[0].items.map(({ title, done }) => [title, done]),
+    [
+      ['纯文字待办', false],
+      ['已完成项', true],
+    ],
+  );
+
+  // Markdown task-list TodoCard parsed via Space's todo-markdown.js.
+  const md = space.get('c_todo_md');
+  assert.deepEqual(
+    md.data.record.displayProps.items.map(({ text, done }) => [text, done]),
+    [
+      ['准备材料', false],
+      ['发回执', true],
+    ],
+  );
+  assert.deepEqual(
+    md.blocks[0].items.map(({ title, done }) => [title, done]),
+    [
+      ['准备材料', false],
+      ['发回执', true],
+    ],
+  );
+  assert.deepEqual(stores.cards.lookup('c_todo_md').blocks, []);
+
+  // Panel with checklist items gets valid deterministic IDs and matching checked states.
+  const checklist = space.get('panel:checklist');
+  assert.deepEqual(
+    checklist.blocks[0].items.map(({ title, done }) => [title, done]),
+    [
+      ['晨跑', true],
+      ['背单词', false],
+    ],
+  );
+  assert(checklist.blocks[0].items.every((item) => /^[A-Za-z0-9_-]{1,64}$/.test(item.id)));
 });

@@ -33,7 +33,7 @@ function summary(items) {
     sensitive: items.filter((i) => i.sensitive).length,
   };
 }
-function collect(source, ctx, targets) {
+async function collect(source, ctx, targets) {
   const jobs = new Map();
   function add(id, kind, message, data, count, write, options = {}) {
     const item = {
@@ -50,7 +50,7 @@ function collect(source, ctx, targets) {
   const now = Date.now();
   workspaceJobs(add, source, targets, now);
   scheduleJobs(add, source, ctx, now);
-  spaceJob(add, source, ctx, now);
+  await spaceJob(add, source, ctx, now);
   configJobs(add, source, ctx, targets);
   const ignored = Object.entries(source.ignored).map(
     ([key, n]) =>
@@ -68,7 +68,7 @@ function collect(source, ctx, targets) {
 // registration, state-owner acquisition, config loading or target access.
 export async function sourcePlan(source) {
   const data = await inventory(sourcePath(source));
-  return [...collect(data, { config: {} }, {}).values()].map((job) => job.item);
+  return [...(await collect(data, { config: {} }, {})).values()].map((job) => job.item);
 }
 async function context(ctx, resolveTargets) {
   const source = await canonical(sourcePath(ctx.source));
@@ -106,7 +106,7 @@ async function hasBackup(targets, done, revision) {
 
 async function plan(ctx, resolveTargets) {
   const { source, targets, done } = await context(ctx, resolveTargets);
-  const jobs = collect(await inventory(source), ctx, targets);
+  const jobs = await collect(await inventory(source), ctx, targets);
   const revision = await backupRevision(source);
   const backupExists = await hasBackup(targets, done, revision);
   const items = [
@@ -185,7 +185,7 @@ async function apply(ctx, reviewed, resolveTargets) {
     }
     done.backup = { revision, path: sourceBackup };
     await saveReceipt();
-    const jobs = collect(await inventory(sourceBackup), ctx, targets);
+    const jobs = await collect(await inventory(sourceBackup), ctx, targets);
     for (const item of items) {
       ctx.signal?.throwIfAborted();
       if (item.id === 'backup') {
