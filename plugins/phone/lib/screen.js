@@ -115,8 +115,9 @@ export function inspectSnapshot(s, verifiedTutorial = false) {
   if (typeof s?.package !== 'string' || !/^[a-zA-Z][\w.]{0,159}$/.test(s.package))
     return { sensitive: 'review', app: '当前应用', diagnostic: diagnostic('missing_package') };
   const app = s.package;
+  let tutorial = verifiedTutorial;
   let desktop = isHome(app) && !verifiedTutorial;
-  const block = (reason, rule, node) => ({ app, sensitive: reason, diagnostic: diagnostic(rule, node) });
+  const block = (reason, rule, node) => ({ app, tutorial, sensitive: reason, diagnostic: diagnostic(rule, node) });
   // On HOME an incomplete or redacted widget can withhold this observation without changing ownership.
   const withhold = (reason, rule, node) => desktop
     ? { app, withholdWidgetText: true, diagnostic: diagnostic(rule, node) } : block(reason, rule, node);
@@ -154,7 +155,7 @@ export function inspectSnapshot(s, verifiedTutorial = false) {
     nodes.push(Object.fromEntries(['ref','parentRef','role','text','contentDescription','viewId','bounds','flags','actions']
       .filter(k => k in n).map(k => [k, n[k]])));
   }
-  const tutorial = verifiedTutorial || tutorialTree(app, nodes);
+  tutorial ||= tutorialTree(app, nodes);
   desktop &&= !tutorial;
   if (/(?:^|\.)(?:sms|mms|messaging)(?:\.|$)/i.test(app)) return block('verification_code', 'private_package');
   if (notification) return block('verification_code', 'notification_node', notification);
@@ -165,9 +166,6 @@ export function inspectSnapshot(s, verifiedTutorial = false) {
   if (passwordField) return withhold('password', 'password_field', passwordField);
   if (keyguard) return block('overlay', 'keyguard_window', keyguard);
   if (tutorial && fields.length) return block('overlay', 'overlay_input', fields[0]);
-  const embedded = tutorial && nodes.find(n => n.viewId?.includes(':id/') &&
-    !n.viewId.startsWith(app + ':id/') && !n.viewId.startsWith('android:id/'));
-  if (embedded) return block('overlay', 'other_visible_window', embedded);
   const text = labels.map(l => l.value).join('\n');
   const code = labels.find(l => !codeSpans(l.value).next().done);
   if (code) return withhold('verification_code', 'short_code', code.node);
@@ -182,6 +180,11 @@ export function inspectSnapshot(s, verifiedTutorial = false) {
   const captcha = /人机验证|captcha|verify.{0,12}human/i;
   if (!desktop && (captcha.test(text) || nodes.some(n => /captcha/i.test(n.viewId))))
     return block('captcha', 'captcha', nodes.find(n => captcha.test(n.text) || captcha.test(n.contentDescription) || /captcha/i.test(n.viewId)));
+  // A resource namespace can identify embedded content, but does not establish
+  // that another app owns an interactive WindowManager surface above this one.
+  const embedded = tutorial && nodes.find(n => n.viewId?.includes(':id/') &&
+    !n.viewId.startsWith(app + ':id/') && !n.viewId.startsWith('android:id/'));
+  if (embedded) return block('review', 'unverified_embedded_content', embedded);
 
   // Android emits parents first. A launcher layout may have no text of its own, or only a content description.
   const area = n => Math.max(0, n.bounds[2] - n.bounds[0]) * Math.max(0, n.bounds[3] - n.bounds[1]);

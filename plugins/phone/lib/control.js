@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { setTimeout as pause } from 'node:timers/promises';
 import { actionFinding, blankTutorialTap, diagnostic, inspectSnapshot, isHome, needsInputCheck, pressInstruction } from './screen.js';
 import { NodePermits } from './node-policy.js';
 import { activationNotice, activationVersion, gatewayOwnerKey, resolveOwner } from './activation.js';
@@ -27,7 +28,7 @@ function frameHint(page) {
   if (page.tutorial) return tutorialFrameHint;
   if (page.keyboardVisible) return keyboardFrameHint;
   return isHome(page.app) ? '桌面有无法核验的绘制区域，本次截图已隐藏。可用界面树中的桌面图标继续。' :
-    '当前页面下方还有可见窗口，本次隐藏截图，可通过已核验的界面树继续。';
+    '当前画面还有界面树未覆盖的窗口，本次隐藏截图，可通过已核验的界面树继续。';
 }
 const wakePrefix = 'vivic-phone-wake-';
 export function newWakeRunId() { return wakePrefix + randomUUID(); }
@@ -322,6 +323,7 @@ export class Phone {
     const flight = this.flightFor(identity);
     const current = () => { guard(); requirePhone(flight && this.mobileFlight === flight && !flight.cancelled, '平板操作已中断'); };
     const rpc = (method, params) => this.rpc(method, params, t.life.signal);
+    const observe = () => this.nodeValue(rpc, node, 'mobile.ui.observe', {}, current);
     try {
       current();
       let outcome;
@@ -330,7 +332,7 @@ export class Phone {
         if (inputPage) {
           // The Android node refreshes the view before SET_TEXT but does not compare its
           // old value. Recheck the current tree while holding this task's exclusive flight.
-          const page = await this.inspectScreen(await this.nodeValue(rpc, node, 'mobile.ui.observe', {}, current), node, current);
+          const page = await this.inspectScreen(await observe(), node, current, observe);
           current();
           if (page.sensitive) this.stopViewing(page.app, page.sensitive, node, page.diagnostic);
           requirePhone(inputPage.snapshot.package === page.app, '应用已变化，请重新 observe');
@@ -347,9 +349,9 @@ export class Phone {
         requirePhone(outcomes.has(outcome?.code), '节点结果未知，请重新观察并核实');
         if (outcome.code === 'secure_content') this.stopViewing(t.app || '当前应用', 'password', node, diagnostic('secure_content'));
       }
-      const snapshot = await this.nodeValue(rpc, node, 'mobile.ui.observe', {}, current);
+      const snapshot = await observe();
       return await this.mobileResult(identity, outcome ? { outcome, snapshot,
-        requiresReobserve: ['target_stale','target_not_found','package_changed'].includes(outcome.code) } : snapshot, current);
+        requiresReobserve: ['target_stale','target_not_found','package_changed'].includes(outcome.code) } : snapshot, current, observe);
     } finally { if (flight) this.clearFlight(flight); }
   }
   checkMobileAction(action, { snapshot, semanticOnly, dialogWindow }, node) {
@@ -442,7 +444,7 @@ export class Phone {
     if (f && f.runId === ctx.runId && f.sessionId === ctx.sessionId && f.sessionKey === ctx.sessionKey) f.cancelled = true;
     return {};
   }
-  async mobileResult(ctx, value, check) {
+  async mobileResult(ctx, value, check, observe) {
     const f = this.flightFor(ctx);
     requirePhone(f, this.task?.owner === 'waiting_user' ? '请等待用户完成介入' : '过期的工具结果已丢弃');
     const guard = () => {
@@ -456,7 +458,7 @@ export class Phone {
       guard();
       requirePhone(!value?.outcome || outcomes.has(value.outcome.code), '节点结果未知，请重新观察并核实');
       if (value?.outcome?.code === 'secure_content') this.stopViewing(this.task.app || '当前应用', 'password', f.node, diagnostic('secure_content'));
-      const { snapshot, sensitive, app, semanticOnly, tutorial, keyboardVisible, dialogWindow, diagnostic: finding } = await this.inspectScreen(value?.snapshot ?? value, f.node, guard);
+      const { snapshot, sensitive, app, semanticOnly, tutorial, keyboardVisible, dialogWindow, diagnostic: finding } = await this.inspectScreen(value?.snapshot ?? value, f.node, guard, observe);
       guard();
       if (sensitive) this.stopViewing(app, sensitive, f.node, finding);
       if (f.before && !semanticOnly) {
@@ -488,16 +490,34 @@ export class Phone {
     this.event('control');
     return this.status();
   }
-  async inspectScreen(raw, node, guard) {
+  async inspectScreen(raw, node, guard, observe) {
+    for (let attempt = 0; ; attempt++) {
+      const page = await this.classifyScreen(raw, node, guard);
+      guard();
+      this.task.app = page.retryForeground ?? page.app;
+      if (!page.retryForeground) return page;
+      // The launcher can retain accessibility focus for a few frames after an
+      // app opens. Only refresh the semantic root; never replay the initiating act.
+      if (!observe || attempt === 3) {
+        this.logProtection(page.retryForeground, diagnostic('foreground_snapshot_pending'));
+        throw new PhoneError('前台应用已切换到 ' + page.retryForeground + '，无障碍快照尚未同步，请重新 observe');
+      }
+      await pause(150 * (attempt + 1), undefined, { signal: this.task.life.signal });
+      guard();
+      raw = await observe();
+    }
+  }
+  async classifyScreen(raw, node, guard) {
     guard();
     let page = inspectSnapshot(raw);
-    this.task.app = page.app;
-    if (page.sensitive) return page;
+    if (page.app === '当前应用' || page.sensitive && page.sensitive !== 'review') return page;
     // Only the dedicated device exposes its package resolver and visible windows.
-    const { privateSource, dialogWindow, tutorial, tutorialOwner, semanticOnly, keyboardVisible } = node === this.device.nodeId ? await this.device.screenContext(page.app, guard, page.tutorial) :
+    const { privateSource, sourceApp, retryForeground, dialogWindow, tutorial, tutorialOwner, semanticOnly, keyboardVisible } = node === this.device.nodeId ? await this.device.screenContext(page.app, guard, page.tutorial) :
       { privateSource: page.app !== 'com.android.settings' && !isHome(page.app) && 'unverified_external_source' };
     guard();
-    if (privateSource) return { sensitive: sourceReason(privateSource), app: page.app, diagnostic: diagnostic(privateSource) };
+    if (retryForeground) return { retryForeground };
+    if (privateSource) return { sensitive: sourceReason(privateSource), app: sourceApp ?? page.app, diagnostic: diagnostic(privateSource) };
+    if (page.sensitive) return page;
     if (tutorialOwner === page.app && !page.tutorial) {
       page = inspectSnapshot(raw, true);
       if (page.sensitive) return page;
@@ -507,19 +527,23 @@ export class Phone {
     return { ...page, tutorial, semanticOnly: semanticOnly || page.semanticOnly, keyboardVisible, dialogWindow };
   }
   async checkFrameSource(frame, guard) {
-    const { privateSource, semanticOnly, tutorial } = await this.device.screenContext(frame.app, guard, !!frame.tutorial);
+    const { privateSource, sourceApp, retryForeground, semanticOnly, tutorial } = await this.device.screenContext(frame.app, guard, !!frame.tutorial);
     guard();
-    if (privateSource) this.stopViewing(frame.app, sourceReason(privateSource), this.device.nodeId, diagnostic(privateSource));
-    if (semanticOnly || tutorial !== frame.tutorial) {
+    if (privateSource) {
+      this.task.app = sourceApp ?? frame.app;
+      this.stopViewing(this.task.app, sourceReason(privateSource), this.device.nodeId, diagnostic(privateSource));
+    }
+    if (retryForeground || semanticOnly || tutorial !== frame.tutorial) {
       this.frame = undefined;
       this.observation = undefined;
-      throw new PhoneError('当前窗口已变化，请重新 observe');
+      return false;
     }
+    return true;
   }
   async currentFrame(check) {
     const saved = this.frame;
     requirePhone(saved, '请先用 vivic_tablet.observe 获取已核验的平板画面');
-    await this.checkFrameSource(saved, check);
+    requirePhone(await this.checkFrameSource(saved, check), '当前窗口已变化，请重新 observe');
     const now = await this.device.privateScreenshot(check);
     check();
     if (this.frame !== saved || saved.signature !== now.signature) {
@@ -663,15 +687,15 @@ export class Phone {
       guard();
       if (this.frame?.signature === before) {
         const frame = this.frame;
-        await this.checkFrameSource(frame, guard);
-        return publicFrame(frame);
+        if (await this.checkFrameSource(frame, guard)) return publicFrame(frame);
       }
       // Native observe advances the node's generation. Only refresh a changed image,
       // and retire the old model references before requesting a new generation.
       const previous = this.observation;
       this.observation = undefined;
       this.frame = undefined;
-      const s = await this.inspectScreen(await this.nodeValue(rpc, this.device.nodeId, 'mobile.ui.observe', {}, guard, 4000), this.device.nodeId, guard);
+      const observe = () => this.nodeValue(rpc, this.device.nodeId, 'mobile.ui.observe', {}, guard, 4000);
+      const s = await this.inspectScreen(await observe(), this.device.nodeId, guard, observe);
       guard();
       if (s.sensitive) this.stopViewing(s.app, s.sensitive, this.device.nodeId, s.diagnostic);
       // Dismissing a tutorial always re-observes before dispatch and uses no

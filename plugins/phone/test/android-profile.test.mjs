@@ -322,7 +322,7 @@ test('从 Android 获取短信处理应用和可见通知窗，无法辨认窗�
   for (const [handlers, windows, expected] of [
     ['example.app/.Sms','MainActivity','sms_handler'], ['com.vendor/.Sms','NotificationShade','notification_window'],
     ['com.vendor/.Sms','HeadsUpWindow','notification_window'], ['No activities found','example.app/.MainActivity',false],
-    ['com.vendor/.Sms','com.vendor/.Incoming','other_visible_window'], ['com.vendor/.Sms','other.app/.Floating','other_visible_window'],
+    ['com.vendor/.Sms','com.vendor/.Incoming',{ retryForeground:'com.vendor' }], ['com.vendor/.Sms','other.app/.Floating',{ retryForeground:'other.app' }],
     ['com.vendor/.Sms','example.app/.Activity',false], ['com.vendor/.Sms','MainActivity','unknown_visible_windows'],
     ['unexpected','MainActivity','unknown_sms_handlers'], ['No activities found','','unknown_visible_windows'],
   ]) {
@@ -331,10 +331,11 @@ test('从 Android 获取短信处理应用和可见通知窗，无法辨认窗�
         assert.ok(args.includes('android.intent.action.SENDTO') && args.includes('--brief'));
         return Buffer.from(handlers.includes('/') ? '1 activities found:\n  Activity #0:\n    priority=0\n    ' + handlers : handlers);
       }
-      assert.deepEqual(args, ['shell','dumpsys','window','visible']);
+      if (args.at(-1) === 'displays') return Buffer.from('');
+      assert.deepEqual(args, ['shell','dumpsys','window','-a','visible']);
       return Buffer.from(windows && '  Window #0 Window{0123 u0 ' + windows + '}:');
     };
-    assert.deepEqual(await device.screenContext('example.app', () => {}), expected ? { privateSource: expected } : { dialogWindow: false });
+    assert.deepEqual(await device.screenContext('example.app', () => {}), typeof expected === 'string' ? { privateSource: expected } : expected || { dialogWindow: false });
   }
 });
 

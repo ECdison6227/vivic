@@ -824,7 +824,7 @@ const wmWindow = (token, title, owner, attrs = 'ty=APPLICATION_OVERLAY') =>
 const settingsWindow = wmWindow('afa', settings + '/.Settings', settings, 'ty=BASE_APPLICATION');
 const guideWindow = wmWindow('bed', 'Taskbar Overlay', launcher);
 const guideText = '缓慢上滑即可显示任务栏';
-function useWindows(f, layers, showing = () => '1') {
+function useWindows(f, layers, showing = () => '1', focus = () => '') {
   const device = new AndroidDevice(import.meta.dirname);
   device.privateAdb = async (args, guard) => {
     guard();
@@ -833,11 +833,116 @@ function useWindows(f, layers, showing = () => '1') {
       assert.deepEqual(args.slice(1), ['settings', '--user', '0', 'get', 'secure', 'launcher_taskbar_education_showing']);
       return Buffer.from(showing());
     }
-    assert.deepEqual(args, ['shell', 'dumpsys', 'window', 'visible']);
+    if (args.at(-1) === 'displays') return Buffer.from(focus());
+    if (args.includes('-3')) return Buffer.from('package:other.app\npackage:keyboard.app');
+    assert.deepEqual(args, ['shell', 'dumpsys', 'window', '-a', 'visible']);
     return Buffer.from(layers().map((w, i) => '  Window #' + i + ' ' + w).join('\n'));
   };
   f.device.screenContext = device.screenContext.bind(device);
 }
+
+// Titles, handles and Z order are from phone-e2e-16. The report contains only
+// the headers; the test supplies WindowManager metadata for each visibility state.
+const e2e16Windows = [
+  wmWindow('c08a517', 'ScreenDecorOverlayBottom', sysui, 'ty=DISPLAY_OVERLAY'),
+  wmWindow('6797dc5', 'ScreenDecorOverlay', sysui, 'ty=DISPLAY_OVERLAY'),
+  wmWindow('e62f3a7', 'Taskbar', launcher, 'ty=NAVIGATION_BAR_PANEL'),
+  wmWindow('27273f2', 'EdgeBackGestureHandler0', sysui),
+  wmWindow('dd49d1c', 'NotificationShade', sysui, 'ty=NOTIFICATION_SHADE fl=SECURE') + '\n  mViewVisibility=0x4',
+  wmWindow('81fe6a1', 'StatusBar', sysui, 'ty=STATUS_BAR'),
+  wmWindow('7f34a51', 'ShellDropTarget', sysui, 'ty=DRAG'),
+  wmWindow('526804c', 'InputMethod', 'com.google.android.inputmethod.latin', 'ty=INPUT_METHOD') + '\n  mHasSurface=false',
+  wmWindow('55709a2', settings + '/' + settings + '.Settings$NetworkDashboardActivity', settings, 'ty=BASE_APPLICATION'),
+  wmWindow('466f1a9', settings + '/' + settings + '.Settings', settings, 'ty=BASE_APPLICATION'),
+  wmWindow('2ccd525', launcher + '/' + launcher + '.NexusLauncherActivity', launcher, 'ty=BASE_APPLICATION') + '\n  mObscured=true',
+  wmWindow('4887410', 'top.edsionc.vivic.debug/ai.openclaw.app.MainActivity', 'top.edsionc.vivic.debug', 'ty=BASE_APPLICATION') + '\n  isOnScreen=false',
+  wmWindow('5b7785b', 'com.android.systemui.wallpapers.ImageWallpaper', sysui, 'ty=WALLPAPER'),
+];
+const focusedSettings = '  mFocusedApp=ActivityRecord{0a1 u0 com.android.settings/.Settings t8}\n' +
+  '  mCurrentFocus=Window{55709a2 u0 com.android.settings/com.android.settings.Settings$NetworkDashboardActivity}';
+
+test('phone-e2e-16：十三个窗口中设置在前台，动作后读到任务栏会自动重读设置；模型和面板均可看屏', async t => {
+  const f = await fixture(t);
+  const home = snapshot('设置', launcher, 'home');
+  await f.observe(home);
+  useWindows(f, () => e2e16Windows, undefined, () => focusedSettings);
+  const bar = snapshot('任务栏旧引用', launcher, 'taskbar');
+  const network = snapshot('网络和互联网', settings, 'network');
+  const calls = [];
+  const rpc = async (_, p) => {
+    calls.push(p.command);
+    return { ok: true, payload: { payload: p.command === 'mobile.ui.act' ? { code: 'completed' } :
+      calls.length === 2 ? bar : network } };
+  };
+  f.phone.rpc = rpc;
+  const opened = await f.operate({ action:'act', snapshotId:'home', confirmed:true, mobileAction:{ type:'activate', ref:'n1' } });
+  assert.deepEqual(calls, ['mobile.ui.act', 'mobile.ui.observe', 'mobile.ui.observe']);
+  assert.equal(opened.details.snapshot.package, settings);
+  assert.doesNotMatch(JSON.stringify(opened), /任务栏旧引用|taskbar/);
+  assert.equal(f.phone.observation.snapshot.snapshotId, 'network');
+  assert.equal(f.phone.status().app, settings);
+  assert.ok((await f.operate()).content.some(c => c.type === 'image'));
+  assert.equal((await gatewayFixture(f, rpc).rpc('frame')).base64, 'frame-data');
+  assert.equal(f.phone.task.owner, 'agent');
+});
+
+test('持续读到任务栏时丢弃旧引用和画面并保留控制权；重新观察到密码页时两端均停看', async t => {
+  for (const path of ['model', 'panel']) {
+    const f = await fixture(t);
+    await f.observe(snapshot('旧桌面', launcher));
+    useWindows(f, () => e2e16Windows, undefined, () => focusedSettings);
+    let s = snapshot('旧任务栏', launcher), reads = 0;
+    const rpc = async (_, p) => {
+      assert.equal(p.command, 'mobile.ui.observe');
+      reads++;
+      return { ok: true, payload: { payload: s } };
+    };
+    f.phone.rpc = rpc;
+    const g = gatewayFixture(f, rpc);
+    async function readError() {
+      if (path === 'panel') return (await g.rpc('frame')).error;
+      return f.operate().then(() => assert.fail('不应放行旧内容'), e => e.message);
+    }
+    assert.match(await readError(), /无障碍快照尚未同步/);
+    assert.equal(reads, 4);
+    assert.equal(f.phone.frame, undefined);
+    assert.equal(f.phone.observation, undefined);
+    assert.equal(f.phone.task.owner, 'agent');
+    s = snapshot('密码：私有值', settings);
+    assert.match(await readError(), /独占/);
+    assert.equal(f.phone.task.intervention.reason, 'password');
+    assert.doesNotMatch(JSON.stringify(f.events), /旧任务栏|私有值|frame-data/);
+  }
+});
+
+test('窗口可见性、层级、应用身份及输入标志共同决定介入；展开通知和显示键盘各走原策略', async t => {
+  const fakeBar = wmWindow('fab', 'ScreenDecorOverlay', 'other.app', 'ty=APPLICATION_OVERLAY fl=NOT_FOCUSABLE');
+  const passive = wmWindow('fab', 'Taskbar', 'other.app', 'ty=APPLICATION_OVERLAY fl=NOT_TOUCHABLE');
+  const focusKey = focusedSettings.replace('mCurrentFocus=Window{55709a2', 'mCurrentFocus=Window{fab');
+  for (const [layers, focus, reason, image] of [
+    [e2e16Windows, focusedSettings, undefined, true],
+    [[wmWindow('e33','系统栏',launcher,'ty=TYPE_TASKBAR'), ...e2e16Windows], focusedSettings, undefined, true],
+    [[...e2e16Windows.slice(0, 8), fakeBar, ...e2e16Windows.slice(8)], focusedSettings, 'overlay', false],
+    [[fakeBar + '\n  Surface: shown=false', ...e2e16Windows], focusedSettings, undefined, true],
+    [[passive, ...e2e16Windows], focusedSettings, undefined, false],
+    [[passive, ...e2e16Windows], focusKey, 'overlay', false],
+    [[fakeBar + '\n  mInputChannel=null', ...e2e16Windows], focusedSettings, undefined, false],
+    [[fakeBar], focusedSettings, 'overlay', false],
+    [[...e2e16Windows, fakeBar], focusedSettings, undefined, false],
+    [e2e16Windows.map(w => w.replace('mViewVisibility=0x4', 'mViewVisibility=0x0')), focusedSettings, 'verification_code', false],
+    [[wmWindow('dc0','StatusBar',sysui,'ty=2040'), ...e2e16Windows], focusedSettings, 'verification_code', false],
+    [e2e16Windows.map(w => w.replace('mHasSurface=false', 'mHasSurface=true')), focusedSettings, undefined, false],
+    [e2e16Windows.map(w => w.replace('mViewVisibility=0x4', 'Frames: parent=[0,0][2560,1600] frame=[0,0][2560,0]')), focusedSettings, undefined, true],
+  ]) {
+    const f = await fixture(t);
+    useWindows(f, () => layers, undefined, () => focus);
+    const viewed = await f.observe(snapshot('网络和互联网', settings));
+    assert.equal(viewed.content.some(c => c.type === 'image'), image);
+    assert.equal(f.phone.task.intervention?.reason, reason);
+    if (reason === 'overlay') assert.equal(f.phone.task.intervention.app, 'other.app');
+    if (!reason) assert.equal(viewed.details.package, settings);
+  }
+});
 
 test('phone-e2e-15：设置页上方的任务栏教学可观察、可点空白或返回关闭，之后读回网络和互联网页面', async t => {
   // Copy the instruction and underlying page from the e2e-15 screenshot.
@@ -889,12 +994,14 @@ test('SystemUI 教学气泡可观察，真实通知、输入、口令和未知�
     password: { text: '', role: 'text_field', flags: { enabled: true, editable: true, isPassword: true } },
     code: { text: 'A7pq' },
     message: { text: '私人消息', viewId: sysui + ':id/heads_up_status_bar_view' },
+    embedded: { text: '嵌入内容', viewId: 'other.app:id/content' },
   };
   const fake = wmWindow('cab', 'Taskbar Overlay', 'other.app');
   for (const [extra, layers, reason] of [
     [null, [bubble, settingsWindow], null], [null, [bubble], null],
     ['field', [bubble, settingsWindow], 'overlay'], ['password', [bubble, settingsWindow], 'password'],
     ['code', [bubble, settingsWindow], 'verification_code'], ['message', [bubble, settingsWindow], 'verification_code'],
+    ['embedded', [bubble, settingsWindow], 'review'],
     [null, [fake, bubble, settingsWindow], 'overlay'],
     [null, [wmWindow('abc', 'mOwnerUid=1000 package=com.android.systemui ty=WALLPAPER', 'other.app'), bubble, settingsWindow], 'overlay'],
     [null, [bubble, wmWindow('c0a','Dialog','other.app'), settingsWindow], 'overlay'],
@@ -929,11 +1036,13 @@ test('SystemUI 教学气泡可观察，真实通知、输入、口令和未知�
   }
 });
 
-test('任务栏窗口只有显示教学时才能遮盖设置；面板刷新会发现同一教学窗后来出现的输入框', async t => {
+test('系统任务栏窗口未显示教学时隐藏未核验像素；面板刷新会发现教学窗后来出现的输入框', async t => {
   const negative = await fixture(t);
   useWindows(negative, () => [guideWindow, settingsWindow], () => '0');
-  await negative.observe(snapshot('网络和互联网'));
-  assert.equal(negative.phone.task.intervention.reason, 'overlay');
+  const result = await negative.observe(snapshot('网络和互联网'));
+  assert.ok(result.content.every(c => c.type !== 'image'));
+  assert.equal(negative.phone.task.owner, 'agent');
+  assert.equal(negative.phone.observation, undefined);
 
   const f = await fixture(t);
   useWindows(f, () => [guideWindow, settingsWindow]);
@@ -951,7 +1060,7 @@ test('设置覆盖旧活动时保留可核验的导航，未知应用覆盖设�
   const otherWindow = wmWindow('efa', 'other.app/.Main', 'other.app', 'ty=BASE_APPLICATION');
   for (const [layers, app] of [[[settingsWindow, otherWindow], settings], [[otherWindow, settingsWindow], 'other.app']]) {
     const f = await fixture(t);
-    useWindows(f, () => layers);
+    useWindows(f, () => layers, undefined, () => '  mFocusedApp=ActivityRecord{f00 u0 com.android.settings/.Settings t2}');
     const result = await f.observe(snapshot('设置', app));
     assert.ok(result.content.every(c => c.type !== 'image'));
     if (app === settings) {
