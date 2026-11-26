@@ -3,9 +3,16 @@
 /* Monochrome surface style: tones no longer tint anything; urgency reads from the words. */
 .vivic-core-card [data-tone] { --tone: currentColor; }
 .vivic-core-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.vivic-core-head-main { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
 .vivic-core-title { font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+.vivic-core-sources { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 0 6px; min-width: 0; }
+.vivic-core-source + .vivic-core-source::before { content: "·"; margin-right: 6px; opacity: .6; }
 .vivic-core-block-title { margin-bottom: 6px; font-size: 12px; font-weight: 600; opacity: .55; }
 .vivic-core-muted { opacity: .55; font-size: 12px; }
+.vivic-core-sentence { display: flex; flex-direction: column; gap: 6px; }
+.vivic-core-sentence-runs { margin: 0; font-size: 1.15em; font-weight: 500; line-height: 1.45; letter-spacing: -.01em; }
+.vivic-core-sentence-secondary { opacity: .52; font-weight: 400; }
+.vivic-core-sentence-aside { margin: 0; }
 .vivic-core-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0; }
 .vivic-core-pill { flex: none; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--tone, currentColor);
   background: color-mix(in srgb, var(--tone, currentColor) 14%, transparent); }
@@ -13,6 +20,8 @@
 .vivic-core-stat { display: flex; flex-direction: column; gap: 2px; }
 .vivic-core-stat-value { font-size: 28px; font-weight: 650; letter-spacing: -.02em; font-variant-numeric: tabular-nums; color: var(--tone, inherit); }
 .vivic-core-stat-value small { margin-left: 2px; font-size: 13px; font-weight: 500; opacity: .6; }
+.vivic-core-stat-suffix { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 500; line-height: 1.3; vertical-align: super; opacity: .72;
+  background: var(--vh-wash, color-mix(in srgb, currentColor 10%, transparent)); }
 .vivic-core-progress { padding: 3px 0; }
 .vivic-core-track { height: 6px; border-radius: 999px; background: color-mix(in srgb, currentColor 10%, transparent); overflow: hidden; }
 .vivic-core-fill { height: 100%; border-radius: inherit; background: var(--tone, currentColor); transition: width .4s cubic-bezier(.2, .8, .2, 1); }
@@ -26,14 +35,24 @@
 .vivic-core-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
 .vivic-core-list li { display: grid; grid-template-columns: 18px 1fr auto; align-items: start; gap: 8px; padding: 6px 0;
   border-bottom: 1px solid color-mix(in srgb, currentColor 8%, transparent); }
+.vivic-core-list li[data-plain] { grid-template-columns: 1fr auto; }
 .vivic-core-list li:last-child { border-bottom: 0; }
-.vivic-core-list-body { display: flex; flex-direction: column; min-width: 0; }
+.vivic-core-list-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.vivic-core-list-aside { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; text-align: right; min-width: 0; }
+.vivic-core-list-value { font-weight: 500; font-variant-numeric: tabular-nums; color: var(--tone, inherit); }
+.vivic-core-list-day { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.vivic-core-list-domain { align-self: flex-start; color: inherit; font-size: 11px; opacity: .48; }
+.vivic-core-list-empty { margin: 0; padding: 4px 0; }
 .vivic-core-check { display: grid; place-items: center; width: 16px; height: 16px; margin-top: 2px; border-radius: 5px; font-size: 10px; font-weight: 700;
   border: 1.5px solid color-mix(in srgb, var(--tone, currentColor) 45%, transparent); color: var(--tone, currentColor); }
-button.vivic-core-check { padding: 0; background: transparent; cursor: pointer; }
+[data-readonly-checklist] .vivic-core-list li { cursor: default; }
 .vivic-core-list[data-ordered] .vivic-core-check { border: 0; opacity: .5; }
-.vivic-core-list li[data-done] .vivic-core-check { border-color: currentColor; background: currentColor; color: var(--vh-solid, #fff); }
+.vivic-core-list:not([data-ordered]) li[data-done] .vivic-core-check { border-color: currentColor; background: currentColor; color: var(--vh-solid, #fff); }
 .vivic-core-list li[data-done] .vivic-core-list-body > span:first-child { text-decoration: line-through; opacity: .5; }
+.vivic-core-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 2px; padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, currentColor 8%, transparent); }
+.vivic-core-refresh-status { font-weight: 500; }
+.vivic-core-refreshed-at { font-variant-numeric: tabular-nums; }
 .vivic-core-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .vivic-core-table th { padding: 6px 8px 8px 0; text-align: left; font-size: 11px; font-weight: 600; opacity: .55; }
 .vivic-core-table td { padding: 7px 8px 7px 0; border-top: 1px solid color-mix(in srgb, currentColor 8%, transparent); }

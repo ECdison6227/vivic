@@ -32,7 +32,6 @@ export function toDisplayCard(card: Record<string, unknown>): DisplayCard | null
     return rest;
   }) : card.blocks;
   const rich = card.data && typeof card.data === "object" && "record" in card.data && card.data.record;
-  const readonlyChecklist = card.id.startsWith("task:") || Boolean(rich && card.type !== "TodoCard");
   const updatedAt = Number(card.updatedAt);
   const checklistVersion = card.contentVersion ?? card.version;
   const record = coreToRecord({
@@ -41,8 +40,10 @@ export function toDisplayCard(card: Record<string, unknown>): DisplayCard | null
     updatedAt: validTimestamp(updatedAt) ? updatedAt : undefined,
     createdAt: validTimestamp(card.createdAt) ? card.createdAt : undefined,
   });
-  return record ? { id: card.id, ...(readonlyChecklist && { readonlyChecklist }), ...(typeof card.projectId === "string" && { projectId: card.projectId }), pinned, panel, task, updatedAt: validTimestamp(updatedAt) ? updatedAt : 0,
-    checklistVersion: typeof checklistVersion === "number" ? checklistVersion : undefined, expiresAt: countdownExpiry(card.blocks), record } : null;
+  if (!record) return null;
+  const readonlyChecklist = record.displayProps.readonlyChecklist || card.id.startsWith("task:") || Boolean(rich && card.type !== "TodoCard");
+  return { id: card.id, ...(readonlyChecklist && { readonlyChecklist }), ...(typeof card.projectId === "string" && { projectId: card.projectId }), pinned, panel, task, updatedAt: validTimestamp(updatedAt) ? updatedAt : 0,
+    checklistVersion: typeof checklistVersion === "number" ? checklistVersion : undefined, expiresAt: countdownExpiry(card.blocks), record };
 }
 
 /** A countdown-only card leaves the board an hour after its last reminder. */

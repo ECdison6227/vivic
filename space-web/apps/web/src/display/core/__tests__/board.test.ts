@@ -22,19 +22,24 @@ describe("Display card projection", () => {
     expect(visibleCards(rows, NOW - 1).some(card => card.id === "task:old")).toBe(true);
   });
 
-  it("keeps task results and foreign rich records read-only while panels and native checklists can be changed", () => {
+  it("keeps task results and foreign rich records read-only and marks source-backed panels read-only even before the first refresh", () => {
     expect(toDisplayCard(raw("task:run"))?.readonlyChecklist).toBe(true);
     expect(toDisplayCard(raw("scene", { type: "WeeklyScheduleCard", data: { record: {} } }))?.readonlyChecklist).toBe(true);
+    expect(toDisplayCard(raw("panel:manual", { readonlyChecklist: true }))?.readonlyChecklist).toBe(true);
+    expect(toDisplayCard(raw("panel:daily", { refresh: { rhythm: "daily" } }))?.readonlyChecklist).toBe(true);
     expect(toDisplayCard(raw("panel:plan"))?.readonlyChecklist).toBeFalsy();
-    expect(toDisplayCard(raw("todo", { type: "TodoCard", data: { record: {} } }))?.readonlyChecklist).toBeFalsy();
+    expect(toDisplayCard(raw("todo", {
+      type: "TodoCard", data: { record: { displayProps: { items: [] } } },
+      blocks: [{ type: "list", items: [], empty: "暂无待办" }],
+    }))?.readonlyChecklist).toBeFalsy();
   });
 
-  it("normalizes dates and renders both old and ID-bearing Core list items", () => {
+  it("preserves absolute deadlines and renders both old and ID-bearing Core list items", () => {
     const dated = toDisplayCard(raw("pin", { blocks: [{ type: "list", items: [
       { id: "todo_1", title: "First", date: { at: NOW, allDay: false } }, { title: "Old", done: true },
     ] }] }));
     expect(dated?.record.displayProps.blocks).toEqual([{ type: "list", items: [
-      { id: "todo_1", title: "First", date: "2026-11-18 12:00" }, { title: "Old", done: true },
+      { id: "todo_1", title: "First", date: { at: NOW, allDay: false } }, { title: "Old", done: true },
     ] }]);
     expect(toDisplayCard(raw("invalid", { blocks: [{ type: "unexpected" }] }))).toBeNull();
   });

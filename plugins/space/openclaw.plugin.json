@@ -3,7 +3,7 @@
   "name": "Vivic Space",
   "description": "将 OpenClaw 的卡片和字幕显示在已配对的大屏上。",
   "activation": { "onStartup": true },
-  "contracts": { "tools": ["vivic_card", "vivic_space_pair", "vivic_space_say"] },
+  "contracts": { "tools": ["vivic_card", "vivic_panel_refresh", "vivic_space_pair", "vivic_space_say"] },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,

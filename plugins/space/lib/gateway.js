@@ -1,18 +1,31 @@
 import { join } from 'node:path';
 import { createSpace } from './server.js';
 import { isMainCard } from './cards.js';
+import { loadSourceParser } from './refresh.js';
+import { createRefreshHost } from './refresh-host.js';
 import { pluginStores } from './storage.js';
 import { SpaceError } from './errors.js';
 import { spacePath } from './display.js';
 import manifest from '../openclaw.plugin.json' with { type: 'json' };
 
-export function registerSpaceGateway(api, clock) {
+export function registerSpaceGateway(api, clock, refreshHost = createRefreshHost,
+    loadSessionRuntime = () => import('openclaw/plugin-sdk/system-event-runtime')) {
     let space;
     api.registerService({
         id: manifest.id,
         async start(ctx) {
+            await loadSourceParser().catch(error => (ctx.logger ?? console).warn(error.message));
+            const { resolveMainSessionKeyFromConfig } = await loadSessionRuntime().catch(() => ({}));
+            const { resolveSessionAgentId } = await import('openclaw/plugin-sdk/agent-scope-runtime').catch(() => ({}));
             space = await createSpace({
                 stores: pluginStores(api.runtime.state), logger: ctx.logger, clock,
+                panelHost: refreshHost(api),
+                resolveMainSessionTarget() {
+                    const targetSessionKey = resolveMainSessionKeyFromConfig?.();
+                    if (targetSessionKey !== 'global' && !(typeof targetSessionKey === 'string' && /^agent:[^:\s]+:[^\s]+$/u.test(targetSessionKey))) return;
+                    const agentId = resolveSessionAgentId?.({ config: api.runtime.config.current(), sessionKey: targetSessionKey });
+                    if (agentId) return { targetSessionKey, agentId };
+                },
                 staticRoot: api.rootDir && join(api.rootDir, 'space'),
                 onCardChange(row) {
                     if (isMainCard(row))
@@ -48,6 +61,7 @@ export function registerSpaceGateway(api, clock) {
                     !(identity.operatorRoleActor?.kind === 'system' || identity.operatorDeviceTokenIdentity) ||
                     hasCurrentClientAuthority?.() === false)
                     throw new SpaceError(403, '需要所有者或已配对的操作者');
+                return identity.operatorRoleActor?.kind === 'system';
             }
             if (!space) return respond(false, undefined, { code: 'UNAVAILABLE', message: '大屏服务尚未启动', retryable: true });
             try {
