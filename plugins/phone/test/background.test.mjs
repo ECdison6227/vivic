@@ -9,11 +9,12 @@ import '../../voice/scripts/local-sdk.mjs';
 test('网关改写 http.request 时，Unix 请求明确指定独立 Agent', async t => {
   const { localCall } = await import('../lib/transport.js');
   const seen = [];
+  let status = 200, body = { ok: true };
   const proxy = t.mock.method(http, 'request', (opts, callback) => {
     assert.ok(opts.agent instanceof http.Agent && opts.agent !== http.globalAgent);
     seen.push([opts.socketPath,opts.agent]);
     const req = new EventEmitter();
-    req.end = () => { const res = Readable.from([Buffer.from('{"ok":true}')]); res.statusCode = 200; callback(res); };
+    req.end = () => { const res = Readable.from([Buffer.from(JSON.stringify(body))]); res.statusCode = status; callback(res); };
     return req;
   });
   syncBuiltinESMExports();
@@ -21,6 +22,9 @@ test('网关改写 http.request 时，Unix 请求明确指定独立 Agent', asyn
     for (let i = 0; i < 2; i++) assert.deepEqual(await localCall('/private/test.sock', {}), { ok: true });
     assert.equal(seen[0][0], '/private/test.sock');
     assert.equal(seen[0][1], seen[1][1]);
+    status = 409;
+    body = { code: 'TASK_BUSY', message: '虚拟平板正在完成上一步', error: '虚拟平板正在完成上一步' };
+    await assert.rejects(localCall('/private/test.sock', {}), { code: body.code, message: body.message });
   } finally { proxy.mock.restore(); syncBuiltinESMExports(); }
 });
 

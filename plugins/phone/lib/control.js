@@ -9,7 +9,7 @@ import { activationNotice, activationVersion, gatewayOwnerKey, resolveOwner } fr
 import { PhoneError } from './errors.js';
 import { waitForMobileCommands } from './enrollment.js';
 export { PhoneError };
-export function requirePhone(value, message = '参数无效') { if (!value) throw new PhoneError(message); }
+export function requirePhone(value, message = '参数无效', code) { if (!value) throw new PhoneError(message, { code }); }
 export function line(s, max = 160, field = '文字') {
   requirePhone(typeof s === 'string' && s.trim() && s.length <= max && !/[\x00-\x1f`|]/.test(s),
     field + ' 须为 1 至 ' + max + ' 字的单行文字，不能包含控制字符、反引号或竖线');
@@ -23,6 +23,8 @@ function sourceReason(rule) {
 }
 const interventionText = reason => reason === 'overlay' ? '请在独占画面核对并关闭浮层，再交还平板' :
   reason === 'review' ? '需要用户在独占画面核对当前页面' : '需要用户在独占画面完成验证';
+const credentialPrompt = { login: '请你在平板上完成登录', password: '请你在平板上完成密码验证',
+  verification_code: '请你在平板上完成验证码验证', captcha: '请你在平板上完成人机验证' };
 const tutorialHint = '系统教学提示，可按返回或点空白处关闭，然后重新观察。';
 const tutorialFrameHint = '无障碍只能核验教学浮层与底层应用中的一层，本次截图已隐藏。';
 const keyboardFrameHint = '系统键盘已展开，本次隐藏截图，可通过界面树中的输入框继续。';
@@ -124,7 +126,7 @@ export class Phone {
   }
   begin(ctx, p, ownerId) {
     requirePhone(ctx.sessionKey && ctx.sessionId && ctx.runId, '缺少原对话身份');
-    requirePhone(!this.hasOpenTask, '虚拟平板已有任务');
+    requirePhone(!this.hasOpenTask, '虚拟平板已有任务', 'TASK_BUSY');
     requirePhone(![...this.history.values()].some(t => t.retiredRuns?.has(ctx.runId)), '已结束的运行不能重开虚拟平板');
     requirePhone(Array.isArray(p.plan) && p.plan.length >= 1 && p.plan.length <= 24, 'plan 须包含 1 至 24 个计划步骤');
     const intent = line(p.intent, 160, 'intent'), plan = p.plan.map(x => line(x, 160, 'plan 中的步骤'));
@@ -144,11 +146,11 @@ export class Phone {
   find(ctx, id = this.task?.id, active = true) {
     const t = this.history.get(id);
     requirePhone(t && t.sessionKey === ctx.sessionKey && (!ctx.sessionId || t.sessionId === ctx.sessionId),
-      '本对话还没有平板任务：先调用 vivic_phone_task，action=begin，写明 intent 和 plan');
+      '本对话还没有平板任务：先调用 vivic_phone_task，action=begin，写明 intent 和 plan', 'TASK_NOT_FOUND');
     requirePhone(!active || t === this.task && t.phase === 'running',
       t.phase === 'starting' ? '虚拟平板正在启动和配对，请等待原对话的就绪通知' :
       t.phase === 'awaiting_activation' ? '平板等待用户首次启用确认：把 activation.notice 告诉用户并结束本轮，等用户确认'
-        : '这个平板任务已结束：如需继续，重新调用 vivic_phone_task begin');
+        : '这个平板任务已结束：如需继续，重新调用 vivic_phone_task begin', 'TASK_NOT_ACTIVE');
     return t;
   }
   directOwner(ctx) {
@@ -184,7 +186,7 @@ export class Phone {
   }
   status(t = this.task) {
     const status = this.activation.confirmed ? 'confirmed' : t?.phase === 'starting' ? 'starting' : 'required';
-    const activation = { status, version: activationVersion, ...(status === 'required' && { notice: activationNotice }) };
+    const activation = { status, version: activationVersion, canConfirm: false, ...(status === 'required' && { notice: activationNotice }) };
     if (!t) return { phase: 'idle', activation };
     const { id: taskId, originRunId, intent, plan, completed, current, phase, owner, revision, intervention, summary, finalFrame } = t;
     return { taskId, originRunId, intent, plan, completed, current, phase, owner, revision, activation,
@@ -198,7 +200,7 @@ export class Phone {
   async startTask(t, guard = () => {}) {
     try {
       requirePhone(this.activation.confirmed && t === this.task && t.phase === 'starting', '请先确认启用虚拟平板');
-      const current = () => { guard(); t.life.signal.throwIfAborted(); requirePhone(t === this.task && t.phase === 'starting', '任务入口已失效'); };
+      const current = () => { guard(); t.life.signal.throwIfAborted(); requirePhone(t === this.task && t.phase === 'starting', '任务入口已失效', 'TASK_NOT_ACTIVE'); };
       await this.busy?.catch(() => {});
       current();
       await this.device.start();
@@ -226,7 +228,7 @@ export class Phone {
   acceptActivation(t, accepted, version, confirmer) {
     requirePhone(accepted === true && version === activationVersion, '请阅读当前风险提醒并明确确认启用');
     requirePhone(t === this.task && (t.phase === 'awaiting_activation' || t.phase === 'starting' && t.startup ||
-      t.phase === 'running' && t.startup), '首次启用入口已失效');
+      t.phase === 'running' && t.startup), '首次启用入口已失效', 'TASK_NOT_ACTIVE');
     if (t.phase !== 'awaiting_activation') return false;
     const firstOwner = t.ownerId === gatewayOwnerKey ? confirmer : t.ownerId;
     this.activation.bind(this.activation.ownerId ?? firstOwner);
@@ -266,7 +268,7 @@ export class Phone {
     t.current = '启动失败：' + reason;
     this.event('startup_failed');
   }
-  lockAgent() { requirePhone(this.task?.phase === 'running' && this.task.owner === 'agent', '虚拟平板已暂停助手访问'); }
+  lockAgent() { requirePhone(this.task?.phase === 'running' && this.task.owner === 'agent', '虚拟平板已暂停助手访问', 'FRAME_HIDDEN'); }
   logProtection(app, finding, target = this.mobileFlight?.debugTarget) {
     // app comes from an observation, never from the model's request_user display name.
     const pkg = typeof app === 'string' && /^(?:android|[a-zA-Z]\w*(?:\.[a-zA-Z]\w*)+)$/.test(app) ? app : 'unknown';
@@ -282,28 +284,29 @@ export class Phone {
     }
     console.info('[vivic-phone] ' + JSON.stringify(entry));
   }
-  protect(app, reason, node, finding, instruction = interventionText(reason), target) {
+  protect(app, reason, node, finding, instruction, target) {
     this.logProtection(this.task.app, finding, target);
     delete this.task.otherNode;
-    const intervention = { id: randomUUID(), app: line(app), reason, nodeId: node };
+    const prompt = instruction?.prompt ?? credentialPrompt[reason];
+    const intervention = { id: randomUUID(), app: line(app), reason, nodeId: node, ...(prompt && { prompt }) };
     const t = this.task;
     this.resetAccess();
     t.owner = 'waiting_user';
     t.intervention = intervention;
-    t.current = instruction;
+    t.current = instruction?.current ?? interventionText(reason);
     this.touch();
     this.event('action_required');
   }
   stopViewing(app, reason, node, finding) {
     this.protect(app, reason, node, finding);
-    throw new PhoneError(interventionText(reason));
+    throw new PhoneError(interventionText(reason), { code: 'SECURE_SCREEN_BLOCKED' });
   }
   exclusive(work, externalGuard = () => {}) {
-    requirePhone(!this.busy, '虚拟平板正在完成上一步');
+    requirePhone(!this.busy, '虚拟平板正在完成上一步', 'TASK_BUSY');
     const epoch = this.epoch;
     const guard = () => {
       externalGuard();
-      requirePhone(this.epoch === epoch && this.task?.phase === 'running', '操作已中断');
+      requirePhone(this.epoch === epoch && this.task?.phase === 'running', '操作已中断', 'FRAME_HIDDEN');
     };
     guard();
     this.touch();
@@ -376,14 +379,14 @@ export class Phone {
     if (!finding) return action.type === 'activate' ? { ...action, ref: targetOf(action, snapshot).ref } : action;
     const instruction = pressInstruction(action, snapshot, finding);
     this.protect(snapshot.package, 'review', node, finding, instruction, target);
-    throw new PhoneError(instruction);
+    throw new PhoneError(instruction.current, { code: 'ACTION_REQUIRED' });
   }
   async beforeMobile(ctx, p, check) {
     requirePhone(ctx.sessionKey && ctx.sessionId, '缺少原会话身份');
     requirePhone(typeof ctx.runId === 'string' && typeof ctx.toolCallId === 'string' && ctx.toolCallId.trim(), '缺少运行或工具调用标识');
     requirePhone(!['gatewayUrl','gatewayToken','gatewayPassword'].some(k => k in p), '只允许本机网关');
     const owner = this.directOwner(ctx);
-    requirePhone(owner || this.isWake(ctx), '只允许所有者或本任务已授权的唤醒轮次使用 vivic_tablet');
+    requirePhone(owner || this.isWake(ctx), '只允许所有者或本任务已授权的唤醒轮次使用 vivic_tablet', 'FORBIDDEN');
     const t = this.find(ctx);
     this.lockAgent();
     // A polling client can be refreshing the current frame at every model call.
@@ -400,7 +403,7 @@ export class Phone {
     requirePhone(ctx.sessionId === t.sessionId && t.retiredRuns.has(ctx.runId) && ctx.toolCallId, '请在原任务中先查询状态');
     const node = p.node ?? this.device.nodeId;
     requirePhone(node && (node === this.device.nodeId || node === t.otherNode), '只能操作专用平板。其他节点须由用户在原任务中明确指定');
-    requirePhone(!this.busy, '请等待上一次平板操作结束');
+    requirePhone(!this.busy, '请等待上一次平板操作结束', 'TASK_BUSY');
     let inputPage, action, target;
     if (p.action === 'act') {
       const o = this.observation;
@@ -410,7 +413,7 @@ export class Phone {
       if (this.debugDir && node === this.device.nodeId) target = debugTarget(action, o.snapshot, this.debugRaw);
       if (action.type === 'global_action' && action.name === 'notifications') {
         this.protect(o.snapshot.package, 'verification_code', node, diagnostic('open_notifications'), undefined, target);
-        throw new PhoneError('通知可能含验证码，需要用户介入');
+        throw new PhoneError('通知可能含验证码，需要用户介入', { code: 'SECURE_SCREEN_BLOCKED' });
       }
       if (o.tutorial && action.type !== 'wait') {
         if (blankTutorialTap(action, o.snapshot)) action = { type: 'global_action', name: 'back' };
@@ -511,7 +514,7 @@ export class Phone {
   }
   selectOther(id) {
     this.lockAgent();
-    requirePhone(!this.busy, '平板正在操作');
+    requirePhone(!this.busy, '平板正在操作', 'TASK_BUSY');
     this.resetAccess();
     this.task.otherNode = id;
     this.event('control');
@@ -532,7 +535,7 @@ export class Phone {
       if (!observe || attempt === 3) {
         if (missingPackage) return page;
         this.logProtection(page.retryForeground, diagnostic('foreground_snapshot_pending'));
-        throw new PhoneError('前台应用已切换到 ' + page.retryForeground + '，无障碍快照尚未同步，请重新 observe');
+        throw new PhoneError('前台应用已切换到 ' + page.retryForeground + '，无障碍快照尚未同步，请重新 observe', { code: 'FRAME_HIDDEN' });
       }
       await pause(150 * (attempt + 1), undefined, { signal: this.task.life.signal });
       guard();
@@ -556,7 +559,7 @@ export class Phone {
     }
     if (page.diagnostic) this.logProtection(page.app, page.diagnostic);
     else if (this.debugDir && semanticOnly) this.logProtection(page.app, diagnostic(keyboardVisible ? 'keyboard_visible' : 'unverified_window_pixels'));
-    if (page.withholdWidgetText) throw new PhoneError('桌面文字含疑似短码或无法完整核验，已隐藏本次画面和文字。可刷新或在任务面板接管查看');
+    if (page.withholdWidgetText) throw new PhoneError('桌面文字含疑似短码或无法完整核验，已隐藏本次画面和文字。可刷新或在任务面板接管查看', { code: 'FRAME_HIDDEN' });
     return { ...page, tutorial, semanticOnly: semanticOnly || page.semanticOnly, keyboardVisible, dialogWindow };
   }
   async checkFrameSource(frame, guard) {
@@ -601,7 +604,7 @@ export class Phone {
     const owner = this.directOwner(ctx);
     if (!owner) {
       requirePhone(this.isWake(ctx) && p.action !== 'begin' && (!p.taskId || p.taskId === this.task.id),
-        '只允许所有者发起任务；唤醒轮次只能继续原任务');
+        '只允许所有者发起任务；唤醒轮次只能继续原任务', 'FORBIDDEN');
     }
     if (p.action === 'begin') {
       const state = this.begin(ctx, p, owner);
@@ -616,7 +619,7 @@ export class Phone {
     const inferTask = p.taskId === undefined && ['request_user', 'progress', 'finish'].includes(p.action);
     if (!inferTask) requirePhone(p.taskId, '请指定原任务：先调用 vivic_phone_task 的 status 取得 taskId');
     const t = this.find(ctx, p.taskId, p.action !== 'status');
-    requirePhone(!owner || resolveOwner(t.ownerId, ctx), '当前账户无权访问原任务');
+    requirePhone(!owner || resolveOwner(t.ownerId, ctx), '当前账户无权访问原任务', 'FORBIDDEN');
     if (p.action === 'status') {
       if (t.phase === 'running' && t.owner === 'agent' && ctx.runId) t.retiredRuns.add(ctx.runId);
       return this.status(t);
@@ -683,9 +686,10 @@ export class Phone {
   }
   take(conn, interventionId) {
     const t = this.task;
-    requirePhone(t?.phase === 'running', '虚拟平板尚未启用或任务已结束');
-    requirePhone(!this.controller || this.controller.conn === conn, '虚拟平板正在由另一连接独占');
-    if (t.owner === 'waiting_user') requirePhone(t.intervention.id === interventionId, '介入入口已失效');
+    requirePhone(t?.phase === 'running', '虚拟平板尚未启用或任务已结束', 'TASK_NOT_ACTIVE');
+    requirePhone(!this.controller || this.controller.conn === conn, '虚拟平板正在由另一连接独占', 'TASK_BUSY');
+    if (t.owner === 'waiting_user' || interventionId !== undefined)
+      requirePhone(t.intervention && t.intervention.id === interventionId, '介入入口已失效', 'TAKEOVER_EXPIRED');
     const owner = t.owner === 'waiting_user' ? 'waiting_user' : 'user';
     this.logProtection(this.observation?.snapshot.package ?? t.app, diagnostic('user_takeover'));
     this.resetAccess();
@@ -697,7 +701,7 @@ export class Phone {
     return this.controller.token;
   }
   checkController(token) {
-    requirePhone(this.controller?.token && this.controller.token === token && this.task?.phase === 'running', '接管入口已失效');
+    requirePhone(this.controller?.token && this.controller.token === token && this.task?.phase === 'running', '接管入口已失效', 'TAKEOVER_EXPIRED');
   }
   disconnect(conn) {
     if (this.controller?.conn !== conn) return;
@@ -705,9 +709,10 @@ export class Phone {
     this.event('control');
   }
   release(conn, interventionId, safeToResume) {
-    requirePhone(this.controller?.conn === conn && safeToResume === true, '请在独占连接中确认画面可交还');
+    requirePhone(this.controller?.conn === conn, '请在独占连接中确认画面可交还', 'TAKEOVER_EXPIRED');
+    requirePhone(safeToResume === true, '请在独占连接中确认画面可交还');
     const t = this.task;
-    requirePhone(t.owner === 'user' ? !interventionId : interventionId && interventionId === t.intervention?.id, '介入入口已失效');
+    requirePhone(t.owner === 'user' ? !interventionId : interventionId && interventionId === t.intervention?.id, '介入入口已失效', 'TAKEOVER_EXPIRED');
     this.resetAccess();
     t.owner = 'agent';
     t.needsFreshFrame = true;
@@ -732,14 +737,14 @@ export class Phone {
     this.checkController(token);
     // The human types on Android's own soft keyboard. The private input channel accepts no credential strings.
     requirePhone(['left_click', 'left_click_drag', 'key'].includes(p.action) && p.text === undefined, '请直接使用虚拟平板画面上的键盘');
-    requirePhone(this.controller.frame && p.displayFrameId === this.controller.frame.displayFrameId, '请刷新虚拟平板画面');
+    requirePhone(this.controller.frame && p.displayFrameId === this.controller.frame.displayFrameId, '请刷新虚拟平板画面', 'STALE_FRAME_ID');
     const expected = this.controller.frame.signature;
     const action = privateStep(p, this.controller.frame);
     this.controller.frame = undefined;
     return this.exclusive(async guard => {
       const current = await this.device.frameSignature(guard);
       guard();
-      requirePhone(current === expected, '平板画面已变化，请刷新后再操作');
+      requirePhone(current === expected, '平板画面已变化，请刷新后再操作', 'STALE_FRAME_ID');
       await this.device.privatePerform(action, guard);
       return { ok: true };
     }, check);
@@ -766,12 +771,12 @@ export class Phone {
       // node refs. Keep that option available while the client polls its animation.
       if (s.tutorial && s.tutorial === previous?.tutorial && previous.node === this.device.nodeId &&
           s.app === previous.snapshot.package) this.observation = previous;
-      requirePhone(!s.semanticOnly, frameHint(s) + (s.tutorial ? tutorialHint : ''));
+      requirePhone(!s.semanticOnly, frameHint(s) + (s.tutorial ? tutorialHint : ''), 'FRAME_HIDDEN');
       const after = await this.device.privateScreenshot(guard);
       guard();
       if (before !== after.signature) {
         this.logProtection(s.app, diagnostic('frame_changed'));
-        throw new PhoneError('画面正在变化，请刷新');
+        throw new PhoneError('画面正在变化，请刷新', { code: 'FRAME_HIDDEN' });
       }
       this.frame = { ...after, app: s.app, tutorial: s.tutorial, displayFrameId: randomUUID() };
       return publicFrame(this.frame);
@@ -784,7 +789,7 @@ export class Phone {
       this.cancel = { conn, token: randomUUID(), expires: Date.now() + 60000 };
       return { confirmationRequired: true, challenge: this.cancel.token };
     }
-    requirePhone(this.cancel?.conn === conn && this.cancel.token === challenge && this.cancel.expires >= Date.now(), '取消确认已失效');
+    requirePhone(this.cancel?.conn === conn && this.cancel.token === challenge && this.cancel.expires >= Date.now(), '取消确认已失效', 'CONFIRMATION_EXPIRED');
     this.end('cancelled');
     return this.status();
   }

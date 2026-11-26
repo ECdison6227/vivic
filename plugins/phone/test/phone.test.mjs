@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Readable } from 'node:stream';
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -64,16 +65,27 @@ async function fixture(t, activation = { confirmed: true }, initial = ctx, debug
 }
 function gatewayFixture(f, handler) {
   const methods = {}, calls = [], pushes = [], backgroundCalls = [], service = new AbortController(), authority = new AbortController(), clientLife = new AbortController();
+  const requests = new AsyncLocalStorage();
   let privateRoute;
   const auth = { target: ctx, assertCurrent() { authority.signal.throwIfAborted(); },
     retain() { return { assertCurrent: this.assertCurrent, signal: authority.signal, release() {} }; } };
   const client = { connId: 'client-A', authenticatedUserProfile: { profileId: 'owner-a' }, connect: { role: 'operator', scopes: ['operator.admin', 'operator.write'] }, connectionSignal: clientLife.signal,
     internal: { authenticatedOperator: true, operatorDeviceTokenIdentity: {} } };
   const gateway = registerGateway({ registerGatewayMethod(name, handler, options) {
-    assert.equal(options.sessionAccess.requiredTool, 'vivic_phone_task');
-    assert.equal(options.scope, 'operator.write');
+    if (name === 'vivic.phone.status') assert.deepEqual(options, { scope: 'operator.read' });
+    else assert.deepEqual(options, { scope: 'operator.write', sessionAccess: { mode: 'write', requiredTool: 'vivic_phone_task' } });
     methods[name] = handler;
   }, registerHttpRoute(route) { privateRoute = route; } }, () => f.phone, async (method, params) => {
+    if (method === 'vivic.phone.statusAccess') {
+      const { as, invocation } = requests.getStore();
+      if (params.sessionKey !== invocation.target.sessionKey || auth.toolAllowed === false ||
+          !as.connect.scopes.some(s => ['operator.write', 'operator.admin'].includes(s)))
+        return { ok: false, error: { code: 'FORBIDDEN', message: '无原会话写权限' } };
+      let reply;
+      await methods[method]({ params, client: { ...as, internal: { ...as.internal, operatorRunAuthority: {} } },
+        sessionAccessAuthority: invocation, respond(ok, payload, error) { reply = { ok, payload, error }; } });
+      return reply;
+    }
     calls.push({ method, params });
     if (handler) return handler(method, params);
     return { ok: true, payload: { runId: params.idempotencyKey } };
@@ -94,11 +106,12 @@ function gatewayFixture(f, handler) {
     const request = new AbortController();
     const invocation = { target: auth.target, assertCurrent() { request.signal.throwIfAborted(); auth.assertCurrent(); },
       retain() { this.assertCurrent(); return auth.retain(); } };
-    await methods['vivic.phone.' + name]({ client: as, sessionAccessAuthority: invocation, signal: request.signal,
+    await requests.run({ as, invocation }, () => methods['vivic.phone.' + name]({ client: as,
+      sessionAccessAuthority: name === 'status' ? undefined : invocation, signal: request.signal,
       hasCurrentClientAuthority: () => !request.signal.aborted,
       context: { broadcastToConnIds(name, payload, ids) { pushes.push({ name, payload, ids: [...ids] }); } },
       params: { sessionKey: ctx.sessionKey, taskId: f.taskId, ...params },
-      respond(ok, data, error) { result = ok ? data : { error: error.message }; request.abort(); } });
+      respond(ok, data, error) { result = ok ? data : { code: error.code, error: error.message }; request.abort(); } }));
     return result;
   }
   async function privateRequest(token, data) {
@@ -110,8 +123,81 @@ function gatewayFixture(f, handler) {
     await privateRoute.handler(req, { writeHead() {}, end(body) { result = JSON.parse(body); } });
     return result;
   }
-  return { rpc, calls, pushes, clientLife, authority, privateRequest, client, backgroundCalls, service };
+  return { rpc, calls, pushes, clientLife, auth, authority, privateRequest, client, backgroundCalls, service };
 }
+
+test('省略会话只发现有权访问的进行中任务，不订阅、不读取历史或泄露正文', async t => {
+  const f = await fixture(t, { confirmed: false }), g = gatewayFixture(f);
+  const params = { sessionKey: undefined, taskId: undefined, subscribe: true };
+  const discover = as => g.rpc('status', params, as);
+  const expected = { taskId: f.taskId, sessionKey: ctx.sessionKey, intent: '查看设置',
+    phase: 'awaiting_activation', owner: 'waiting_user' };
+  assert.deepEqual(await discover(), { tasks: [expected] });
+  f.phone.event('progress');
+  assert.deepEqual(g.pushes, []);
+  for (const as of [
+    { ...g.client, connect: { role: 'operator', scopes: ['operator.read'] } },
+    { ...g.client, internal: { ...g.client.internal, operatorRunAuthority: {} } },
+    { ...g.client, authenticatedUserProfile: { profileId: '其他账户' }, connect: { role: 'operator', scopes: ['operator.write'] } },
+  ]) assert.deepEqual(await discover(as), { tasks: [] });
+  for (const target of [{ ...ctx, sessionKey: 'agent:main:other' }, { ...ctx, sessionId: randomUUID() }]) {
+    g.auth.target = target;
+    assert.deepEqual(await discover(), { tasks: [] });
+  }
+  g.auth.target = ctx;
+  g.auth.toolAllowed = false;
+  assert.deepEqual(await discover(), { tasks: [] });
+  assert.equal((await g.rpc('status')).code, 'FORBIDDEN');
+  g.auth.toolAllowed = true;
+  assert.equal((await g.rpc('statusAccess')).code, 'FORBIDDEN');
+  const revoked = { ...g.client, invalidated: false };
+  const duringRevocation = discover(revoked);
+  revoked.invalidated = true;
+  assert.deepEqual(await duringRevocation, { tasks: [] });
+  const duringStop = discover();
+  f.phone.end('stopped');
+  assert.deepEqual(await duringStop, { tasks: [] });
+  assert.deepEqual(await discover(), { tasks: [] });
+  assert.equal((await g.rpc('status')).phase, 'stopped');
+  f.phone.task = undefined;
+  assert.deepEqual(await discover(), { tasks: [] });
+});
+
+test('启用确认能力按连接返回，管理员和普通写入者的状态、订阅与确认一致', async t => {
+  const f = await fixture(t, { confirmed: false }), g = gatewayFixture(f);
+  const writer = { ...g.client, connId: 'writer', connect: { role: 'operator', scopes: ['operator.write'] } };
+  for (const [client, expected] of [[g.client, true], [writer, false]]) {
+    const status = await g.rpc('status', { subscribe: true, taskId: undefined }, client);
+    assert.equal(status.activation.canConfirm, expected);
+    assert.equal((await g.rpc('status', {}, client)).activation.canConfirm, expected);
+  }
+  f.phone.event('progress');
+  assert.deepEqual(g.pushes.map(p => [p.ids[0], p.payload.activation.canConfirm]), [['client-A', true], ['writer', false]]);
+  assert.equal((await g.rpc('confirmActivation', { accepted: true, version: activationVersion }, writer)).code, 'ADMIN_REQUIRED');
+  g.auth.target = { ...ctx, sessionId: randomUUID() };
+  const idle = await g.rpc('status', { taskId: undefined }, writer);
+  assert.equal(idle.phase, 'idle');
+  assert.equal(idle.activation.canConfirm, false);
+});
+
+test('私有路径相对网关根，过期令牌、旧帧编号及像素变化有可分支的错误码', async t => {
+  const f = await fixture(t), g = gatewayFixture(f);
+  const { token, privatePath } = await g.rpc('takeover');
+  assert.equal(privatePath, '/vivic-phone/private');
+  const frame = await g.privateRequest(token, { action: 'frame' });
+  const input = { action: 'left_click', x: 1, y: 1, displayFrameId: '旧帧' };
+  const stale = await g.privateRequest(token, input);
+  assert.equal(stale.code, 'STALE_FRAME_ID');
+  assert.equal(stale.message, stale.error);
+  f.device.signature = '新画面';
+  assert.equal((await g.privateRequest(token, { ...input, displayFrameId: frame.displayFrameId })).code, 'STALE_FRAME_ID');
+  assert.deepEqual(f.log, []);
+  assert.equal((await g.rpc('frame')).code, 'FRAME_HIDDEN');
+  await g.rpc('release', { safeToResume: true });
+  const expired = await g.privateRequest(token, { action: 'frame' });
+  assert.equal(expired.code, 'TAKEOVER_EXPIRED');
+  assert.equal(expired.message, expired.error);
+});
 
 test('真实网关处理器独占输入、显式恢复与叫停只作用于原对话的运行', async t => {
   const f = await fixture(t), g = gatewayFixture(f);
@@ -127,6 +213,7 @@ test('真实网关处理器独占输入、显式恢复与叫停只作用于原�
   assert.ok((await g.rpc('release', { safeToResume: true })).error);
   const args = { safeToResume: true, interventionId };
   assert.equal((await g.rpc('completeIntervention', args)).owner, 'agent');
+  assert.equal((await g.rpc('takeover', { interventionId })).code, 'TAKEOVER_EXPIRED');
   await g.rpc('completeIntervention', args);
   await f.phone.task.resume.work;
   assert.equal(g.calls.filter(c => c.method === 'chat.send').length, 1);
@@ -236,7 +323,9 @@ test('接管丢弃在途观察，等待介入时所有模型及旁观通道停�
   await f.before({ action: 'observe' });
   const { token, controlPending } = await g.rpc('takeover');
   assert.equal(controlPending, true);
-  assert.match((await g.privateRequest(token, { action: 'frame' })).error, /正在完成上一步/);
+  const busy = await g.privateRequest(token, { action: 'frame' });
+  assert.match(busy.error, /正在完成上一步/);
+  assert.equal(busy.code, 'TASK_BUSY');
   const lost = await f.result(snapshot('秘密'), 'call', '秘密');
   assert.doesNotMatch(JSON.stringify(lost), /秘密|frame-data/);
   assert.ok((await g.privateRequest(token, { action: 'frame' })).base64);
@@ -246,6 +335,7 @@ test('接管丢弃在途观察，等待介入时所有模型及旁观通道停�
   assert.equal((await f.before({ action: 'act', snapshotId: s.snapshotId, mobileAction: { type: 'global_action', name: 'home' }, confirmed: true })).block, true);
   const pending = f.task({ action: 'request_user', reason: 'login', app: '示例站点' });
   assert.equal(pending.owner, 'waiting_user');
+  assert.equal(pending.intervention.prompt, '请你在平板上完成登录');
   assert.equal((await f.before({ action: 'observe' })).block, true);
   assert.ok((await g.rpc('frame')).error);
 });
@@ -292,6 +382,8 @@ test('付款、发送和未知目标在派发前直接交给用户，等待期�
     assert.equal(notice.owner, 'waiting_user');
     assert.equal(notice.intervention.reason, 'review');
     assert.ok(notice.current.includes(instruction));
+    if (button === '未知操作') assert.ok(!('prompt' in notice.intervention));
+    else assert.equal(notice.intervention.prompt, '请你自己按『' + button.split(' ')[0] + '』');
     assert.doesNotMatch(JSON.stringify(notice), /100 元|抄送|其他人|frame-data/);
     assert.equal(f.phone.observation, undefined);
     assert.equal(f.phone.frame, undefined);
@@ -311,6 +403,7 @@ test('过期按钮引用仍可交接且不会提示错误按钮，也不要求�
   const waiting = f.task({ action: 'request_user', app: '示例', reason: 'review', snapshotId: '旧快照', ref: 'n1' });
   assert.equal(waiting.owner, 'waiting_user');
   assert.doesNotMatch(waiting.current, /购买/);
+  assert.ok(!('prompt' in waiting.intervention));
   assert.match(waiting.current, /自己按画面提示完成/);
 
   const second = await fixture(t);
@@ -401,6 +494,8 @@ test('Code Mode 返回可纠正的累计步数和收尾错误，错误不改变�
   assert.equal(first.completed, 1);
   for (const failed of [rollback, overflow]) {
     assert.equal(failed.ok, false);
+    assert.equal(failed.code, 'INVALID_REQUEST');
+    assert.equal(failed.message, failed.error);
     assert.match(failed.error, /计划共 2 步.*已记录 1 步.*completed.*1 至 2/);
   }
   assert.match(early.error, /1\/2.*progress.*2/);
@@ -488,6 +583,7 @@ test('助手写好草稿主动让出最后一按，只有独占用户可执行�
   const waiting = f.task({ action: 'request_user', app: '示例', reason: 'review', snapshotId: prepared, ref: 'n1' });
   assert.equal(waiting.owner, 'waiting_user');
   assert.match(waiting.current, /自己按「发送」完成/);
+  assert.equal(waiting.intervention.prompt, '请你自己按『发送』');
   const interventionId = waiting.intervention.id;
   const { token } = await g.rpc('takeover', { interventionId });
   const frame = await g.privateRequest(token, { action: 'frame' });
@@ -780,7 +876,7 @@ test('插件注册顶层工具、网关节点策略和防绕行钩子', async ()
     if (options.name === 'vivic_phone_task') taskParameters = factory(ctx).parameters.properties;
   }, registerNodeInvokePolicy(policy) { commands.push(...policy.commands); }, on(n) { hooks.push(n); }, registerGatewayMethod(n) { methods.push(n); },
     registerHttpRoute() {}, registerService() {} });
-  const supported = ['status', 'confirmActivation', 'allowNode', 'frame', 'takeover', 'release', 'completeIntervention', 'stop', 'cancel'];
+  const supported = ['status', 'statusAccess', 'confirmActivation', 'allowNode', 'frame', 'takeover', 'release', 'completeIntervention', 'stop', 'cancel'];
   assert.deepEqual(methods.sort(), supported.map(name => 'vivic.phone.' + name).sort());
   assert.deepEqual(taskParameters.action.enum, ['begin', 'status', 'progress', 'request_user', 'finish']);
   assert.deepEqual(Object.keys(taskParameters).sort(),
@@ -813,8 +909,15 @@ test('客户端画面变化后经过独立语义核验，验证码页面及失�
     const result = await view;
     assert.ok(result.error);
     assert.doesNotMatch(JSON.stringify([result, g.pushes, f.phone.status()]), /132465|frame-data/);
-    if (taken) assert.ok((await taken).token);
-    else assert.equal(f.phone.status().intervention.reason, 'verification_code');
+    if (taken) {
+      assert.ok((await taken).token);
+      assert.equal(result.code, 'FRAME_HIDDEN');
+    }
+    else {
+      assert.equal(result.code, 'SECURE_SCREEN_BLOCKED');
+      assert.equal(f.phone.status().intervention.reason, 'verification_code');
+      assert.match(f.phone.status().intervention.prompt, /平板上.*验证/);
+    }
   }
 });
 
@@ -1516,7 +1619,9 @@ test('phone-e2e-12 的完整桌面文字、日期和时间可观察；不可读�
   const partial = await f.operate();
   assert.ok(partial.details.nodes.some(n => n.text === '设置'));
   assert.ok(partial.content.every(c => c.type === 'text'));
-  assert.match((await g.rpc('frame')).error, /截图已隐藏/);
+  const hidden = await g.rpc('frame');
+  assert.equal(hidden.code, 'FRAME_HIDDEN');
+  assert.match(hidden.error, /截图已隐藏/);
   assert.equal(f.phone.frame, undefined);
   assert.equal(f.phone.status().owner, 'agent');
   assert.equal(f.events.some(e => e.kind === 'action_required'), false);

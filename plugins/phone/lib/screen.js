@@ -408,6 +408,33 @@ function controlNodes(target, s, action) {
   const scope = subtree(s.nodes, target, true);
   return action.type === 'activate' ? scope : scope.filter(visible);
 }
+function buttonName(controls, snapshot, action) {
+  const fields = snapshot.nodes.filter(isInput).flatMap(captions).map(normalizedLabel).filter(Boolean);
+  const formValues = fields.length ? new RegExp(fields.sort((a, b) => b.length - a.length).map(RegExp.escape).join('|'), 'iu') : undefined;
+  // An editable child can have its own static text descendants (e.g. Compose).
+  const inputRefs = new Set();
+  const labels = [];
+  for (const n of controls) {
+    if (isInput(n) || inputRefs.has(n.parentRef)) { inputRefs.add(n.ref); continue; }
+    if (action.type === 'tap' && !visible(n)) continue;
+    for (const caption of captions(n)) {
+      const label = normalizedLabel(caption);
+      if (codeLabel.test(label) || passwordLabel.test(label)) continue;
+      labels.push(...label.split(formValues).map(part => part.trim()).filter(Boolean));
+    }
+  }
+  // A transaction caption may name a payee or include an amount after the verb.
+  for (const label of labels) {
+    const verb = manualVerb(label);
+    if (verb) return verb[0];
+    if (navigation.test(label) || primaryCaption.test(label) || backLabel.test(label)) return label;
+  }
+  // Custom primary buttons need not use one of the known verbs. Accept a single
+  // plain caption. Omit mixed descriptions, account/recipient labels and numbers.
+  const label = labels[0];
+  if (label && labels.every(v => v === label) && !recipient.test(label) &&
+      /^\p{L}+(?: \p{L}+){0,3}$/u.test(label)) return label;
+}
 function backButton(target, labels) {
   return target && (backLabel.test(resource(target)) ||
     labels.some(v => backLabel.test(normalizedLabel(v))));
@@ -469,26 +496,24 @@ export function actionFinding(action, s, semanticOnly = false, dialogWindow = fa
   if (!labels.length && transactionPage(s)) return diagnostic('unlabeled_transaction_action', target);
 }
 
-// Copy a short button caption only. Form values, recipients and instructions embedded
-// in long labels do not belong in the task status or progress event.
+// Only a visible action name belongs in progress events. An accessible caption
+// can also contain a recipient, a price, or the whole draft.
 export function pressInstruction(action, snapshot, finding) {
-  if (finding?.rule === 'replace_existing_text') return '输入框中已有内容或无法核实为空，请你在独占画面核对并亲自修改，再交还平板。';
-  if (finding?.rule === 'back_with_existing_text') return '页面中有已填写的输入框，返回可能保存或丢弃内容。请你核对后自己按「返回」，再交还平板。';
-  if (finding?.rule === 'unclear_draft_action') return '页面已有填写内容，当前按钮的用途不明确。请你在独占画面核对后自己按，再交还平板。';
-  const target = snapshot && targetOf(action, snapshot);
-  if (target && actionable(target)) {
-    const controls = controlNodes(target, snapshot, action);
-    const labels = controls.flatMap(captions);
-    const idVerb = controls.map(n => manualVerb(resource(n))).find(Boolean);
-    if (idVerb && !labels.some(manualVerb)) return '控件标识提示该按钮可能执行「' + idVerb[0] + '」。请你在独占画面核对后自己按，再交还平板。';
-    for (const label of labels.map(normalizedLabel)) {
-      const verb = manualVerb(label);
-      const neutral = navigation.test(label) || primaryCaption.test(label) || /^(?:允许|allow)$/iu.test(label);
-      const button = neutral ? label : verb?.index === 0 && verb[0];
-      if (button) return '请核对独占画面，请你自己按「' + button + '」完成，再交还平板。';
-    }
+  const target = snapshot && ['activate', 'tap'].includes(action.type) && targetOf(action, snapshot);
+  const controls = target && actionable(target) && !isInput(target) ? subtree(snapshot.nodes, target, true) : [];
+  const name = controls.length ? buttonName(controls, snapshot, action) : undefined;
+  const button = name && [...name].slice(0, 20).join('');
+  const prompt = button && '请你自己按『' + button + '』';
+  let current = '请核对独占画面中的目标和后果。如需继续，请你自己按画面提示完成，再交还平板。';
+  if (finding?.rule === 'replace_existing_text') current = '输入框中已有内容或无法核实为空，请你在独占画面核对并亲自修改，再交还平板。';
+  else if (finding?.rule === 'back_with_existing_text') current = '页面中有已填写的输入框，返回可能保存或丢弃内容。请你核对后自己按「返回」，再交还平板。';
+  else if (finding?.rule === 'unclear_draft_action') current = '页面已有填写内容，当前按钮的用途不明确。请你在独占画面核对后自己按，再交还平板。';
+  else {
+    const idVerb = !manualVerb(button) && controls.map(n => manualVerb(resource(n))).find(Boolean);
+    if (idVerb) current = '控件标识提示该按钮可能执行「' + idVerb[0] + '」。请你在独占画面核对后自己按，再交还平板。';
+    else if (button) current = '请核对独占画面，请你自己按「' + button + '」完成，再交还平板。';
   }
-  return '请核对独占画面中的目标和后果。如需继续，请你自己按画面提示完成，再交还平板。';
+  return { current, prompt };
 }
 
 export async function projectFrame(raw) {

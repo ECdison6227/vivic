@@ -20,6 +20,14 @@ export const safeError = error => {
   console.warn('[vivic-phone] 平板请求未完成');
   return '虚拟平板暂不可用';
 };
+export const clientError = (error, recoveryHint = '') => ({
+  code: error instanceof PhoneError ? error.clientCode : 'SERVICE_UNAVAILABLE',
+  message: safeError(error) + (error instanceof PhoneError ? '' : recoveryHint),
+});
+export function sendError(res, error) {
+  const { code, message } = clientError(error);
+  sendJson(res, 409, { code, message, error: message });
+}
 export function sendJson(res, status, data) {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   res.end(JSON.stringify(data));
@@ -50,7 +58,7 @@ export async function listen(socketPath, handle) {
       const result = await handle(body, check);
       check();
       sendJson(res, 200, result);
-    } catch (e) { if (!res.destroyed) sendJson(res, 409, { error: safeError(e) }); }
+    } catch (e) { if (!res.destroyed) sendError(res, e); }
   });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(socketPath, resolve); });
   return () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
@@ -64,11 +72,11 @@ export function localCall(socketPath, body, signal) {
       headers: { 'Content-Type': 'application/json' } }, async res => {
       try {
         const value = await readJson(res, 12 * 1024 * 1024);
-        if (res.statusCode !== 200) throw new PhoneError(value.error || '虚拟平板请求失败');
+        if (res.statusCode !== 200) throw new PhoneError(value.error || '虚拟平板请求失败', { code: value.code });
         resolve(value);
       } catch (e) { reject(e); }
     });
-    req.on('error', () => reject(new PhoneError('虚拟平板服务未连接或请求已中断')));
+    req.on('error', () => reject(new PhoneError('虚拟平板服务未连接或请求已中断', { code: 'SERVICE_UNAVAILABLE' })));
     req.end(JSON.stringify(body));
   });
 }

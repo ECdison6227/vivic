@@ -11,7 +11,7 @@ import { beforeTool, tabletTool } from './lib/mobile.js';
 import { tabletNodePolicy } from './lib/node-policy.js';
 import { checkNodeLinkConfig } from './lib/node-link.js';
 import { Enrollment } from './lib/enrollment.js';
-import { handleLocal, listen, localCall, safeError } from './lib/transport.js';
+import { clientError, handleLocal, listen, localCall } from './lib/transport.js';
 
 const string = { type: 'string', minLength: 1, maxLength: 160 };
 const choice = values => ({ type: 'string', enum: values });
@@ -54,9 +54,10 @@ export function phoneTaskTool(ctx, call, phone) {
         }
         return { content: [{ type: 'text', text: JSON.stringify(status) }], details: status };
       } catch (err) {
-        const message = signal?.aborted || err?.name === 'AbortError' ? '调用已中断，请在原对话用 status 核对任务状态' :
-          err instanceof PhoneError ? err.message : safeError(err) + '，请在原对话用 status 核对任务状态后再试';
-        const details = { ok: false, error: message };
+        const { code, message } = signal?.aborted || err?.name === 'AbortError'
+          ? { code: 'REQUEST_ABORTED', message: '调用已中断，请在原对话用 status 核对任务状态' }
+          : clientError(err, '，请在原对话用 status 核对任务状态后再试');
+        const details = { ok: false, code, message, error: message };
         return { content: [{ type: 'text', text: JSON.stringify(details) }], details };
       }
     },

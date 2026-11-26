@@ -79,6 +79,22 @@ const label = (text, ref, parentRef) => node(text, { ref, parentRef, role: 'text
 const field = (text, extra = {}) => node(text, { ref: 'field', role: 'text_field', bounds: [0,90,80,150],
   flags: { enabled: true, editable: true }, actions: ['set_text'], ...extra });
 
+test('介入提示只取当前按钮的短名称，过滤表单值、凭据、金额和资源标识', () => {
+  const button = (s, action = activate) => pressInstruction(action, s, actionFinding(action, s)).prompt;
+  assert.equal(button(page(node('确认付款 ¥ 123.45'))), '请你自己按『确认付款』');
+  assert.equal(button(page(node(null, { contentDescription: 'Pay Alice' })), tap), '请你自己按『Pay』');
+  assert.equal(button(page(node(''), label('继续', 'title', 'button'), field('保密草稿'))), '请你自己按『继续』');
+  assert.equal(button(page(node('预约保密草稿', { viewId: 'app:id/primary' }), field('保密草稿'))), '请你自己按『预约』');
+  assert.equal(button(page(node('向测试收款人付款'), field('测试收款人'))), '请你自己按『付款』');
+  const long = '检查本次预订的全部选项并再次核对预约地点和时间';
+  assert.equal(button(page(node(long), field('草稿'))), '请你自己按『' + [...long].slice(0, 20).join('') + '』');
+  for (const s of [
+    page(node('', { viewId: 'app:id/btnDelete' })), page(node('临时密码：SecretPass')),
+    page(node('草稿内容'), field('草稿内容')), page(node(''), field('确认付款', { parentRef: 'button' })),
+    page(node('动态码 ABCD')), page(node(''), label('隐藏', 'caption', 'unrelated')),
+  ]) assert.equal(button(s), undefined);
+});
+
 test('语义激活选最近可点击祖先，裁剪的文字仍参与按钮与弹窗判定', () => {
   const row = node(null, { ref:'row', parentRef:'button' });
   const title = { ...label('关于平板电脑','n93','layout'), bounds:[192,2545,592,1536] };
@@ -93,7 +109,7 @@ test('语义激活选最近可点击祖先，裁剪的文字仍参与按钮与�
   assert.equal(actionFinding(action,s), undefined);
   title.text = '确认支付';
   assert.equal(actionFinding(action,s).rule, 'manual_button');
-  assert.match(pressInstruction(action,s), /自己按「确认支付」/);
+  assert.match(pressInstruction(action,s).current, /自己按「确认支付」/);
   title.text = '继续';
   s.nodes.push(field('草稿'));
   assert.equal(actionFinding(action,s).rule, 'filled_form_primary');
@@ -127,8 +143,8 @@ test('判断当前按钮及其文字子节点，普通页面其他操作不影�
     }
   }
   assert.equal(actionFinding(activate, page(node('展开'), node('删除', { parentRef: 'button', ref:'delete' }))), undefined);
-  assert.match(pressInstruction(activate, page(node('Pay Alice'))), /自己按「Pay」/);
-  assert.match(pressInstruction(activate, page(node('', { contentDescription: '确认支付' }))), /自己按「确认支付」/);
+  assert.match(pressInstruction(activate, page(node('Pay Alice'))).current, /自己按「Pay」/);
+  assert.match(pressInstruction(activate, page(node('', { contentDescription: '确认支付' }))).current, /自己按「确认支付」/);
 });
 
 test('独立控件或所属图标的危险资源名触发人工，包名和其他按钮的标识不影响导航', () => {
@@ -137,7 +153,7 @@ test('独立控件或所属图标的危险资源名触发人工，包名和其�
     for (const s of [page(node(null,{ viewId:'notes.app:id/' + id })), page(node(null),icon(id))]) {
       for (const action of [tap,activate]) {
         assert.equal(actionFinding(action,s)?.rule,'manual_button',id);
-        assert.match(pressInstruction(action,s),/控件标识.*自己按/);
+        assert.match(pressInstruction(action,s).current,/控件标识.*自己按/);
       }
     }
   }
