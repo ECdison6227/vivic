@@ -517,10 +517,13 @@ export class Phone {
       const page = await this.classifyScreen(raw, node, guard);
       guard();
       this.task.app = page.retryForeground ?? page.app;
-      if (!page.retryForeground) return page;
-      // The launcher can retain accessibility focus for a few frames after an
-      // app opens. Only refresh the semantic root; never replay the initiating act.
+      const missingPackage = page.diagnostic?.rule === 'missing_package' &&
+        (raw?.package == null || typeof raw.package === 'string' && !raw.package.trim());
+      if (!page.retryForeground && !missingPackage) return page;
+      // During an app switch the root can be anonymous or still belong to the launcher.
+      // Refresh only the observation, within one retry budget for the whole transition.
       if (!observe || attempt === 3) {
+        if (missingPackage) return page;
         this.logProtection(page.retryForeground, diagnostic('foreground_snapshot_pending'));
         throw new PhoneError('前台应用已切换到 ' + page.retryForeground + '，无障碍快照尚未同步，请重新 observe');
       }
@@ -594,15 +597,22 @@ export class Phone {
       if (latest.phase === 'running' && latest.owner === 'agent' && ctx.runId) this.task.retiredRuns.add(ctx.runId);
       return latest;
     }
-    requirePhone(p.taskId, '请指定原任务');
+    const requestUser = p.action === 'request_user';
+    const inferTask = requestUser && p.taskId === undefined;
+    if (!inferTask) requirePhone(p.taskId, '请指定原任务：先调用 vivic_phone_task 的 status 取得 taskId');
     const t = this.find(ctx, p.taskId, p.action !== 'status');
     requirePhone(!owner || resolveOwner(t.ownerId, ctx), '当前账户无权访问原任务');
     if (p.action === 'status') {
       if (t.phase === 'running' && t.owner === 'agent' && ctx.runId) t.retiredRuns.add(ctx.runId);
       return this.status(t);
     }
-    this.lockAgent();
     requirePhone(ctx.runId, '缺少原对话运行');
+    if (inferTask) requirePhone(t.retiredRuns.has(ctx.runId) || this.isWake(ctx),
+      '请先在原对话调用 vivic_phone_task 的 status，带返回的 taskId 重试 request_user');
+    // The screen guard may already have handed off during the previous act.
+    // Acknowledge that handoff without replacing its reason, card, or exclusive viewer.
+    if (requestUser && t.owner !== 'agent') return this.status(t);
+    this.lockAgent();
     t.runId = ctx.runId;
     t.retiredRuns.add(ctx.runId);
     this.touch();
@@ -614,7 +624,7 @@ export class Phone {
         this.event('progress');
         break;
       case 'request_user': {
-        requirePhone(reasons.includes(p.reason));
+        requirePhone(reasons.includes(p.reason), 'request_user 的 reason 须为 ' + reasons.join('、'));
         if (p.reason === 'review') {
           const o = this.observation;
           const sameRun = o?.runId === ctx.runId;
