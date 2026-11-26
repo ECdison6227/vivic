@@ -50,8 +50,7 @@ export function registerSpaceGateway(api, clock, refreshHost = createRefreshHost
         },
     });
 
-    function method(name, write, run) {
-        const scope = write ? 'operator.write' : 'operator.read';
+    function method(name, write, run, scope = write ? 'operator.write' : 'operator.read') {
         api.registerGatewayMethod('vivic.space.cards.' + name, async ({ client, params, respond, hasCurrentClientAuthority }) => {
             // The Gateway checks the registered scope. Only the admitted connection
             // can attest owner or paired-device identity, never the RPC parameters.
@@ -83,6 +82,7 @@ export function registerSpaceGateway(api, clock, refreshHost = createRefreshHost
     method('create', true, async (s, params, assertWriter) => ({ card: await s.writeMainCard('create', params, assertWriter) }));
     method('patch', true, async (s, params, assertWriter) => ({ card: await s.writeMainCard('update', params, assertWriter) }));
     method('delete', true, async (s, params, assertWriter) => ({ removed: Boolean(await s.writeMainCard('delete', params, assertWriter)) }));
+    method('evalCards', true, (s, params, assertWriter) => s.evalCards(params, assertWriter), 'operator.admin');
 
     return () => {
         if (!space) throw new Error('Vivic Space 大屏服务尚未启动');

@@ -1,0 +1,16 @@
+{
+  "name": "@vivic/openclaw-replies",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "主助手的短消息与回答卡片",
+  "files": ["index.js", "lib", "openclaw.plugin.json", "README.md"],
+  "exports": { ".": "./index.js", "./messages": "./lib/messages.js" },
+  "scripts": { "test": "node --test" },
+  "openclaw": {
+    "extensions": ["./index.js"],
+    "compat": { "minGatewayVersion": "2026.11.7", "pluginApi": ">=2026.11.7" }
+  },
+  "dependencies": { "marked": "18.1.1" },
+  "peerDependencies": { "openclaw": ">=2026.11.7" },
+  "peerDependenciesMeta": { "openclaw": { "optional": true } }
+}

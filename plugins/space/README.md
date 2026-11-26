@@ -13,6 +13,8 @@ openclaw plugins install --link "$PWD"
 
 在大屏浏览器打开 **`http://<电脑>:<Gateway端口>/space/`**。从局域网访问时，填写大屏能访问的电脑地址和 Gateway 监听端口。在所有者的 OpenClaw 对话中给出屏上的六位配对码，让它调用 `vivic_space_pair` 批准。更换地址或端口后，新地址下的浏览器可能需要重新配对。
 
+聊天中的 `vivic_card` 只向宿主确认的所有者私聊开放。群聊、频道和身份或会话类型不明的请求无法通过这项工具写卡。
+
 插件使用 Gateway 的监听设置。升级旧配置时，删除 `plugins.entries.vivic-space.config` 里的 `host` 和 `port`，保留 `enabled: true`。
 
 **辅助模型授权。** 如果面板使用了助手或 `agents.defaults` 中配置的 `utilityModel`，在网关的 `plugins.entries.vivic-space.llm` 下设置 `allowModelOverride: true`。例如，辅助模型为 `local/panel` 时，该插件条目可以这样写：
@@ -49,6 +51,8 @@ openclaw plugins install --link "$PWD"
 | `vivic.space.cards.create` | 必需 `kind, title`。普通组件卡另传 `blocks`，`TodoCard` 传待办详情。可选 `icon, type, data, pinned, saved, ref, sources, buttons, refresh` | `{ card }`。手机重复提交同一 ref 返回原卡。若原卡在回收站，用新内容恢复原编号 |
 | `vivic.space.cards.patch` | 必需 `id`。可选 `title, blocks, type, data, icon, pinned, saved, status, sources, buttons, refresh, expectedVersion` | `{ card }`。status 可设为 active 或 archived |
 | `vivic.space.cards.delete` | 必需 `id`，可选 `expectedVersion` | `{ removed: true }` 表示已移入回收站。卡片不存在或已删除时返回 `{ removed: false }` |
+
+测评脚本通过管理员方法 `vivic.space.cards.evalCards` 访问独立的 `evalCards` 留存空间。每题传 `run=hark-<UUID>`。`action=create` 从 `fields` 建预置卡，`list` 查看该轮卡片，`clean` 清理该轮记录。助手的卡片工具从宿主会话键取得同一运行编号。清理时原子比较最后一次测评写入的版本，冲突的卡保留，编号通过 `conflicts` 返回。普通卡片和大屏订阅使用原有留存空间。
 
 `kind` 为 `reply`、`task`、`pinned` 或 `doc`。`blocks` 是卡片组件数组，富卡片还可提供 `type` 和最多 256 KiB 的 JSON `data`。更新或删除时传入所见卡片的 `version` 作为 `expectedVersion`。版本冲突返回失败响应，`error.details.status` 为 `409`，`error.details.card` 为当前卡。参数有误、找不到要更新的卡和富数据超限分别返回 `400`、`404`、`413`。
 

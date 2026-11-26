@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { registerHooks } from 'node:module';
@@ -15,7 +15,7 @@ import { localStores } from '../lib/storage.js';
 
 const directory = await mkdtemp(join(process.cwd(), '.vivic-selftest-'));
 const sockets = new Set();
-const methods = new Map(), notices = [];
+const methods = new Map(), adminMethods = new Map(), notices = [];
 const day = 86_400_000;
 let at = Date.now(), service, route, stores, space;
 const timers = new Map(), tools = new Map();
@@ -51,13 +51,18 @@ const pluginApi = {
     registerHttpRoute(value) { assert.equal(route, undefined); route = value; },
     registerGatewayMethod(name, handler, options) {
         assert.ok(!methods.has(name));
-        methods.set(name, { handler, ...options });
+        const surface = options.scope === 'operator.admin' ? adminMethods : methods;
+        assert.ok(!surface.has(name));
+        surface.set(name, { handler, ...options });
     },
     registerTool(tool, options) { tools.set(options?.name ?? tool.name, tool); },
     runtime: {
         config: { current: () => config },
         state: { openKeyedStoreV2: ({ namespace }) => stores[namespace] },
-        agent: { resolveAgentTimeoutMs: () => 30_000, resolveAgentWorkspaceDir: (cfg, id) => cfg.agents.entries[id]?.workspace ?? directory },
+        agent: { session: {
+            resolveStorePath: () => 'store',
+            getSessionEntry: () => ({ sessionId: 'active', chatType: 'direct' }),
+        }, resolveAgentTimeoutMs: () => 30_000, resolveAgentWorkspaceDir: (cfg, id) => cfg.agents.entries[id]?.workspace ?? directory },
         llm: { complete(params) {
             if (params.model && params.model !== 'local/panel') throw Object.assign(
                 new Error('Plugin LLM completion model is not allowlisted for completions'), { code: 'LLM_COMPLETION_NOT_AUTHORIZED' });
@@ -117,7 +122,7 @@ const paired = { connect: { role: 'operator', scopes: ['operator.write'] },
     internal: { authenticatedOperator: true, operatorDeviceTokenIdentity: { deviceId: 'phone' } } };
 
 async function rpc(name, params = {}, client = paired, expectedStatus, hasCurrentClientAuthority, expectedMessage) {
-    const method = methods.get('vivic.space.cards.' + name);
+    const method = methods.get('vivic.space.cards.' + name) ?? adminMethods.get('vivic.space.cards.' + name);
     let reply;
     await method.handler({ params, client, hasCurrentClientAuthority, respond(ok, result, error) { reply = { ok, result, error }; } });
     assert.equal(reply.ok, expectedStatus === undefined, JSON.stringify(reply.error));
@@ -1510,6 +1515,85 @@ async function testMainCardScope() {
     assert.deepEqual(await rpc('list', { since: cursor }), { version: card.version, cards: [card], removed: [] });
 }
 
+async function testEvalIsolation() {
+    const run = 'hark-' + randomUUID(), other = 'hark-' + randomUUID();
+    const fields = { kind: 'pinned', ref: 'shared-ref', title: '我的比赛', blocks: [{ type: 'text', text: '本题' }] };
+    const { card: original } = await rpc('create', fields, owner);
+    const call = (action, runId = run) => rpc('evalCards', { action, run: runId, fields }, owner);
+    await rpc('evalCards', { action: 'clean', run }, owner, 403, () => false);
+    await rpc('evalCards', { action: 'clean', run: 'phone' }, owner, 400);
+    const noticeCount = notices.length;
+    const { card: fixture } = await call('create');
+    const { card: another } = await call('create', other);
+    const runId = run.slice(5), cardHex = Buffer.from(fixture.id).toString('hex');
+    const context = suffix => ({ senderIsOwner: true, sessionId: 'active', agentId: 'main', sessionKey: 'agent:main:vivic-eval:' + suffix });
+    const testContext = context('case:' + runId);
+    const edit = input => useTool('vivic_card', input, testContext);
+    assert.deepEqual([...adminMethods].map(([name, method]) => [name, method.scope]), [['vivic.space.cards.evalCards', 'operator.admin']]);
+    for (const tool of ['vivic_card', 'vivic_panel_refresh']) {
+        assert.equal(tools.get(tool)(context('case:invalid')), null);
+        assert.equal(tools.get(tool)({ ...testContext, senderIsOwner: false }), null);
+        assert.equal(tools.get(tool)({ ...testContext, sessionId: 'stale' }), null);
+    }
+    for (const session of ['case:' + runId, 'clear-todo:' + runId + ':' + cardHex, 'edit-panel:' + runId + ':' + cardHex]) {
+        await assert.rejects(useTool('vivic_card', { action: 'update', id: original.id, title: '越界', run: other }, context(session)), /卡片不存在/);
+        assert.equal((await useTool('vivic_card', { ...fields, action: 'create' }, context(session))).id, fixture.id);
+    }
+    assert.deepEqual((await call('create')).card.id, fixture.id);
+    assert.equal(new Set([original.id, fixture.id, another.id]).size, 3);
+    for (const id of [original.id, another.id])
+        await assert.rejects(edit({ action: 'update', id, title: '越界' }), /卡片不存在/);
+    await edit({ action: 'update', id: fixture.id, title: '本题修改' });
+    const { id: deleted } = await edit({ ...fields, ref: 'second', action: 'create' });
+    await edit({ action: 'delete', id: deleted });
+    assert.deepEqual((await call('list')).cards.map(c => c.title).sort(), ['', '本题修改'].sort());
+    const { id: todo } = await edit({ action: 'create', kind: 'pinned', title: '隔离清单', type: 'TodoCard', refresh,
+        data: { record: { displayProps: { items: [{ id: 'old', text: '旧条目', done: false }] } } },
+        buttons: [{ kind: 'prompt', label: '查看', prompt: '查看清单', compose: false }] });
+    const read = onRead;
+    try {
+        onRead = (source, agentId) => {
+            assert.deepEqual(source, refresh.source);
+            assert.equal(agentId, testContext.agentId);
+            return Buffer.from('- [x] 只在本轮替换');
+        };
+        await assert.rejects(useTool('vivic_panel_refresh', { id: todo }), /没有可刷新的固定面板/);
+        assert.equal((await useTool('vivic_panel_refresh', { id: todo }, testContext)).updated, true);
+        const projected = (await call('list')).cards.find(card => card.id === todo);
+        assert.deepEqual(projected.blocks[0].items.map(item => [item.title, item.done]), [['只在本轮替换', true]]);
+        assert.equal(projected.buttons[0].targetSessionKey, mainSessionKey);
+        assert.equal(projected.buttons[0].agentId, 'home');
+        assert.equal(projected.refresh, undefined);
+    } finally { onRead = read; }
+    assert.ok(!(await rpc('list', { since: 0 })).cards.some(card => [fixture.id, deleted, another.id].includes(card.id)));
+    assert.equal(notices.length, noticeCount);
+    const { card: phone } = await rpc('patch', { id: original.id, title: '手机正常修改' }, owner);
+    await stop();
+    await start();
+    const row = stores.evalCards.lookup(run + '/' + fixture.id);
+    stores.evalCards.register(run + '/' + fixture.id, { ...row, title: '题外新版本', version: row.version + 1 });
+    await assert.rejects(edit({ action: 'update', id: fixture.id, title: '旧请求' }), /版本已变更/);
+    for (let i = 0; i < 2; i++) assert.deepEqual(await call('clean'), { conflicts: [fixture.id] });
+    assert.equal(stores.evalCards.lookup(run + '/' + fixture.id).title, '题外新版本');
+    assert.equal(stores.evalCards.lookup(run + '/' + deleted), undefined);
+    assert.equal(stores.evalCards.lookup(other + '/' + another.id).version, another.version);
+    assert.equal(stores.cards.lookup(original.id).version, phone.version);
+    assert.equal(stores.cards.lookup(original.id).title, '手机正常修改');
+    assert.deepEqual(await call('clean', other), { conflicts: [] });
+
+    // A second writer advances the version between observation and conditional deletion.
+    const { card: raced } = await call('create', other);
+    const apply = stores.evalCards.compareAndApply.bind(stores.evalCards);
+    stores.evalCards.compareAndApply = (key, comparison, intent) => {
+        const current = stores.evalCards.lookup(key);
+        stores.evalCards.register(key, { ...current, version: current.version + 1, title: '清理期间更新' });
+        return apply(key, comparison, intent);
+    };
+    try { assert.deepEqual(await call('clean', other), { conflicts: [raced.id] }); }
+    finally { stores.evalCards.compareAndApply = apply; }
+    assert.equal(stores.evalCards.lookup(other + '/' + raced.id).title, '清理期间更新');
+}
+
 async function testRetention() {
     const blocks = [{ type: 'text', text: '保留内容' }];
     const make = async (kind, fields = {}) => (await rpc('create', { kind, title: kind, blocks, ...fields })).card;
@@ -1827,6 +1911,7 @@ async function testSpace() {
     await testHourlyWeek();
     await testTimestampBounds();
     await testInvalidStoredCards();
+    await testEvalIsolation();
     assert.deepEqual(history, []);
     console.log('大屏路由、静态资源、配对、事件流、卡片字段与去留、网关和工具写入权限、按钮草稿、面板只读、待办全文、无会话刷新、跨时区调度、哈希去重、立即刷新、失败保旧和重启持久化通过。');
 }

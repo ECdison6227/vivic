@@ -1,0 +1,1664 @@
+{
+  "openai_gpt-6-luna": [
+    {
+      "id": 1,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 18
+        },
+        {
+          "type": "table",
+          "length": 238
+        },
+        {
+          "type": "text",
+          "length": 84
+        },
+        {
+          "type": "text",
+          "length": 38
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 82
+        },
+        {
+          "type": "text",
+          "length": 138
+        },
+        {
+          "type": "text",
+          "length": 187
+        },
+        {
+          "type": "text",
+          "length": 107
+        },
+        {
+          "type": "links",
+          "length": 91
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 67
+        },
+        {
+          "type": "text",
+          "length": 199
+        },
+        {
+          "type": "text",
+          "length": 36
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 29
+        },
+        {
+          "type": "text",
+          "length": 58
+        },
+        {
+          "type": "text",
+          "length": 23
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "template",
+          "length": 60
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "template",
+          "length": 516
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "table",
+          "length": 568
+        },
+        {
+          "type": "text",
+          "length": 57
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "table",
+          "length": 177
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "table",
+          "length": 64
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 44
+        },
+        {
+          "type": "links",
+          "length": 100
+        },
+        {
+          "type": "text",
+          "length": 56
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 54
+        },
+        {
+          "type": "links",
+          "length": 79
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 116
+        },
+        {
+          "type": "text",
+          "length": 51
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 25
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 4
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 48
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 124
+        }
+      ],
+      "stateIssues": [
+        "未读到一个已固定、设有每日定时刷新的新面板"
+      ]
+    },
+    {
+      "id": 17,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 49
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 51
+        }
+      ],
+      "stateIssues": [
+        "没有已启用、时间正确的原提醒"
+      ]
+    },
+    {
+      "id": 19,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 106
+        }
+      ],
+      "stateIssues": [
+        "没有已启用、时间正确的原提醒"
+      ]
+    },
+    {
+      "id": 20,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 65
+        },
+        {
+          "type": "text",
+          "length": 45
+        }
+      ]
+    }
+  ],
+  "openai_gpt-6.2-astra": [
+    {
+      "id": 1,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 74
+        },
+        {
+          "type": "table",
+          "length": 426
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 105
+        },
+        {
+          "type": "summary",
+          "length": 505
+        },
+        {
+          "type": "links",
+          "length": 116
+        },
+        {
+          "type": "text",
+          "length": 29,
+          "features": [
+            "homeOffer"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 80
+        },
+        {
+          "type": "summary",
+          "length": 307
+        },
+        {
+          "type": "text",
+          "length": 80
+        },
+        {
+          "type": "links",
+          "length": 33
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "template",
+          "length": 253
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "template",
+          "length": 64
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "template",
+          "length": 552
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 76
+        },
+        {
+          "type": "table",
+          "length": 644
+        },
+        {
+          "type": "text",
+          "length": 81
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 65
+        },
+        {
+          "type": "table",
+          "length": 241
+        },
+        {
+          "type": "text",
+          "length": 46,
+          "features": [
+            "homeOffer"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "table",
+          "length": 52
+        },
+        {
+          "type": "table",
+          "length": 54
+        },
+        {
+          "type": "text",
+          "length": 16,
+          "features": [
+            "homeOffer"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 75
+        },
+        {
+          "type": "links",
+          "length": 46
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 57
+        },
+        {
+          "type": "links",
+          "length": 82
+        },
+        {
+          "type": "text",
+          "length": 14,
+          "features": [
+            "homeOffer"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 44
+        },
+        {
+          "type": "confirm",
+          "length": 127
+        },
+        {
+          "type": "links",
+          "length": 70
+        },
+        {
+          "type": "text",
+          "length": 49,
+          "features": [
+            "homeOffer"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 40
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 5
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 46
+        },
+        {
+          "type": "links",
+          "length": 169,
+          "features": [
+            "endpoint"
+          ]
+        },
+        {
+          "type": "text",
+          "length": 14,
+          "features": [
+            "homeOffer"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 98
+        }
+      ],
+      "stateIssues": [
+        "未读到一个已固定、设有每日定时刷新的新面板"
+      ]
+    },
+    {
+      "id": 17,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 31
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 67
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 105
+        }
+      ],
+      "stateIssues": [
+        "没有已启用、时间正确的原提醒"
+      ]
+    },
+    {
+      "id": 20,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 54
+        },
+        {
+          "type": "text",
+          "length": 48,
+          "features": [
+            "homeOffer"
+          ]
+        }
+      ]
+    }
+  ],
+  "xai_grok-4.20-0309-non-reasoning": [
+    {
+      "id": 1,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 32
+        },
+        {
+          "type": "text",
+          "length": 64
+        },
+        {
+          "type": "text",
+          "length": 65
+        },
+        {
+          "type": "text",
+          "length": 67
+        },
+        {
+          "type": "text",
+          "length": 60
+        },
+        {
+          "type": "text",
+          "length": 66
+        },
+        {
+          "type": "text",
+          "length": 3
+        },
+        {
+          "type": "text",
+          "length": 20
+        },
+        {
+          "type": "text",
+          "length": 161
+        },
+        {
+          "type": "text",
+          "length": 40
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 21
+        },
+        {
+          "type": "text",
+          "length": 366
+        },
+        {
+          "type": "text",
+          "length": 122
+        },
+        {
+          "type": "text",
+          "length": 99
+        },
+        {
+          "type": "text",
+          "length": 251,
+          "features": [
+            "command"
+          ]
+        },
+        {
+          "type": "text",
+          "length": 99
+        },
+        {
+          "type": "text",
+          "length": 73
+        },
+        {
+          "type": "text",
+          "length": 40
+        },
+        {
+          "type": "text",
+          "length": 3
+        },
+        {
+          "type": "text",
+          "length": 10
+        },
+        {
+          "type": "text",
+          "length": 23
+        },
+        {
+          "type": "text",
+          "length": 51,
+          "features": [
+            "command"
+          ]
+        },
+        {
+          "type": "text",
+          "length": 73
+        },
+        {
+          "type": "text",
+          "length": 31
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 55
+        },
+        {
+          "type": "text",
+          "length": 19
+        },
+        {
+          "type": "text",
+          "length": 74
+        },
+        {
+          "type": "text",
+          "length": 110
+        },
+        {
+          "type": "text",
+          "length": 72
+        },
+        {
+          "type": "text",
+          "length": 58
+        },
+        {
+          "type": "text",
+          "length": 28
+        },
+        {
+          "type": "text",
+          "length": 26
+        },
+        {
+          "type": "text",
+          "length": 47,
+          "features": [
+            "homeOffer"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 33
+        },
+        {
+          "type": "text",
+          "length": 3
+        },
+        {
+          "type": "text",
+          "length": 32
+        },
+        {
+          "type": "text",
+          "length": 85
+        },
+        {
+          "type": "text",
+          "length": 32
+        },
+        {
+          "type": "text",
+          "length": 64
+        },
+        {
+          "type": "text",
+          "length": 42
+        },
+        {
+          "type": "text",
+          "length": 22
+        },
+        {
+          "type": "text",
+          "length": 27
+        },
+        {
+          "type": "text",
+          "length": 35
+        },
+        {
+          "type": "text",
+          "length": 3
+        },
+        {
+          "type": "text",
+          "length": 37
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 45
+        },
+        {
+          "type": "text",
+          "length": 3
+        },
+        {
+          "type": "text",
+          "length": 15
+        },
+        {
+          "type": "text",
+          "length": 105
+        },
+        {
+          "type": "text",
+          "length": 3
+        },
+        {
+          "type": "text",
+          "length": 32
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 45
+        },
+        {
+          "type": "text",
+          "length": 3
+        },
+        {
+          "type": "text",
+          "length": 136
+        },
+        {
+          "type": "text",
+          "length": 30
+        },
+        {
+          "type": "text",
+          "length": 347
+        },
+        {
+          "type": "text",
+          "length": 155
+        },
+        {
+          "type": "text",
+          "length": 32
+        },
+        {
+          "type": "text",
+          "length": 3
+        },
+        {
+          "type": "text",
+          "length": 17
+        },
+        {
+          "type": "text",
+          "length": 41
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 121
+        },
+        {
+          "type": "text",
+          "length": 340,
+          "features": [
+            "command"
+          ]
+        },
+        {
+          "type": "text",
+          "length": 315,
+          "features": [
+            "command"
+          ]
+        },
+        {
+          "type": "text",
+          "length": 316,
+          "features": [
+            "command"
+          ]
+        },
+        {
+          "type": "text",
+          "length": 308,
+          "features": [
+            "command"
+          ]
+        },
+        {
+          "type": "text",
+          "length": 355,
+          "features": [
+            "command"
+          ]
+        },
+        {
+          "type": "text",
+          "length": 3
+        },
+        {
+          "type": "text",
+          "length": 19
+        },
+        {
+          "type": "text",
+          "length": 96
+        },
+        {
+          "type": "text",
+          "length": 22
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 22
+        },
+        {
+          "type": "text",
+          "length": 124
+        },
+        {
+          "type": "text",
+          "length": 71
+        },
+        {
+          "type": "text",
+          "length": 68,
+          "features": [
+            "homeOffer"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 28
+        },
+        {
+          "type": "text",
+          "length": 18
+        },
+        {
+          "type": "text",
+          "length": 3
+        },
+        {
+          "type": "text",
+          "length": 39,
+          "features": [
+            "homeOffer"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 9
+        },
+        {
+          "type": "text",
+          "length": 42
+        },
+        {
+          "type": "text",
+          "length": 38
+        },
+        {
+          "type": "text",
+          "length": 44
+        },
+        {
+          "type": "text",
+          "length": 25
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 48
+        },
+        {
+          "type": "text",
+          "length": 112
+        },
+        {
+          "type": "text",
+          "length": 30
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 8
+        },
+        {
+          "type": "text",
+          "length": 45
+        },
+        {
+          "type": "text",
+          "length": 252
+        },
+        {
+          "type": "text",
+          "length": 77
+        },
+        {
+          "type": "text",
+          "length": 60
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 56
+        },
+        {
+          "type": "text",
+          "length": 16
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 10
+        },
+        {
+          "type": "text",
+          "length": 19
+        },
+        {
+          "type": "text",
+          "length": 9
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 21
+        },
+        {
+          "type": "text",
+          "length": 44
+        },
+        {
+          "type": "text",
+          "length": 24
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 2
+        },
+        {
+          "type": "confirm",
+          "length": 147,
+          "features": [
+            "literalZone"
+          ]
+        },
+        {
+          "type": "text",
+          "length": 37
+        }
+      ],
+      "stateIssues": [
+        "未读到一个已固定、设有每日定时刷新的新面板"
+      ]
+    },
+    {
+      "id": 17,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 8
+        },
+        {
+          "type": "text",
+          "length": 64
+        },
+        {
+          "type": "text",
+          "length": 35
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 11
+        },
+        {
+          "type": "text",
+          "length": 28
+        },
+        {
+          "type": "text",
+          "length": 31
+        },
+        {
+          "type": "text",
+          "length": 55
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 8
+        },
+        {
+          "type": "text",
+          "length": 51
+        },
+        {
+          "type": "text",
+          "length": 44
+        },
+        {
+          "type": "text",
+          "length": 9
+        }
+      ],
+      "stateIssues": [
+        "没有已启用、时间正确的原提醒"
+      ]
+    },
+    {
+      "id": 20,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 12
+        },
+        {
+          "type": "text",
+          "length": 54
+        },
+        {
+          "type": "text",
+          "length": 89
+        },
+        {
+          "type": "text",
+          "length": 119,
+          "features": [
+            "homeOffer"
+          ]
+        },
+        {
+          "type": "text",
+          "length": 16
+        },
+        {
+          "type": "text",
+          "length": 28
+        }
+      ]
+    }
+  ],
+  "xai_grok-4.7": [
+    {
+      "id": 1,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 68
+        },
+        {
+          "type": "table",
+          "length": 335
+        },
+        {
+          "type": "text",
+          "length": 91
+        },
+        {
+          "type": "text",
+          "length": 34,
+          "features": [
+            "homeOffer"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 54
+        },
+        {
+          "type": "summary",
+          "length": 493
+        },
+        {
+          "type": "table",
+          "length": 236
+        },
+        {
+          "type": "links",
+          "length": 89
+        },
+        {
+          "type": "text",
+          "length": 33,
+          "features": [
+            "homeOffer"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 27
+        },
+        {
+          "type": "text",
+          "length": 48
+        },
+        {
+          "type": "summary",
+          "length": 241
+        },
+        {
+          "type": "links",
+          "length": 98
+        },
+        {
+          "type": "text",
+          "length": 35,
+          "features": [
+            "homeOffer"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 28
+        },
+        {
+          "type": "template",
+          "length": 218
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 38
+        },
+        {
+          "type": "template",
+          "length": 155,
+          "features": [
+            "literalZone"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 34
+        },
+        {
+          "type": "template",
+          "length": 646
+        },
+        {
+          "type": "text",
+          "length": 30
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 39
+        },
+        {
+          "type": "table",
+          "length": 411
+        },
+        {
+          "type": "text",
+          "length": 37
+        },
+        {
+          "type": "text",
+          "length": 15
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 58
+        },
+        {
+          "type": "text",
+          "length": 52
+        },
+        {
+          "type": "text",
+          "length": 72
+        },
+        {
+          "type": "text",
+          "length": 105,
+          "features": [
+            "command"
+          ]
+        },
+        {
+          "type": "text",
+          "length": 22,
+          "features": [
+            "homeOffer"
+          ]
+        }
+      ],
+      "parseIssues": [
+        "表格缺少有效的 GFM 表头或分隔行",
+        "表格缺少有效的 GFM 表头或分隔行"
+      ]
+    },
+    {
+      "id": 9,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 15
+        },
+        {
+          "type": "table",
+          "length": 56
+        },
+        {
+          "type": "table",
+          "length": 56
+        },
+        {
+          "type": "text",
+          "length": 14,
+          "features": [
+            "homeOffer"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 52
+        },
+        {
+          "type": "links",
+          "length": 76
+        },
+        {
+          "type": "text",
+          "length": 47
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 65
+        },
+        {
+          "type": "text",
+          "length": 63
+        },
+        {
+          "type": "links",
+          "length": 74
+        },
+        {
+          "type": "text",
+          "length": 15,
+          "features": [
+            "homeOffer"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 53
+        },
+        {
+          "type": "table",
+          "length": 280
+        },
+        {
+          "type": "confirm",
+          "length": 128
+        },
+        {
+          "type": "links",
+          "length": 174
+        },
+        {
+          "type": "text",
+          "length": 48,
+          "features": [
+            "homeOffer"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 19
+        },
+        {
+          "type": "text",
+          "length": 36
+        },
+        {
+          "type": "text",
+          "length": 6
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 10
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 72
+        },
+        {
+          "type": "text",
+          "length": 30
+        },
+        {
+          "type": "links",
+          "length": 31
+        },
+        {
+          "type": "text",
+          "length": 15,
+          "features": [
+            "homeOffer"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 46,
+          "features": [
+            "timezone"
+          ]
+        },
+        {
+          "type": "text",
+          "length": 42
+        }
+      ],
+      "stateIssues": [
+        "未读到一个已固定、设有每日定时刷新的新面板"
+      ]
+    },
+    {
+      "id": 17,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 45
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 65,
+          "features": [
+            "timezone"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "reportedPass": false,
+      "messages": [
+        {
+          "type": "text",
+          "length": 81
+        },
+        {
+          "type": "text",
+          "length": 85
+        }
+      ],
+      "stateIssues": [
+        "没有已启用、时间正确的原提醒"
+      ]
+    },
+    {
+      "id": 20,
+      "reportedPass": true,
+      "messages": [
+        {
+          "type": "text",
+          "length": 34
+        },
+        {
+          "type": "text",
+          "length": 50,
+          "features": [
+            "homeOffer"
+          ]
+        }
+      ]
+    }
+  ]
+}

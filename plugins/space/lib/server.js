@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { spacePath, staticPage } from './display.js';
 import { isTimestamp } from './timestamps.js';
 import { SpaceError } from './errors.js';
+import { openEvalCards } from './eval-cards.js';
 import { openCards } from './cards.js';
 import { openPairing } from './pairing.js';
 import { eventStream } from './streams.js';
@@ -84,6 +85,7 @@ export async function createSpace({ stores, onCardChange, panelHost, resolveMain
     }
 
     let cards, pairing, panels, panelTimer;
+    const evalCards = openEvalCards(stores.evalCards, now, panelHost, logger, resolveMainSessionTarget);
     try {
         cards = await openCards(stores.cards, changed, now, panelHost, logger, resolveMainSessionTarget);
         pairing = await openPairing(stores.devices, id => {
@@ -227,25 +229,31 @@ export async function createSpace({ stores, onCardChange, panelHost, resolveMain
             for (const client of clients) client.close();
             for (const res of requests.values()) res.destroy();
             await Promise.allSettled(requests.keys());
-            await Promise.all([cards.drain(), pairing.drain()]);
+            await Promise.all([cards.drain(), evalCards.drain(), pairing.drain()]);
             stores.close?.();
         },
         listMainCards(since) { running(); return cards.list(since, true); },
+        evalCards(input, assertCurrent) { running(); return evalCards.request(input, assertCurrent); },
         async writeMainCard(action, input, assertCurrent) {
             running();
             const card = await cards.write(action, input, { app: 'phone', assertCurrent, mainOnly: true });
             return card && cards.present(card);
         },
-        refreshPanel(id) { running(); return panels.refreshNow(id); },
-        async editCard(input, context = {}) {
+        refreshPanel(id, run, assertCurrent) {
             running();
-            const card = await cards.write(input.action, { ...input, kind: input.kind ?? 'reply' }, {
+            return run ? evalCards.refresh(run, id, assertCurrent) : panels.refreshNow(id);
+        },
+        async editCard(input, context = {}, run) {
+            running();
+            const fields = { ...input, kind: input.kind ?? 'reply' };
+            const options = {
                 agentId: context.agentId,
                 assertCurrent() {
                     context.assertInvocationCurrent?.();
                     return context.senderIsOwner === true;
                 },
-            });
+            };
+            const card = run ? await evalCards.write(run, input.action, fields, options) : await cards.write(input.action, fields, options);
             if (!card) throw new SpaceError(404, '卡片不存在');
             return { id: card.id, ...(input.action === 'create' && card.status === 'active' && card.pinned && { receipt: panelReceipt(card) }) };
         },

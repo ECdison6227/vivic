@@ -3,6 +3,7 @@
 export function pluginStores(state) {
     return {
         cards: state.openKeyedStoreV2({ namespace: 'cards', retention: 'retained' }),
+        evalCards: state.openKeyedStoreV2({ namespace: 'evalCards', retention: 'retained' }),
         devices: state.openKeyedStoreV2({ namespace: 'devices', retention: 'retained' }),
         diagnostics: state.openKeyedStoreV2({ namespace: 'diagnostics', maxEntries: 512 }),
     };
@@ -21,6 +22,26 @@ export async function localStores(directory) {
     function store(namespace) {
         return {
             entries: () => select.all(namespace).map(({ key, value }) => ({ key, value: JSON.parse(value) })),
+            lookup: key => {
+                const row = db.prepare('SELECT value FROM records WHERE ns = ? AND key = ?').get(namespace, key);
+                return row && JSON.parse(row.value);
+            },
+            observe(key) {
+                const value = this.lookup(key);
+                return { value, comparison: JSON.stringify(value) };
+            },
+            compareAndApply(key, comparison, intent) {
+                let change;
+                if (intent.action === 'delete') {
+                    change = db.prepare('DELETE FROM records WHERE ns = ? AND key = ? AND value = ?').run(namespace, key, comparison);
+                } else if (comparison === undefined) {
+                    change = insert.run(namespace, key, JSON.stringify(intent.value));
+                } else {
+                    change = db.prepare('UPDATE records SET value = ? WHERE ns = ? AND key = ? AND value = ?')
+                        .run(JSON.stringify(intent.value), namespace, key, comparison);
+                }
+                return { status: change.changes ? 'applied' : 'conflict' };
+            },
             register(key, value, options) {
                 options?.assertCurrent();
                 return put.run(namespace, key, JSON.stringify(value));
@@ -33,7 +54,7 @@ export async function localStores(directory) {
             },
         };
     }
-    return { cards: store('cards'), devices: store('devices'), diagnostics: store('diagnostics'), close: () => db.close() };
+    return { cards: store('cards'), evalCards: store('evalCards'), devices: store('devices'), diagnostics: store('diagnostics'), close: () => db.close() };
 }
 
 // Keep read-modify-write and publication in commit order across async SDK calls.

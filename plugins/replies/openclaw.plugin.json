@@ -1,0 +1,7 @@
+{
+  "id": "vivic-replies",
+  "name": "Vivic Replies",
+  "description": "为主助手追加回答规则，在会话记录写入和频道发送前整理回答卡片。",
+  "activation": { "onStartup": true },
+  "configSchema": { "type": "object", "additionalProperties": false, "properties": {} }
+}

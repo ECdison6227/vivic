@@ -1,3 +1,5 @@
+import { evalRunForSession } from './eval-session.js';
+
 const string = description => ({ type: 'string', description });
 const nullableString = description => ({ anyOf: [{ type: 'string' }, { type: 'null' }], description });
 const choice = (values, description) => ({ type: 'string', enum: values, description });
@@ -28,6 +30,20 @@ export const cardBlockSchema = {
 };
 
 export function registerSpaceTools(api, getSpace) {
+    function cardSession(factory) {
+        return context => {
+            const run = evalRunForSession(context.sessionKey);
+            if (run !== undefined) {
+                const { agentId, sessionId, sessionKey, senderIsOwner } = context;
+                if (!run || senderIsOwner !== true || !sessionId) return null;
+                const session = api.runtime.agent.session;
+                const storePath = session.resolveStorePath(api.config?.session?.store, { agentId });
+                const entry = session.getSessionEntry({ agentId, sessionKey, storePath, readConsistency: 'latest' });
+                if (entry?.chatType !== 'direct' || entry.sessionId !== sessionId) return null;
+            }
+            return factory(context, run);
+        };
+    }
     function tool(name, label, description, parameters, run) {
         return {
             name, label, description, parameters,
@@ -37,7 +53,7 @@ export function registerSpaceTools(api, getSpace) {
             },
         };
     }
-    const card = context => tool('vivic_card', '大屏卡片', '新建、更新或软删除 Vivic 卡片。建首页面板前，先从对话确认 subject（看什么、读哪份数据）、use（怎么用）、rhythm（多久更新），缺哪项就先问，不要猜。确认后先单独回复「在建」，再用 kind=pinned 和 title 创建，正文一般用 blocks，TodoCard 用 data；工具成功后另发回执，说明已上首页和何时、怎样更新。更新、关闭需 id，关闭用 delete。设了 refresh 的面板正文只读，清单由来源决定。改完面板所读的数据后，用 vivic_panel_refresh 立即刷新。',
+    const card = (context, run) => tool('vivic_card', '大屏卡片', '新建、更新或软删除 Vivic 卡片。建首页面板前，先从对话确认 subject（看什么、读哪份数据）、use（怎么用）、rhythm（多久更新），缺哪项就先问，不要猜。确认后先单独回复「在建」，再用 kind=pinned 和 title 创建，正文一般用 blocks，TodoCard 用 data；工具成功后另发回执，说明已上首页和何时、怎样更新。更新、关闭需 id，关闭用 delete。设了 refresh 的面板正文只读，清单由来源决定。改完面板所读的数据后，用 vivic_panel_refresh 立即刷新。',
         object({
             action: choice(['create', 'update', 'delete'], '操作'), id: string('要更新或删除的卡片 id'),
             kind: choice(['reply', 'task', 'pinned', 'doc'], '新建卡片的种类，默认 reply'), title: string('卡片标题'), blocks: cardBlockSchema,
@@ -63,10 +79,10 @@ export function registerSpaceTools(api, getSpace) {
             ref: string('新建时可传稳定的来源标识，必须含非空白字符，最长 100 个 UTF-16 码元。重复创建返回同一 id'),
             expectedVersion: { type: 'integer', minimum: 0, description: '更新或删除时可校验版本号' },
             status: choice(['active', 'archived'], '更新卡片状态'),
-        }, ['action']), (service, input) => service.editCard(input, context));
-    api.registerTool(card, { name: 'vivic_card' });
-    api.registerTool(tool('vivic_panel_refresh', '立即刷新面板', '立即重读指定面板的数据源，即使来源未变也重新生成。Markdown 待办清单直接解析，其他来源调用模型。',
-        object({ id: string('要刷新的固定卡片 id') }, ['id']), (service, { id }) => service.refreshPanel(id)));
+        }, ['action']), (service, input) => service.editCard(input, context, run));
+    api.registerTool(cardSession(card), { name: 'vivic_card' });
+    api.registerTool(cardSession((context, run) => tool('vivic_panel_refresh', '立即刷新面板', '立即重读指定面板的数据源，即使来源未变也重新生成。Markdown 待办清单直接解析，其他来源调用模型。',
+        object({ id: string('要刷新的固定卡片 id') }, ['id']), (service, { id }) => service.refreshPanel(id, run, context.assertInvocationCurrent))), { name: 'vivic_panel_refresh' });
     const pair = tool('vivic_space_pair', '批准大屏配对', '用大屏上正在显示的配对码批准这块屏。需要通过邀请链接配对时，可签发一次性邀请。',
         object({
             action: choice(['approve', 'invite'], '默认 approve，传入 code 即可批准。invite 用于签发邀请'),
