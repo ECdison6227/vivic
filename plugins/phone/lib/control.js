@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as pause } from 'node:timers/promises';
-import { actionFinding, blankTutorialTap, diagnostic, inspectSnapshot, isHome, needsInputCheck, pressInstruction } from './screen.js';
+import { actionFinding, blankTutorialTap, diagnostic, inspectSnapshot, isHome, needsInputCheck, pressInstruction, targetOf } from './screen.js';
+import { debugTarget, writeDebugSnapshot } from './debug-snapshots.js';
 import { NodePermits } from './node-policy.js';
 import { activationNotice, activationVersion, gatewayOwnerKey, resolveOwner } from './activation.js';
 
@@ -80,11 +81,12 @@ function privateStep(p, frame) {
 }
 
 export class Phone {
-  constructor(device, emit, activation, idleMinutes = 15) {
+  constructor(device, emit, activation, idleMinutes = 15, debugDir) {
     this.device = device;
     this.activation = activation;
     this.emit = emit;
     this.idleMs = idleMinutes * 60000;
+    this.debugDir = debugDir;
     this.history = new Map();
     this.permits = new NodePermits();
   }
@@ -112,6 +114,8 @@ export class Phone {
     this.epoch = randomUUID();
     this.revokeWake();
     this.observation = undefined;
+    this.debugRaw = undefined;
+    if (this.mobileFlight) delete this.mobileFlight.debugTarget;
     this.frame = undefined;
     this.cancel = undefined;
     this.controller = undefined;
@@ -261,13 +265,23 @@ export class Phone {
     this.event('startup_failed');
   }
   lockAgent() { requirePhone(this.task?.phase === 'running' && this.task.owner === 'agent', '虚拟平板已暂停助手访问'); }
-  logProtection(app, finding) {
+  logProtection(app, finding, target = this.mobileFlight?.debugTarget) {
     // app comes from an observation, never from the model's request_user display name.
     const pkg = typeof app === 'string' && /^(?:android|[a-zA-Z]\w*(?:\.[a-zA-Z]\w*)+)$/.test(app) ? app : 'unknown';
-    console.info('[vivic-phone] ' + JSON.stringify({ ...finding, package: pkg }));
+    const entry = { ...finding, package: pkg };
+    if (this.debugDir) {
+      try {
+        entry.debugFile = writeDebugSnapshot(this.debugDir, { ...entry, taskId: this.task.id,
+          snapshot: this.debugRaw ?? null, target: target ?? null });
+      } catch {
+        // A full disk or an insecure directory must never prevent the handover.
+        console.warn('[vivic-phone] 无法写入本机调试快照，请检查 debug 目录权限及可用空间');
+      }
+    }
+    console.info('[vivic-phone] ' + JSON.stringify(entry));
   }
-  protect(app, reason, node, finding, instruction = interventionText(reason)) {
-    this.logProtection(this.task.app, finding);
+  protect(app, reason, node, finding, instruction = interventionText(reason), target) {
+    this.logProtection(this.task.app, finding, target);
     delete this.task.otherNode;
     const intervention = { id: randomUUID(), app: line(app), reason, nodeId: node };
     const t = this.task;
@@ -338,7 +352,7 @@ export class Phone {
           if (page.sensitive) this.stopViewing(page.app, page.sensitive, node, page.diagnostic);
           requirePhone(inputPage.snapshot.package === page.app, '应用已变化，请重新 observe');
           requirePhone(inputPage.tutorial === page.tutorial, '教学浮层已变化，请重新 observe');
-          this.checkMobileAction(action, page, node);
+          this.checkMobileAction(inputPage.tutorial ? action : p.mobileAction, page, node, flight.debugTarget);
           // An instructional animation may advance during observe. Dismissal is
           // bound to the same WindowManager window and never dispatches coordinates.
           if (!page.tutorial) requirePhone(inputPage.snapshot.windowTitle === page.snapshot.windowTitle &&
@@ -355,11 +369,11 @@ export class Phone {
         requiresReobserve: ['target_stale','target_not_found','package_changed'].includes(outcome.code) } : snapshot, current, observe);
     } finally { if (flight) this.clearFlight(flight); }
   }
-  checkMobileAction(action, { snapshot, semanticOnly, dialogWindow }, node) {
+  checkMobileAction(action, { snapshot, semanticOnly, dialogWindow }, node, target) {
     const finding = actionFinding(action, snapshot, semanticOnly, dialogWindow);
-    if (!finding) return;
+    if (!finding) return action.type === 'activate' ? { ...action, ref: targetOf(action, snapshot).ref } : action;
     const instruction = pressInstruction(action, snapshot, finding);
-    this.protect(snapshot.package, 'review', node, finding, instruction);
+    this.protect(snapshot.package, 'review', node, finding, instruction, target);
     throw new PhoneError(instruction);
   }
   async beforeMobile(ctx, p, check) {
@@ -385,29 +399,30 @@ export class Phone {
     const node = p.node ?? this.device.nodeId;
     requirePhone(node && (node === this.device.nodeId || node === t.otherNode), '只能操作专用平板。其他节点须由用户在原任务中明确指定');
     requirePhone(!this.busy, '请等待上一次平板操作结束');
-    let inputPage, action;
+    let inputPage, action, target;
     if (p.action === 'act') {
       const o = this.observation;
       requirePhone(!t.needsFreshFrame || o?.tutorial, '交还后请先用 vivic_tablet.observe 获取专用平板的新截图');
       requirePhone(o && o.node === node && o.runId === ctx.runId && o.snapshot.snapshotId === p.snapshotId, '快照失效，请重新 observe');
       action = mobileAction(p.mobileAction);
+      if (this.debugDir && node === this.device.nodeId) target = debugTarget(action, o.snapshot, this.debugRaw);
       if (action.type === 'global_action' && action.name === 'notifications') {
-        this.protect(o.snapshot.package, 'verification_code', node, diagnostic('open_notifications'));
+        this.protect(o.snapshot.package, 'verification_code', node, diagnostic('open_notifications'), undefined, target);
         throw new PhoneError('通知可能含验证码，需要用户介入');
       }
       if (o.tutorial && action.type !== 'wait') {
         if (blankTutorialTap(action, o.snapshot)) action = { type: 'global_action', name: 'back' };
         requirePhone(action.type === 'global_action' && action.name === 'back', tutorialHint);
       }
-      this.checkMobileAction(action, o, node);
       if (needsInputCheck(action, o.snapshot)) inputPage = o;
+      action = this.checkMobileAction(action, o, node, target);
       requirePhone(action.type === 'wait' || p.confirmed === true, '改动操作须带 confirmed=true');
     } else requirePhone(p.action === 'observe', '只支持 observe 和 act');
     this.observation = undefined;
     this.frame = undefined;
     const done = Promise.withResolvers();
     const flight = { node, sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId,
-      id: ctx.toolCallId, attempt: ctx.attempt, delegated: !owner, epoch: this.epoch, done };
+      id: ctx.toolCallId, attempt: ctx.attempt, delegated: !owner, epoch: this.epoch, done, debugTarget: target };
     this.mobileFlight = flight;
     // A lost observation is safe to discard. If an action has no terminal signal
     // its physical outcome is unknown; retire the task before granting access again.
@@ -458,7 +473,10 @@ export class Phone {
     try {
       guard();
       requirePhone(!value?.outcome || outcomes.has(value.outcome.code), '节点结果未知，请重新观察并核实');
-      if (value?.outcome?.code === 'secure_content') this.stopViewing(this.task.app || '当前应用', 'password', f.node, diagnostic('secure_content'));
+      if (value?.outcome?.code === 'secure_content') {
+        if (this.debugDir && f.node === this.device.nodeId && value.snapshot) this.debugRaw = value.snapshot;
+        this.stopViewing(this.task.app || '当前应用', 'password', f.node, diagnostic('secure_content'));
+      }
       const page = await this.inspectScreen(value?.snapshot ?? value, f.node, guard, observe);
       const { snapshot, sensitive, app, semanticOnly, tutorial, dialogWindow, diagnostic: finding } = page;
       guard();
@@ -494,6 +512,8 @@ export class Phone {
   }
   async inspectScreen(raw, node, guard, observe) {
     for (let attempt = 0; ; attempt++) {
+      guard();
+      if (this.debugDir) this.debugRaw = node === this.device.nodeId ? raw : undefined;
       const page = await this.classifyScreen(raw, node, guard);
       guard();
       this.task.app = page.retryForeground ?? page.app;
@@ -525,6 +545,7 @@ export class Phone {
       if (page.sensitive) return page;
     }
     if (page.diagnostic) this.logProtection(page.app, page.diagnostic);
+    else if (this.debugDir && semanticOnly) this.logProtection(page.app, diagnostic(keyboardVisible ? 'keyboard_visible' : 'unverified_window_pixels'));
     if (page.withholdWidgetText) throw new PhoneError('桌面文字含疑似短码或无法完整核验，已隐藏本次画面和文字。可刷新或在任务面板接管查看');
     return { ...page, tutorial, semanticOnly: semanticOnly || page.semanticOnly, keyboardVisible, dialogWindow };
   }
@@ -545,7 +566,10 @@ export class Phone {
   async currentFrame(check) {
     const saved = this.frame;
     requirePhone(saved, '请先用 vivic_tablet.observe 获取已核验的平板画面');
-    requirePhone(await this.checkFrameSource(saved, check), '当前窗口已变化，请重新 observe');
+    if (!await this.checkFrameSource(saved, check)) {
+      if (this.debugDir) this.logProtection(saved.app, diagnostic('frame_source_changed'));
+      throw new PhoneError('当前窗口已变化，请重新 observe');
+    }
     const now = await this.device.privateScreenshot(check);
     check();
     if (this.frame !== saved || saved.signature !== now.signature) {
@@ -595,9 +619,12 @@ export class Phone {
           const o = this.observation;
           const sameRun = o?.runId === ctx.runId;
           const current = sameRun && p.snapshotId === o.snapshot.snapshotId;
-          const instruction = pressInstruction({ type: 'activate', ref: p.ref }, current ? o.snapshot : undefined);
+          const action = { type: 'activate', ref: p.ref };
+          const instruction = pressInstruction(action, current ? o.snapshot : undefined);
+          const target = this.debugDir && o?.node === this.device.nodeId && p.ref ?
+            debugTarget(action, current ? o.snapshot : undefined, this.debugRaw) : null;
           this.protect(sameRun ? o.snapshot.package : line(p.app), 'review', sameRun ? o.node : this.device.nodeId,
-            diagnostic('agent_requested_review', current && o.snapshot.nodes.find(n => n.ref === p.ref)), instruction);
+            diagnostic('agent_requested_review', current && o.snapshot.nodes.find(n => n.ref === p.ref)), instruction, target);
         } else this.protect(line(p.app), p.reason, this.observation?.node ?? this.device.nodeId,
           diagnostic('agent_requested_' + p.reason));
         break;

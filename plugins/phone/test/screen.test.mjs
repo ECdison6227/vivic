@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inspectSnapshot, actionFinding, pressInstruction, redactScreenCodes } from '../lib/screen.js';
+import { inspectSnapshot, actionFinding, pressInstruction, redactScreenCodes, targetOf } from '../lib/screen.js';
 
 const node = (text, extra) => ({ text, ref: 'button', bounds: [0, 0, 80, 80], role: 'button',
   flags: { clickable: true, enabled: true }, actions: ['activate'], ...extra });
@@ -78,6 +78,42 @@ const activate = { type: 'activate', ref: 'button' }, tap = { type: 'tap', x: 2,
 const label = (text, ref, parentRef) => node(text, { ref, parentRef, role: 'text', flags: {}, actions: [] });
 const field = (text, extra = {}) => node(text, { ref: 'field', role: 'text_field', bounds: [0,90,80,150],
   flags: { enabled: true, editable: true }, actions: ['set_text'], ...extra });
+
+test('语义激活选最近可点击祖先，裁剪的文字仍参与按钮与弹窗判定', () => {
+  const row = node(null, { ref:'row', parentRef:'button' });
+  const title = { ...label('关于平板电脑','n93','layout'), bounds:[192,2545,592,1536] };
+  const layout = { ...label(null,'layout','row'), role:'node' };
+  const s = page(node('外层'), row, layout, title);
+  const action = { type:'activate', ref:'n93' };
+  assert.equal(targetOf(action,s), row);
+  assert.equal(actionFinding(action,s), undefined);
+  title.flags.enabled = false;
+  assert.equal(targetOf(action,s), row);
+  row.bounds = [80,2520,600,1536];
+  assert.equal(actionFinding(action,s), undefined);
+  title.text = '确认支付';
+  assert.equal(actionFinding(action,s).rule, 'manual_button');
+  assert.match(pressInstruction(action,s), /自己按「确认支付」/);
+  title.text = '继续';
+  s.nodes.push(field('草稿'));
+  assert.equal(actionFinding(action,s).rule, 'filled_form_primary');
+  title.text = '详情';
+  s.nodes[0].role = 'dialog';
+  s.nodes.push({ ...label('总计 ¥ 12.00','price','button'),bounds:[192,2555,592,1536] });
+  assert.equal(actionFinding(action,s).rule, 'manual_dialog');
+  assert.equal(actionFinding({ type:'tap', x:193, y:2546 },s).rule, 'ambiguous_or_disabled_target');
+});
+
+test('禁用的行、断链、循环、重名或过期的引用均不派发，其他动作不借用祖先', () => {
+  const row = node('行', { ref:'row', parentRef:'button', flags:{ enabled:false, clickable:true } });
+  const title = label('导航','n93','row'), action = { type:'activate', ref:'n93' };
+  for (const s of [page(node('外层'),row,title), page(title), page({ ...title,parentRef:'n93' }),
+    page(row,{ ...row,flags:{ enabled:true,clickable:true } },title), page(title,{ ...title,parentRef:'button' },node('外层')),
+    page(node('没有这个引用'))]) {
+    assert.equal(actionFinding(action,s).rule, 'ambiguous_or_disabled_target');
+  }
+  assert.equal(actionFinding({ type:'set_text',ref:'n93' },page(node('行'),title)).rule, 'ambiguous_or_disabled_target');
+});
 
 test('判断当前按钮及其文字子节点，普通页面其他操作不影响导航', () => {
   for (const word of ['付款','支付','购买','下单','提交订单','确认支付','转账','发送消息','发送邮件','发表评论','提交表单',

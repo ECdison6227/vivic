@@ -79,7 +79,7 @@ export default definePluginEntry({
         const service = new Phone(device, event => {
           gateway.progress(service, event);
           ctx.gatewayEvents?.emit('progress', event, { scope: 'operator.write' });
-        }, activation, api.pluginConfig?.idleMinutes);
+        }, activation, api.pluginConfig?.idleMinutes, api.pluginConfig?.debugSnapshots === true ? join(root(), 'debug') : undefined);
         device.admitDelivery = request => service.permits.consume(request, true);
         service.rpc = backgroundRpc(device.gatewayPort, device.tls);
         closeSocket = await listen(socket(), (b, guard) => handleLocal(service, b, guard));

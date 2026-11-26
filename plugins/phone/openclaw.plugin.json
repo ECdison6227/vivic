@@ -18,6 +18,11 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
+      "debugSnapshots": {
+        "type": "boolean",
+        "default": false,
+        "description": "仅供本机开发联验，在接管或停看时保存节点原始快照"
+      },
       "idleMinutes": {
         "type": "integer",
         "minimum": 1,

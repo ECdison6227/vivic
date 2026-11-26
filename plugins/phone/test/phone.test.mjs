@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { TabletActivation, activationVersion, gatewayOwner, ownerKey, toolIdentity } from '../lib/activation.js';
 import { Phone, PhoneError } from '../lib/control.js';
@@ -24,7 +24,7 @@ const snapshot = (text = '设置', app = 'com.android.settings', snapshotId = ra
   package: app, windowTitle: app, snapshotId, nodes: [{ ref: 'n1', text, role: 'Button', bounds: [0,0,100,100],
     flags: { enabled: true, clickable: true }, actions: ['click'] }],
 });
-async function fixture(t, activation = { confirmed: true }, initial = ctx) {
+async function fixture(t, activation = { confirmed: true }, initial = ctx, debugDir) {
   if (!(activation instanceof TabletActivation)) {
     activation.ownerId = activation.confirmed ? ownerKey(ctx.requesterSenderId) : undefined;
     activation.bind = function (owner) { this.ownerId = owner; };
@@ -37,7 +37,7 @@ async function fixture(t, activation = { confirmed: true }, initial = ctx) {
       nativeWidth: 2560, nativeHeight: 1600, base64: 'frame-data', signature: this.signature, format: 'jpeg' }; },
     async privatePerform(a, check) { check(); log.push(a); },
   };
-  const phone = new Phone(device, e => events.push(e), activation);
+  const phone = new Phone(device, e => events.push(e), activation, undefined, debugDir);
   t.after(() => phone.close());
   let deviceSnapshot;
   phone.rpc = async method => ({ ok: true, payload: method === 'node.list' ? { nodes: [readyNode] } : { payload: deviceSnapshot } });
@@ -753,7 +753,7 @@ test('顶层操作工具内部派发、过滤并释放，独占和核心工具�
   assert.equal(calls.length, 3);
 });
 
-test('phone-e2e-17 从桌面打开中文设置、滚动到关于平板电脑、读取 Android 版本，全程保留控制权', async t => {
+test('phone-e2e-17/18 从桌面打开中文设置，激活关于平板电脑的标题引用并读取 Android 版本', async t => {
   const f = await fixture(t), launcher = 'com.google.android.apps.nexuslauncher';
   // The launcher reference is from e2e-14. Settings captions and the clipped title bounds are from e2e-17.
   const icon = { ref:'n51', parentRef:'n46', role:'button', text:'设置', contentDescription:'预测的应用：设置', viewId:null,
@@ -783,6 +783,9 @@ test('phone-e2e-17 从桌面打开中文设置、滚动到关于平板电脑、�
   }
   const rows = titles.map(title => [title, title === passwordTitle ? description : null]);
   const settings = preferences('设置', rows.slice(0,14)), scrolled = preferences('设置', rows.slice(10));
+  // e2e-18 recorded the requested ref but no tree. Exercise a clipped title under an enabled row.
+  const aboutTitle = scrolled.nodes.find(n => n.text === '关于平板电脑');
+  Object.assign(aboutTitle, { ref:'n93', bounds:[192,2545,592,1536] });
   const about = preferences('关于平板电脑', [['设备名称','Pixel Tablet'],['型号','Pixel Tablet'],['Android 版本','15'],
     ['IP 地址','10.0.2.15'],['MAC 地址','02:00:00:12:34:56'],['序列号','AB12cd'],['IMEI','352099001761481']]);
   const pages = [home, settings, scrolled, about];
@@ -802,7 +805,7 @@ test('phone-e2e-17 从桌面打开中文设置、滚动到关于平板电脑、�
   let result = await tool.execute('home', { action:'observe' });
   assert.ok(result.content.every(item => item.type === 'text'));
   const actions = [{ type:'activate', ref:'n51' }, { type:'scroll', ref:'list', direction:'forward' },
-    { type:'activate', ref:'row-关于平板电脑' }];
+    { type:'activate', ref:'n93' }];
   let current = result.details;
   const menuText = new Set();
   for (const action of actions) {
@@ -826,8 +829,102 @@ test('phone-e2e-17 从桌面打开中文设置、滚动到关于平板电脑、�
   assert.doesNotMatch(JSON.stringify(result), /AB12cd|frame-data/);
   assert.match((await panel.rpc('frame')).error, /隐藏.*设备标识/);
   assert.equal(f.phone.task.owner, 'agent');
-  assert.deepEqual(sent, actions);
+  assert.deepEqual(sent, [actions[0], actions[1], { type:'activate', ref:'row-关于平板电脑' }]);
   assert.ok(!f.events.some(e => e.kind === 'action_required'));
+});
+
+test('开发快照保留当前原始节点树、请求和实际按钮，普通日志和事件只含诊断', async t => {
+  const root = await mkdtemp(join(import.meta.dirname,'.debug-')), dir = join(root,'debug');
+  t.after(() => rm(root, { recursive:true,force:true }));
+  const logs = t.mock.method(console,'info',() => {});
+  const f = await fixture(t,undefined,ctx,dir);
+  const s = snapshot('删除', 'com.android.settings');
+  const title = { ref:'n93', parentRef:'n1', role:'text', flags:{ enabled:true,clickable:false }, actions:[],
+    bounds:[192,2545,592,1536], text:'专供原始诊断的说明', collectorOnly:'original' };
+  s.nodes.push(title);
+  const seen = await f.observe(s);
+  assert.doesNotMatch(JSON.stringify(seen), /collectorOnly/);
+  assert.deepEqual(await readdir(root), []);
+  const blocked = await f.before({action:'act',snapshotId:s.snapshotId,confirmed:true,mobileAction:{type:'activate',ref:'n93'}});
+  assert.match(blocked.blockReason, /自己按「删除」/);
+  const [file] = await readdir(dir);
+  assert.match(file, /^\d{4}-\d\d-\d\dT.*\.json$/);
+  const path = join(dir,file), record = JSON.parse(await readFile(path,'utf8'));
+  assert.equal((await stat(dir)).mode & 0o777, 0o700);
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  assert.deepEqual(record.snapshot,s);
+  assert.equal(record.rule,'manual_button');
+  assert.deepEqual(record.target.requestedNode,title);
+  assert.deepEqual(record.target.resolvedNode,s.nodes[0]);
+  assert.equal(record.target.snapshotId,s.snapshotId);
+  assert.equal(record.target.ref,'n93');
+  assert.ok(logs.mock.calls.some(c => c.arguments[0].includes(path)));
+  assert.doesNotMatch(JSON.stringify([logs.mock.calls.map(c => c.arguments), f.events, blocked]), /专供原始诊断的说明|collectorOnly/);
+  assert.equal(f.phone.debugRaw,undefined);
+  f.phone.take('local',f.phone.task.intervention.id);
+  const followup = (await readdir(dir)).find(name => name !== file);
+  const handover = JSON.parse(await readFile(join(dir,followup),'utf8'));
+  assert.equal(handover.rule,'user_takeover');
+  assert.equal(handover.snapshot,null);
+  assert.equal(handover.target,null);
+});
+
+test('动作后停看记录新一帧及原目标，面板和桌面停看也保留触发帧', async t => {
+  const root = await mkdtemp(join(import.meta.dirname,'.debug-'));
+  t.after(() => rm(root, { recursive:true,force:true }));
+  for (const path of ['act','panel','home','missing']) {
+    const dir = join(root,path), f = await fixture(t,undefined,ctx,dir);
+    const first = snapshot('菜单');
+    const raw = snapshot('验证码：TEST',path === 'home' ? launcher : settings);
+    raw.collectorOnly = { revision:3 };
+    await f.observe(first);
+    const calls = [];
+    const rpc = async (_,p) => {
+      calls.push(p.command);
+      return { ok:true,payload:{ payload:p.command === 'mobile.ui.observe' ? raw : { code:'completed' } } };
+    };
+    f.phone.rpc = rpc;
+    if (path === 'act' || path === 'missing') {
+      const ref = path === 'act' ? 'n1' : 'n93';
+      await assert.rejects(f.operate({action:'act',snapshotId:first.snapshotId,confirmed:true,mobileAction:{type:'activate',ref}}));
+    } else if (path === 'panel') {
+      f.device.signature = 'changed';
+      assert.match((await gatewayFixture(f,rpc).rpc('frame')).error,/独占/);
+    } else await assert.rejects(f.operate(),/隐藏/);
+    const files = await readdir(dir);
+    assert.equal(files.length,1,path);
+    const record = JSON.parse(await readFile(join(dir,files[0]),'utf8'));
+    assert.deepEqual(record.snapshot,path === 'missing' ? first : raw);
+    if (path === 'act') {
+      assert.deepEqual(record.target.requestedNode,first.nodes[0]);
+      assert.deepEqual(calls,['mobile.ui.act','mobile.ui.observe']);
+    } else if (path === 'missing') {
+      assert.equal(record.target.ref,'n93');
+      assert.equal(record.target.requestedNode,null);
+      assert.equal(record.rule,'ambiguous_or_disabled_target');
+      assert.deepEqual(calls,[]);
+    } else assert.equal(record.target,null);
+    assert.doesNotMatch(JSON.stringify([f.events,f.phone.status()]),/TEST|collectorOnly|debugFile/);
+  }
+});
+
+test('默认不保存原始快照，写文件失败仍完成接管', async t => {
+  const root = await mkdtemp(join(import.meta.dirname,'.debug-')), occupied = join(root,'debug');
+  t.after(() => rm(root, { recursive:true,force:true }));
+  await writeFile(occupied,'existing');
+  const logs = t.mock.method(console,'info',() => {}), warnings = t.mock.method(console,'warn',() => {});
+  for (const dir of [undefined,occupied]) {
+    const f = await fixture(t,undefined,ctx,dir);
+    await f.observe(snapshot('设置'));
+    if (!dir) assert.equal(f.phone.debugRaw,undefined);
+    const token = f.phone.take('local');
+    assert.ok(token);
+    assert.equal(f.phone.status().owner,'user');
+    assert.equal(f.phone.debugRaw,undefined);
+  }
+  assert.equal(warnings.mock.callCount(),1);
+  assert.ok(logs.mock.calls.every(c => !c.arguments[0].includes('debugFile')));
+  assert.equal(await readFile(occupied,'utf8'),'existing');
 });
 
 test('原生弹窗金额、填写后的主按钮和收件人页面的无标签按钮都在节点派发前交接', async t => {
