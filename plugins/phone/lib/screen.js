@@ -342,7 +342,9 @@ const activeInput = n => (visible(n) || n.flags.focused) && isInput(n);
 const filledField = s => s.nodes.find(n => activeInput(n) && hasExistingText(n));
 
 const captions = n => [n.text, n.contentDescription].filter(v => v?.trim());
-const resource = n => normalizedLabel(n.viewId?.split('/').at(-1)?.replace(/([A-Z])([A-Z][a-z])/gu, '$1 $2'));
+// Resource names glue a widget prefix onto the verb (btndelete, ibSend, iv_trash).
+const resource = n => normalizedLabel(n.viewId?.split('/').at(-1)?.replace(/([A-Z])([A-Z][a-z])/gu, '$1 $2')
+  .replace(/^(btn|button|ib|iv|img|icon|ic|action|fab|menu)(?=[a-z])/iu, '$1 '));
 
 // The Android collector emits parents before children. Text on a non-clickable
 // child labels a composite button; a nested clickable control has its own action.

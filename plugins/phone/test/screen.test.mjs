@@ -133,7 +133,7 @@ test('判断当前按钮及其文字子节点，普通页面其他操作不影�
 
 test('独立控件或所属图标的危险资源名触发人工，包名和其他按钮的标识不影响导航', () => {
   const icon = id => ({ ...label(null,'icon','button'),role:'image',viewId:'example.app:id/' + id });
-  for (const id of ['delete','trash','remove','send','submit','pay','ic_trash_can','trashcan','actionSendMessage','FABSendMessage','btn-confirm-payment']) {
+  for (const id of ['delete','trash','remove','send','submit','pay','ic_trash_can','trashcan','actionSendMessage','FABSendMessage','btn-confirm-payment','btndelete','ibsend','ivtrash']) {
     for (const s of [page(node(null,{ viewId:'notes.app:id/' + id })), page(node(null),icon(id))]) {
       for (const action of [tap,activate]) {
         assert.equal(actionFinding(action,s)?.rule,'manual_button',id);
