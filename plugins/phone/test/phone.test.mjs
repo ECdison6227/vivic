@@ -753,9 +753,9 @@ test('顶层操作工具内部派发、过滤并释放，独占和核心工具�
   assert.equal(calls.length, 3);
 });
 
-test('phone-e2e-14 桌面预测的设置图标 → 设置列表滚动 → 关于平板 → 读取安卓版本', async t => {
+test('phone-e2e-17 从桌面打开中文设置、滚动到关于平板电脑、读取 Android 版本，全程保留控制权', async t => {
   const f = await fixture(t), launcher = 'com.google.android.apps.nexuslauncher';
-  // Node n51 is the actual observe result from phone-e2e-14. Other pages model the Pixel Settings list.
+  // The launcher reference is from e2e-14. Settings captions and the clipped title bounds are from e2e-17.
   const icon = { ref:'n51', parentRef:'n46', role:'button', text:'设置', contentDescription:'预测的应用：设置', viewId:null,
     bounds:[1909,1398,2041,1538], flags:{ clickable:true, editable:false, scrollable:false, enabled:true, focused:false },
     actions:['activate','long_press','focus'] };
@@ -763,16 +763,28 @@ test('phone-e2e-14 桌面预测的设置图标 → 设置列表滚动 → 关于
   home.nodes = [{ ref:'wallpaper', role:'node', bounds:[0,0,2560,1600], flags:{ enabled:true } },
     { ref:'n46', parentRef:'n40', role:'node', text:null, contentDescription:null, viewId:null, bounds:[1029,1398,2260,1538],
       flags:{ clickable:false, editable:false, scrollable:false, enabled:true, focused:false }, actions:[] }, icon];
-  const settings = snapshot('设置');
   const list = { ref:'list', role:'list', bounds:[0,0,1400,1600], flags:{ enabled:true, scrollable:true }, actions:['scroll_forward'] };
-  settings.nodes.push(list);
-  const scrolled = { ...settings, snapshotId:randomUUID(), nodes:[...settings.nodes,
-    { ...icon, ref:'about', parentRef:'list', text:null, contentDescription:null, bounds:[40,860,1000,1010] },
-    { ref:'title', parentRef:'about', role:'text', text:'关于平板', flags:{ enabled:true }, bounds:[50,870,680,980] },
-    { ...icon, ref:'reset', parentRef:'list', text:'重置选项', contentDescription:null, bounds:[40,1010,1000,1160] }] };
-  const about = snapshot('关于平板');
-  about.nodes.push({ ref:'version', role:'text', text:'Android 版本', bounds:[60,400,460,450], flags:{} },
-    { ref:'value', role:'text', text:'15', bounds:[60,450,460,500], flags:{} });
+  const titles = ['网络和互联网','基座接入模式','已连接的设备','应用','通知','电池','存储空间','声音','显示','壁纸和样式',
+    '无障碍','安全和隐私','位置信息','密码、通行密钥和帐号','数字健康和家长控制','Google','系统','关于平板电脑','提示与支持'];
+  const passwordTitle = '密码、通行密钥和帐号', description = '有关登录和自动填充的建议';
+  function preferences(heading, rows) {
+    const s = snapshot(heading);
+    s.nodes.push(list);
+    for (const [index, [text, summary]] of rows.entries()) {
+      const ref = 'row-' + text, y = 60 + index * 86;
+      const bounds = [80,y,1000,y+82];
+      s.nodes.push({ ref, parentRef:'list', role:'button', bounds, flags:{ enabled:true, clickable:true }, actions:['activate'] },
+        { ref:ref+'-title', parentRef:ref, role:'text', text, viewId:'android:id/title', flags:{ enabled:true },
+          bounds:text === passwordTitle ? [192,2545,592,1536] : [192,y,900,y+40] });
+      if (summary) s.nodes.push({ ref:ref+'-summary', parentRef:ref, role:'text', text:summary,
+        viewId:'android:id/summary', bounds:[192,y+40,900,y+82], flags:{ enabled:true } });
+    }
+    return s;
+  }
+  const rows = titles.map(title => [title, title === passwordTitle ? description : null]);
+  const settings = preferences('设置', rows.slice(0,14)), scrolled = preferences('设置', rows.slice(10));
+  const about = preferences('关于平板电脑', [['设备名称','Pixel Tablet'],['型号','Pixel Tablet'],['Android 版本','15'],
+    ['IP 地址','10.0.2.15'],['MAC 地址','02:00:00:12:34:56'],['序列号','AB12cd'],['IMEI','352099001761481']]);
   const pages = [home, settings, scrolled, about];
   const sent = [];
   f.phone.rpc = async (method, p) => {
@@ -782,20 +794,38 @@ test('phone-e2e-14 桌面预测的设置图标 → 设置列表滚动 → 关于
     assert.equal(p.command, 'mobile.ui.act');
     assert.equal(p.params.snapshotId, pages[sent.length].snapshotId);
     sent.push(p.params.action);
+    f.device.signature = pages[sent.length].snapshotId;
     return { ok:true, payload:{ payload:{ code:'completed' } } };
   };
   const tool = tabletTool(ctx, b => handleLocal(f.phone, b, () => {}));
+  const panel = gatewayFixture(f, f.phone.rpc);
   let result = await tool.execute('home', { action:'observe' });
   assert.ok(result.content.every(item => item.type === 'text'));
-  const actions = [{ type:'activate', ref:'n51' }, { type:'scroll', ref:'list', direction:'forward' }, { type:'activate', ref:'about' }];
+  const actions = [{ type:'activate', ref:'n51' }, { type:'scroll', ref:'list', direction:'forward' },
+    { type:'activate', ref:'row-关于平板电脑' }];
   let current = result.details;
+  const menuText = new Set();
   for (const action of actions) {
     result = await tool.execute(action.ref, { action:'act',confirmed:true,snapshotId:current.snapshotId,mobileAction:action });
-    current = result.details.snapshot;
+    assert.equal(result.details.snapshot.snapshotId, pages[sent.length].snapshotId);
+    result = await tool.execute('observe-' + action.ref, { action:'observe' });
+    current = result.details;
     assert.equal(f.phone.task.owner, 'agent');
+    if (current.snapshotId !== about.snapshotId) {
+      current.nodes.forEach(n => menuText.add(n.text));
+      assert.ok(result.content.some(item => item.type === 'image'));
+      assert.equal((await panel.rpc('frame')).base64, 'frame-data');
+    }
   }
   assert.equal(current.package, 'com.android.settings');
-  assert.deepEqual(current.nodes.slice(-2).map(n => n.text), ['Android 版本','15']);
+  for (const caption of [...titles,description]) assert.ok(menuText.has(caption), caption);
+  for (const caption of ['设备名称','型号','Android 版本','15','IP 地址','MAC 地址','序列号','IMEI'])
+    assert.ok(current.nodes.some(n => n.text === caption), caption);
+  assert.equal(current.nodes.find(n => n.parentRef === 'row-Android 版本' && n.viewId === 'android:id/summary').text, '15');
+  assert.ok(result.content.every(item => item.type === 'text'));
+  assert.doesNotMatch(JSON.stringify(result), /AB12cd|frame-data/);
+  assert.match((await panel.rpc('frame')).error, /隐藏.*设备标识/);
+  assert.equal(f.phone.task.owner, 'agent');
   assert.deepEqual(sent, actions);
   assert.ok(!f.events.some(e => e.kind === 'action_required'));
 });
@@ -908,10 +938,10 @@ test('持续读到任务栏时丢弃旧引用和画面并保留控制权；重�
     assert.equal(f.phone.frame, undefined);
     assert.equal(f.phone.observation, undefined);
     assert.equal(f.phone.task.owner, 'agent');
-    s = snapshot('密码：私有值', settings);
+    s = snapshot('密码：TransientKey!', settings);
     assert.match(await readError(), /独占/);
     assert.equal(f.phone.task.intervention.reason, 'password');
-    assert.doesNotMatch(JSON.stringify(f.events), /旧任务栏|私有值|frame-data/);
+    assert.doesNotMatch(JSON.stringify(f.events), /旧任务栏|TransientKey|frame-data/);
   }
 });
 
@@ -1377,7 +1407,7 @@ test('疑似码、短信应用和通知栏同时关闭模型内容与普通面�
 test('普通应用及桌面的明文密码拦截模型和普通面板，旧图、节点文字和诊断日志均不外泄', async t => {
   const logs = t.mock.method(console, 'info', () => {});
   for (const path of ['panel','model']) {
-    for (const app of ['example.recovery','com.google.android.apps.nexuslauncher']) {
+    for (const app of ['example.recovery','com.android.settings','com.google.android.apps.nexuslauncher']) {
       const f = await fixture(t);
       await f.observe();
       const value = 'SpringMorning!';

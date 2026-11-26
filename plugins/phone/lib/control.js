@@ -25,6 +25,7 @@ const tutorialHint = '系统教学提示，可按返回或点空白处关闭，�
 const tutorialFrameHint = '无障碍只能核验教学浮层与底层应用中的一层，本次截图已隐藏。';
 const keyboardFrameHint = '系统键盘已展开，本次隐藏截图，可通过界面树中的输入框继续。';
 function frameHint(page) {
+  if (page.diagnostic?.rule === 'device_identifier') return '本次已隐藏形似短码的设备标识和截图，可继续读取界面树中的其他设置。';
   if (page.tutorial) return tutorialFrameHint;
   if (page.keyboardVisible) return keyboardFrameHint;
   return isHome(page.app) ? '桌面有无法核验的绘制区域，本次截图已隐藏。可用界面树中的桌面图标继续。' :
@@ -458,7 +459,8 @@ export class Phone {
       guard();
       requirePhone(!value?.outcome || outcomes.has(value.outcome.code), '节点结果未知，请重新观察并核实');
       if (value?.outcome?.code === 'secure_content') this.stopViewing(this.task.app || '当前应用', 'password', f.node, diagnostic('secure_content'));
-      const { snapshot, sensitive, app, semanticOnly, tutorial, keyboardVisible, dialogWindow, diagnostic: finding } = await this.inspectScreen(value?.snapshot ?? value, f.node, guard, observe);
+      const page = await this.inspectScreen(value?.snapshot ?? value, f.node, guard, observe);
+      const { snapshot, sensitive, app, semanticOnly, tutorial, dialogWindow, diagnostic: finding } = page;
       guard();
       if (sensitive) this.stopViewing(app, sensitive, f.node, finding);
       if (f.before && !semanticOnly) {
@@ -477,7 +479,7 @@ export class Phone {
         requiresReobserve: value.requiresReobserve === true } : snapshot;
       const content = [{ type: 'text', text: JSON.stringify(details) }];
       if (tutorial || semanticOnly) content.push({ type: 'text', text: (tutorial ? tutorialHint : '') +
-        (semanticOnly ? frameHint({ app, tutorial, keyboardVisible }) : '') });
+        (semanticOnly ? frameHint(page) : '') });
       if (this.frame) content.push({ type: 'image', mimeType: 'image/jpeg', data: this.frame.base64 });
       return { content, details };
     } finally { this.clearFlight(f); }

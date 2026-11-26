@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isIP } from 'node:net';
 
 export const digest = data => createHash('sha256').update(data).digest('hex');
 export const isHome = name => name === 'com.android.launcher3' || name === 'com.google.android.apps.nexuslauncher';
@@ -33,23 +34,113 @@ function codeSpans(text) {
 }
 // Test user-visible values, not resource IDs or accessibility refs. A label and its
 // value may be in separate nodes. Explicitly labeled short codes can be all letters.
-const codeLabel = /访问码|验证码|校验码|动态码|口令|登[录入]码|安全码|短信验证|\b(?:(?:access|verification|security|one[ -]?time)\s*code|code|passcode|pin|otp|two[ -]factor)\b/iu;
+const codeLabel = /访问码|验证码|校验码|动态码|动态口令|一次性口令|登[录入]码|安全码|短信验证|\b(?:(?:access|verification|security|one[ -]?time)\s*code|one[ -]time passcode|code|pin|otp|two[ -]factor)\b/iu;
+const passcodeLabel = /口令|\bpasscode\b/iu;
 const passwordLabel = /(?:临时|一次性|初始|默认|登录|账户|账号)?(?:密码|口令)|\b(?:(?:temporary|one[ -]time|initial|default|login|account|your)\s+)*(?:password|passcode|passphrase)\b/iu;
-const passwordMenu = /^(?:密码设置|密码管理)$/u;
-function plaintextPassword(labels) {
+const credentialLabel = new RegExp('^(?:' + passwordLabel.source + ')(?::|$)', 'iu');
+const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}]/u;
+const ordinaryWord = /(?:^|\s)\p{P}*[\p{L}\p{M}]+\p{P}*(?=\s|$)/gu;
+function credentialValue(text) {
+  const value = text.trim();
+  const length = [...value].length;
+  return length >= 4 && length <= 64 && !/[\r\n]/.test(value) && !cjk.test(value) &&
+    (value.match(ordinaryWord)?.length ?? 0) < 2;
+}
+
+const itemRole = /^(?:list[_ -]?item|menu[_ -]?item|tab)$/i;
+function navigationCaption({ node, value }, byRef, app) {
+  if (!node || /:id\/summary$/.test(node.viewId)) return false;
+  const title = /:id\/title$/.test(node.viewId);
+  // An inline credential in the body of a clickable row is still a credential.
+  if (!title && !itemRole.test(node.role) && !node.flags.clickable && !node.actions?.includes('activate') &&
+      credentialLabel.exec(value.trim())?.[0] !== value.trim()) return false;
+  const seen = new Set();
+  let clickable = false;
+  for (let n = node; n && !seen.has(n.ref); n = byRef.get(n.parentRef)) {
+    seen.add(n.ref);
+    clickable ||= n.flags.clickable || n.actions?.includes('activate');
+    if (itemRole.test(n.role) || clickable && /^(?:list|menu)$/i.test(n.role)) return true;
+  }
+  return clickable && app === 'com.android.settings' && title;
+}
+
+function credentialReason(name, value) {
+  if (credentialValue(value)) return 'password';
+  // Passcode and 口令 also label verification codes, including short tokens.
+  if (passcodeLabel.test(name) && /^\S{1,16}$/u.test(value.trim())) return 'verification_code';
+}
+
+function shortPasscodeIn(line) {
+  const match = passcodeLabel.exec(line);
+  if (!match) return false;
+  // A labeled one-time code may carry a parenthetical validity note.
+  const note = /\s*[【(\[][^【()\[\]】]{1,32}[】)\]]\s*/gu;
+  const before = line.slice(0, match.index).replace(note, ' ');
+  const raw = line.slice(match.index + match[0].length);
+  const after = raw.replace(note, ' ');
+  return precedingValue.test(before) || /^(?:\s*[:=为是]|\s+is\b)\s*\S{1,16}\s*$/iu.test(after) ||
+    raw !== after && /^\S{1,16}$/u.test(after.trim());
+}
+
+function credentialFinding(labels, byRef, app) {
   for (const [i, label] of labels.entries()) {
-    if (passwordMenu.test(label.value)) continue;
-    const match = passwordLabel.exec(label.value);
-    if (!match) continue;
-    const before = label.value.slice(0, match.index).trim();
-    const after = label.value.slice(match.index + match[0].length).trim().replace(/^[:=：]/u, '').trim();
-    if (before || after) return label;
-    // Accessibility often puts a credential label and its arbitrary value in separate views.
-    // Consider both reading order and row geometry, including text and description on one view.
-    const b = label.node?.bounds;
-    if (labels.some((other, j) => j !== i && other.value.trim() && (Math.abs(i - j) === 1 ||
-        (b && other.node && (label.node === other.node ||
-          Math.max(b[1], other.node.bounds[1]) < Math.min(b[3], other.node.bounds[3])))))) return label;
+    if (!passwordLabel.test(label.value) || navigationCaption(label, byRef, app)) continue;
+    const lines = label.value.trim().split(/\r?\n/);
+    for (const [index, raw] of lines.entries()) {
+      const line = raw.trim();
+      const match = credentialLabel.exec(line);
+      if (match?.[0].endsWith(':')) {
+        const reason = credentialReason(match[0], line.slice(match[0].length).trim() || lines[index + 1] || '');
+        if (reason) return { reason, label };
+      }
+      if (shortPasscodeIn(line)) return { reason: 'verification_code', label };
+    }
+    // A bare field label must be its own node. An adjacent caption on a
+    // navigation button or a window title does not label the next view's value.
+    const field = label.value.trim();
+    if (!label.node || credentialLabel.exec(field)?.[0] !== field ||
+        label.node.flags.clickable || label.node.actions?.includes('activate')) continue;
+    const b = label.node.bounds;
+    for (const [j, other] of labels.entries()) {
+      if (!other.node || j === i || label.node === other.node && field === other.value.trim()) continue;
+      const nearby = label.node === other.node || Math.abs(i - j) === 1 && label.node.parentRef === other.node.parentRef ||
+        Math.max(b[1], other.node.bounds[1]) < Math.min(b[3], other.node.bounds[3]);
+      const reason = nearby && credentialReason(field, other.value);
+      if (reason) return { reason, label };
+    }
+  }
+}
+
+const deviceIdLabel = /^(?:序列号|serial number|IMEI(?:\s*\(SIM\s*(?:卡\s*)?(?:插槽|槽位|slot)?\s*\d+\))?|(?:设备的\s*)?(?:(?:WLAN|Wi-Fi|以太网)\s*)?MAC\s*(?:地址|address)|蓝牙地址|IP\s*(?:地址|address))(?=$|[:,\s])/iu;
+function identifierValue(name, value) {
+  if (/^IP/i.test(name)) return value.split(/\s+/).every(v => isIP(v));
+  if (/MAC|蓝牙/i.test(name)) return /^(?:[a-f\d]{2}[:-]){5}[a-f\d]{2}$|^(?:[a-f\d]{4}\.){2}[a-f\d]{4}$/iu.test(value);
+  if (/^IMEI/i.test(name)) return /^\d{15,16}$/.test(value.replace(/[ -]/g, ''));
+  return /^[a-z\d][a-z\d._-]*$/iu.test(value);
+}
+
+// Only a complete identifier value in its own Settings preference can take
+// this path. A separate short code on the same screen still stops observation.
+function maskedIdentifier(labels, i) {
+  const label = labels[i];
+  if (!label.node) return;
+  const text = label.value.trim();
+  const inline = deviceIdLabel.exec(text);
+  if (inline && identifierValue(inline[0], text.slice(inline[0].length).replace(/^\s*[:,]\s*/, '').trim()))
+    return inline[0] + '：[已隐藏设备标识]';
+  const otherKey = label.key === 'text' ? 'contentDescription' : 'text';
+  const pairedTitle = label.node[otherKey]?.normalize('NFKC').trim().replace(/:$/, '');
+  if (pairedTitle && deviceIdLabel.exec(pairedTitle)?.[0] === pairedTitle && identifierValue(pairedTitle, text))
+    return '[已隐藏设备标识]';
+  // The collector emits each preference's title before its value. Do not
+  // apply a previous row's label to later short codes in a flat list.
+  for (let j = i - 1; j >= 0; j--) {
+    const title = labels[j];
+    if (title.node === label.node && title.value === label.value) continue;
+    if (!title.node || title.node !== label.node && title.node.parentRef !== label.node.parentRef) break;
+    const name = title.value.trim().replace(/:$/, '').trim();
+    if (deviceIdLabel.exec(name)?.[0] === name && identifierValue(name, text)) return '[已隐藏设备标识]';
+    break;
   }
 }
 
@@ -125,8 +216,8 @@ export function inspectSnapshot(s, verifiedTutorial = false) {
       s.windowTitle != null && typeof s.windowTitle !== 'string') return withhold('review', 'incomplete_snapshot');
   if (s.nodes.length >= 400) return withhold('review', 'node_limit', s.nodes[399]);
   const labels = [];
-  const addLabel = (value, node) => {
-    if (value) labels.push({ value: value.normalize('NFKC'), node, truncated: value.length === 200 && value.endsWith('…') });
+  const addLabel = (value, node, key) => {
+    if (value) labels.push({ value: value.normalize('NFKC'), node, key, truncated: value.length === 200 && value.endsWith('…') });
   };
   if (s.windowTitle !== app) addLabel(s.windowTitle);
   let passwordField, codeField, notification, keyguard;
@@ -138,8 +229,11 @@ export function inspectSnapshot(s, verifiedTutorial = false) {
     if (!n || typeof n.ref !== 'string' || !n.flags || !Array.isArray(n.bounds) || n.bounds.length !== 4 ||
         !n.bounds.every(Number.isSafeInteger) || [n.text, n.contentDescription, n.viewId, n.role].some(v => v != null && typeof v !== 'string') ||
         n.actions != null && !Array.isArray(n.actions)) return withhold('review', 'malformed_node', n);
-    addLabel(n.text, n);
-    addLabel(n.contentDescription, n);
+    const view = Object.fromEntries(['ref','parentRef','role','text','contentDescription','viewId','bounds','flags','actions']
+      .filter(k => k in n).map(k => [k, n[k]]));
+    nodes.push(view);
+    addLabel(n.text, view, 'text');
+    addLabel(n.contentDescription, view, 'contentDescription');
     if (/^com\.android\.systemui:id\/(?:notification|heads_up|bubble_flyout_(?:text|name|message))/i.test(n.viewId)) notification ??= n;
     if (/^com\.android\.systemui:id\/keyguard/i.test(n.viewId)) keyguard ??= n;
     const hints = [n.text, n.contentDescription, n.viewId?.split('/').at(-1)].filter(Boolean).map(normalizedLabel).join(' ');
@@ -147,28 +241,42 @@ export function inspectSnapshot(s, verifiedTutorial = false) {
       fields.push(n);
       if (n.isPassword === true || n.flags.isPassword === true || n.flags.password === true ||
           n.text === '[redacted]' || n.contentDescription === '[redacted]') passwordField ??= n;
-      if (codeLabel.test(hints)) codeField ??= n;
+      if (codeLabel.test(hints) || passcodeLabel.test(hints)) codeField ??= n;
     } else if (!actionable(n) && codeLabel.test(hints)) {
       codeLabels.add(n.ref);
       if (n.parentRef) codeLabels.add(n.parentRef);
     }
-    nodes.push(Object.fromEntries(['ref','parentRef','role','text','contentDescription','viewId','bounds','flags','actions']
-      .filter(k => k in n).map(k => [k, n[k]])));
   }
   tutorial ||= tutorialTree(app, nodes);
   desktop &&= !tutorial;
   if (/(?:^|\.)(?:sms|mms|messaging)(?:\.|$)/i.test(app)) return block('verification_code', 'private_package');
   if (notification) return block('verification_code', 'notification_node', notification);
-  const password = plaintextPassword(labels);
-  if (password) return block('password', 'plaintext_password', password.node);
-  if (!desktop) codeField ??= fields.find(n => codeLabels.has(n.parentRef));
+  const byRef = new Map(nodes.map(n => [n.ref, n]));
+  const credential = credentialFinding(labels, byRef, app);
+  if (credential) return block(credential.reason, credential.reason === 'password' ? 'plaintext_password' : 'labeled_code', credential.label.node);
+  if (!desktop && fields.length && !codeField) {
+    for (const label of labels) {
+      const n = label.node;
+      if (n && /^(?:口令|passcode):?$/iu.test(label.value.trim()) && !actionable(n) && !navigationCaption(label, byRef, app)) {
+        codeLabels.add(n.ref);
+        if (n.parentRef) codeLabels.add(n.parentRef);
+      }
+    }
+    codeField = fields.find(n => codeLabels.has(n.parentRef));
+  }
   if (codeField) return withhold('verification_code', 'code_field', codeField);
   if (passwordField) return withhold('password', 'password_field', passwordField);
   if (keyguard) return block('overlay', 'keyguard_window', keyguard);
   if (tutorial && fields.length) return block('overlay', 'overlay_input', fields[0]);
   const text = labels.map(l => l.value).join('\n');
-  const code = labels.find(l => !codeSpans(l.value).next().done);
-  if (code) return withhold('verification_code', 'short_code', code.node);
+  let hiddenIdentifier;
+  for (const [i, label] of labels.entries()) {
+    if (codeSpans(label.value).next().done) continue;
+    const replacement = app === 'com.android.settings' && maskedIdentifier(labels, i);
+    if (!replacement) return withhold('verification_code', 'short_code', label.node);
+    label.node[label.key] = replacement;
+    hiddenIdentifier = label.node;
+  }
   const match = labeledCode(text);
   if (match) {
     let offset = 0;
@@ -206,6 +314,7 @@ export function inspectSnapshot(s, verifiedTutorial = false) {
     // but it does not invalidate the checked semantic labels and references on the rest of the desktop.
     return { app, snapshot, tutorial, semanticOnly: true, diagnostic: diagnostic('opaque_region', opaque) };
   }
+  if (hiddenIdentifier) return { app, snapshot, tutorial, semanticOnly: true, diagnostic: diagnostic('device_identifier', hiddenIdentifier) };
   return { app, snapshot, tutorial };
 }
 

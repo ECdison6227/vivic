@@ -41,12 +41,13 @@ test('大小写混合和标签前后、分节点、全角的短码都隐藏', ()
   for (const [text, value] of [
     ['取件 x2yz', 'x2yz'], ['t7AbCd90', 't7AbCd90'], ['访问码：blue', 'blue'],
     ['验证码：５', '５'], ['动态码是Q', 'Q'], ['口令：茉莉', '茉莉'], ['code: ax', 'ax'],
-    ['passcode is a-b', 'a-b'], ['PIN: 12', '12'], ['MINT is your OTP', 'MINT'],
+    ['passcode is a-b', 'a-b'], ['Please use this passcode: xy', 'xy'], ['口令【限本次有效】 xy', 'xy'],
+    ['PIN: 12', '12'], ['MINT is your OTP', 'MINT'],
     ['OTP = @!', '@!'], ['访问码：12-34', '12-34'], ['访问码【仅本次有效】 xy', 'xy'],
     ['xy（临时有效）是您的访问码', 'xy'],
   ]) {
     const p = page(node(text));
-    assert.equal(inspectSnapshot(p).sensitive, /口令|passcode/i.test(text) ? 'password' : 'verification_code', text);
+    assert.equal(inspectSnapshot(p).sensitive, 'verification_code', text);
     assert.ok(!redactScreenCodes(text).includes(value), text);
   }
   const p = page(node('访问码'), node('', { ref: 'value', contentDescription: 'xy' }));
@@ -164,25 +165,64 @@ test('保留目标校验、空输入和滚动检查', () => {
   assert.ok(actionFinding(scroll, page(node('Slide to Pay', scrollable))));
 });
 
-test('明文凭据按标签、任意长度的值、同行和相邻视图判定', () => {
-  for (const value of ['临时密码：SpringMorning!', 'password: A', '口令：=', 'Password：空 格 密 码',
-    'pässwörtchen / passcode', '默认密码：' + '长'.repeat(80)]) {
-    const result = inspectSnapshot(page(node(value)));
-    assert.equal(result.diagnostic.rule, 'plaintext_password', value);
+test('独立凭据标签与 4–64 字符的凭据值可出现在同一行或不同节点', () => {
+  for (const text of ['临时密码：SpringMorning!', 'PASSWORD: ab!?', 'Passcode：SpringMorning!',
+    '口令：' + 'é'.repeat(64), '密码：' + '🔐'.repeat(4), '密码：\nSpringMorning!']) {
+    const result = inspectSnapshot(page(label(text, 'credential')));
+    assert.equal(result.diagnostic.rule, 'plaintext_password', text);
     assert.equal(result.sensitive, 'password');
     assert.equal(result.snapshot, undefined);
   }
-  const label = node('密码', { bounds: [0,10,40,30] });
-  const value = node(' arbitrary long value !', { ref: 'v', bounds: [42,12,180,32] });
-  for (const nodes of [[label,value], [value,label], [node('', { text:'password', contentDescription:'value' })]]) {
+  const key = { ...label('密码', 'key'), bounds: [0,10,40,30] };
+  const value = { ...label('SpringMorning!', 'v'), bounds: [42,12,180,32] };
+  const filler = { ...label(' ', 'gap'), bounds: [0,100,20,120] };
+  for (const nodes of [[key,value], [value,key], [key,filler,value],
+    [{ ...key, text:null, contentDescription:'Password:' }, { ...value, bounds:[0,40,80,60] }],
+    [{ ...key, text:'password', contentDescription:'value' }]]) {
     const result = inspectSnapshot(page(...nodes));
     assert.equal(result.diagnostic.rule, 'plaintext_password');
-    assert.equal(result.sensitive, 'password');
+    assert.equal(result.snapshot, undefined);
   }
-  // Whitespace-only intermediate nodes have no value. A nonadjacent label on the same row is sufficient.
-  const filler = node(' ', { bounds: [0,100,20,120] });
-  assert.equal(inspectSnapshot(page(label,filler,filler,value)).diagnostic.rule, 'plaintext_password');
-  assert.ok(inspectSnapshot(page(label)).snapshot);
+  assert.ok(inspectSnapshot(page(key)).snapshot);
+});
+
+test('凭据关键词出现在导航标题、说明或不符合凭据形态的值中时可正常观察', () => {
+  for (const text of ['密码、通行密钥和帐号', '有关登录和自动填充的建议', 'Password settings',
+    'Learn how to change your password: SpringMorning!', '按此重置密码：SpringMorning!', '密码管理',
+    'Password : SpringMorning!', 'password = SpringMorning!', 'Password: abc', '密码：' + 'a'.repeat(65),
+    '密码：Spring晨!', 'Password: スプリング', '密码：하루비밀', '密码：two words', 'Password: Please, retry.',
+    '密码：See 2 options', 'Passcode: Use another method.', 'Passcode settings']) {
+    assert.ok(inspectSnapshot(page(label(text, 'text'))).snapshot, text);
+  }
+  const list = { ...label(null, 'list'), role:'list' }, row = node(null, { parentRef:'list' });
+  const other = label('Google', 'next', 'button');
+  for (const title of [node('密码'), node('Password', { role:'menu_item' }),
+    label('密码', 'title', 'button'), { ...label('密码：Google', 'title', 'button'), viewId:'android:id/title' }]) {
+    const s = page(list, ...(title.ref === 'button' ? [] : [row]), title, other);
+    assert.ok(inspectSnapshot(s).snapshot, title.text);
+  }
+  const genuine = { ...label('临时密码：SpringMorning!', 'summary', 'button'), viewId:'android:id/summary' };
+  assert.equal(inspectSnapshot(page(list,row,genuine)).diagnostic.rule, 'plaintext_password');
+  assert.equal(inspectSnapshot(page(list,row,{ ...genuine, viewId:null })).diagnostic.rule, 'plaintext_password');
+});
+
+test('系统设置仅遮盖所属字段中形似短码的设备标识，其他节点的短码仍须独占', () => {
+  const settings = (...nodes) => ({ ...page(...nodes), package:'com.android.settings' });
+  for (const [title, value] of [['序列号','AB12cd'], ['IP 地址','fe80::1234:abcd%wlan0'],
+    ['IMEI（SIM 卡插槽 1）','35-209900-176148-1'], ['MAC 地址','aa12.b345.c678']]) {
+    for (const nodes of [[label(title, 't', 'row'), { ...label(value, 'v', 'row'), contentDescription:value }],
+      [label(title + '：' + value, 'inline')], [{ ...label(value, 'value'), contentDescription:title }]]) {
+      const result = inspectSnapshot(settings(...nodes));
+      assert.equal(result.diagnostic?.rule, 'device_identifier', title);
+      assert.equal(result.semanticOnly, true);
+      assert.ok(!JSON.stringify(result).includes(value));
+      assert.equal(inspectSnapshot(page(...nodes)).sensitive, 'verification_code');
+      const extra = label('654321', 'other', 'row');
+      assert.equal(inspectSnapshot(settings(...nodes, extra)).sensitive, 'verification_code');
+    }
+  }
+  assert.equal(inspectSnapshot(settings(label('序列号','t','row'), label('654321','v','different'))).sensitive, 'verification_code');
+  assert.equal(inspectSnapshot(settings(label('MAC 地址：123456','m'))).sensitive, 'verification_code');
 });
 
 test('焦点仍在有原文的输入框时，即使键盘遮住其边界也拒绝返回', () => {
