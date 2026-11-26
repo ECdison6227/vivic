@@ -9,6 +9,7 @@ import { backgroundRpc } from './lib/background.js';
 import { registerGateway } from './lib/gateway.js';
 import { beforeTool, tabletTool } from './lib/mobile.js';
 import { tabletNodePolicy } from './lib/node-policy.js';
+import { checkNodeLinkConfig } from './lib/node-link.js';
 import { Enrollment } from './lib/enrollment.js';
 import { handleLocal, listen, localCall } from './lib/transport.js';
 
@@ -60,12 +61,16 @@ export default definePluginEntry({
     api.registerService({
       id: manifest.id, apiVersion: 2,
       async start(ctx) {
+        const config = ctx.config ?? api.config;
+        try { checkNodeLinkConfig(config); }
+        catch (error) { api.logger.error('[vivic-phone] ' + error.message); throw error; }
         if (api.config?.plugins?.entries?.[manifest.id]?.hooks?.allowConversationAccess !== true)
           api.logger.warn('[vivic-phone] agent_end 未获会话访问权限，无法在轮次结束时及时收回唤醒授权。请设置 plugins.entries.vivic-phone.hooks.allowConversationAccess=true。');
         const tls = api.config?.gateway?.tls;
         const cert = tls?.certPath?.trim();
         const device = new AndroidDevice(directory(), resolveGatewayPort(api.config), tls?.enabled === true,
           cert ? api.resolvePath(cert) : join(root(), '..', 'gateway', 'tls', 'gateway-cert.pem'));
+        device.controlUi = config.gateway?.controlUi;
         device.enrollment = new Enrollment(directory());
         device.nodeId = device.enrollment.record.nodeId;
         const activation = new TabletActivation(directory());

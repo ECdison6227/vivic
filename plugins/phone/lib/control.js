@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { actionFinding, diagnostic, inspectSnapshot, isHome, pressInstruction } from './screen.js';
+import { isDeepStrictEqual } from 'node:util';
+import { actionFinding, diagnostic, inspectSnapshot, isHome, needsInputCheck, pressInstruction } from './screen.js';
 import { NodePermits } from './node-policy.js';
 import { activationNotice, activationVersion, gatewayOwnerKey, resolveOwner } from './activation.js';
 
@@ -297,7 +298,7 @@ export class Phone {
       requirePhone(this.directOwner(ctx) || this.isWake(ctx), '唤醒授权已失效');
     };
     const identity = { ...ctx, attempt: randomUUID() };
-    const { node } = await this.beforeMobile(identity, p, check);
+    const { node, inputPage } = await this.beforeMobile(identity, p, check);
     const flight = this.flightFor(identity);
     const current = () => { guard(); requirePhone(flight && this.mobileFlight === flight && !flight.cancelled, '平板操作已中断'); };
     const rpc = (method, params) => this.rpc(method, params, t.life.signal);
@@ -305,7 +306,23 @@ export class Phone {
       current();
       let outcome;
       if (p.action === 'act') {
-        outcome = await this.nodeValue(rpc, node, 'mobile.ui.act', { snapshotId: p.snapshotId, action: p.mobileAction }, current,
+        let snapshotId = p.snapshotId;
+        if (inputPage) {
+          // The Android node refreshes the view before SET_TEXT but does not compare its
+          // old value. Recheck the current tree while holding this task's exclusive flight.
+          const page = await this.inspectScreen(await this.nodeValue(rpc, node, 'mobile.ui.observe', {}, current), node, current);
+          current();
+          if (page.sensitive) {
+            this.protect(page.app, page.sensitive, node, page.diagnostic);
+            throw new PhoneError('需要用户在独占画面完成验证');
+          }
+          requirePhone(inputPage.package === page.app, '应用已变化，请重新 observe');
+          this.checkMobileAction(p.mobileAction, page.snapshot, page.semanticOnly, node);
+          requirePhone(inputPage.windowTitle === page.snapshot.windowTitle && isDeepStrictEqual(inputPage.nodes, page.snapshot.nodes),
+            '页面或输入目标已变化，请重新 observe');
+          snapshotId = page.snapshot.snapshotId;
+        }
+        outcome = await this.nodeValue(rpc, node, 'mobile.ui.act', { snapshotId, action: p.mobileAction }, current,
           10000 + (p.mobileAction.durationMs ?? p.mobileAction.ms ?? 0));
         requirePhone(outcomes.has(outcome?.code), '节点结果未知，请重新观察并核实');
         if (outcome.code === 'secure_content') {
@@ -317,6 +334,13 @@ export class Phone {
       return await this.mobileResult(identity, outcome ? { outcome, snapshot,
         requiresReobserve: ['target_stale','target_not_found','package_changed'].includes(outcome.code) } : snapshot, current);
     } finally { if (flight) this.clearFlight(flight); }
+  }
+  checkMobileAction(action, snapshot, semanticOnly, node) {
+    const finding = actionFinding(action, snapshot, semanticOnly);
+    if (!finding) return;
+    const instruction = pressInstruction(action, snapshot, finding);
+    this.protect(snapshot.package, 'review', node, finding, instruction);
+    throw new PhoneError(instruction);
   }
   async beforeMobile(ctx, p, check) {
     requirePhone(ctx.sessionKey && ctx.sessionId, '缺少原会话身份');
@@ -341,6 +365,7 @@ export class Phone {
     const node = p.node ?? this.device.nodeId;
     requirePhone(node && (node === this.device.nodeId || node === t.otherNode), '只能操作专用平板。其他节点须由用户在原任务中明确指定');
     requirePhone(!this.busy, '请等待上一次平板操作结束');
+    let inputPage;
     if (p.action === 'act') {
       requirePhone(!t.needsFreshFrame, '交还后请先用 vivic_tablet.observe 获取专用平板的新截图');
       const o = this.observation;
@@ -350,12 +375,8 @@ export class Phone {
         this.protect(o.snapshot.package, 'verification_code', node, diagnostic('open_notifications'));
         throw new PhoneError('通知可能含验证码，需要用户介入');
       }
-      const finding = actionFinding(action, o.snapshot, o.semanticOnly);
-      if (finding) {
-        const instruction = pressInstruction(action, o.snapshot);
-        this.protect(o.snapshot.package, 'review', node, finding, instruction);
-        throw new PhoneError(instruction);
-      }
+      this.checkMobileAction(action, o.snapshot, o.semanticOnly, node);
+      if (needsInputCheck(action, o.snapshot)) inputPage = o.snapshot;
       requirePhone(action.type === 'wait' || p.confirmed === true, '改动操作须带 confirmed=true');
     } else requirePhone(p.action === 'observe', '只支持 observe 和 act');
     this.observation = undefined;
@@ -377,7 +398,7 @@ export class Phone {
       requirePhone(this.mobileFlight === flight && flight.epoch === this.epoch, '操作已中断');
       requirePhone(!flight.delegated || this.isWake(ctx), '本任务的唤醒授权已失效');
       this.touch();
-      return { node };
+      return { node, inputPage };
     } catch (e) { this.clearFlight(flight); throw e; }
   }
   clearFlight(f) {

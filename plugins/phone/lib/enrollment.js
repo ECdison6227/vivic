@@ -2,6 +2,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as pause } from 'node:timers/promises';
+import { digest } from './screen.js';
 import { disabledControl } from './android-profile.js';
 import { tabletCommands } from './node-policy.js';
 import { PhoneError } from './errors.js';
@@ -139,6 +140,7 @@ export class Enrollment {
         if (!setup.setupId || !(setup.expiresAtMs > Date.now()) || ticket.url !== url ||
             typeof ticket.bootstrapToken !== 'string' || !/^[\w.-]+$/.test(ticket.bootstrapToken)) throw new PhoneError('网关返回的设置码无效');
         this.save({ setupId: setup.setupId, expiresAtMs: setup.expiresAtMs });
+        device.linkTicket = { hash: digest(ticket.bootstrapToken), expiresAtMs: setup.expiresAtMs };
         await device.connectApp(ticket.bootstrapToken);
       }
       while (!this.record.nodeId) {
@@ -155,7 +157,7 @@ export class Enrollment {
       const message = '等待专用节点配对超时：网关尚未返回已批准的设备身份';
       console.warn('[vivic-phone] ' + message);
       throw new PhoneError(message);
-    }
+    } finally { delete device.linkTicket; }
   }
   async enroll(device, rpc, check, taskSignal = device.life.signal) {
     if (!this.record.nodeId) await this.bindIdentity(device, rpc, check, taskSignal);

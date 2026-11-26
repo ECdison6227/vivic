@@ -46,7 +46,7 @@ test('大小写混合和标签前后、分节点、全角的短码都隐藏', ()
     ['xy（临时有效）是您的访问码', 'xy'],
   ]) {
     const p = page(node(text));
-    assert.equal(inspectSnapshot(p).sensitive, 'verification_code', text);
+    assert.equal(inspectSnapshot(p).sensitive, /口令|passcode/i.test(text) ? 'password' : 'verification_code', text);
     assert.ok(!redactScreenCodes(text).includes(value), text);
   }
   const p = page(node('访问码'), node('', { ref: 'value', contentDescription: 'xy' }));
@@ -104,7 +104,7 @@ test('普通准备动作可执行，歧义目标、无可核验标签和未识�
   assert.ok(actionFinding({ ...tap, x: 300 }, menu));
   assert.ok(actionFinding({ type: 'swipe', x1: 2, y1: 2, x2: 2, y2: 2, durationMs: 10 }, menu));
   assert.ok(actionFinding({ ...activate, ref: 'unknown' }, menu));
-  const input = page(node('正文', { role: 'text_field', flags: { enabled: true, editable: true }, actions: ['set_text'] }),
+  const input = page(node('', { contentDescription: '正文', role: 'text_field', flags: { enabled: true, editable: true }, actions: ['set_text'] }),
     node('发送', { ref: 'send' }));
   assert.equal(actionFinding({ type: 'set_text', ref: 'button' }, input), undefined);
   assert.ok(actionFinding({ type: 'set_text', ref: 'send' }, input));
@@ -113,4 +113,30 @@ test('普通准备动作可执行，歧义目标、无可核验标签和未识�
   const scrollable = { flags: { enabled: true, scrollable: true }, actions: ['scroll_forward'] };
   assert.equal(actionFinding(scroll, page(node('列表', scrollable))), undefined);
   assert.ok(actionFinding(scroll, page(node('Slide to Pay', scrollable))));
+});
+
+test('明文凭据按标签、任意长度的值、同行和相邻视图判定', () => {
+  for (const value of ['临时密码：SpringMorning!', 'password: A', '口令：=', 'Password：空 格 密 码',
+    'pässwörtchen / passcode', '默认密码：' + '长'.repeat(80)]) {
+    const result = inspectSnapshot(page(node(value)));
+    assert.equal(result.diagnostic.rule, 'plaintext_password', value);
+    assert.equal(result.sensitive, 'password');
+    assert.equal(result.snapshot, undefined);
+  }
+  const label = node('密码', { bounds: [0,10,40,30] });
+  const value = node(' arbitrary long value !', { ref: 'v', bounds: [42,12,180,32] });
+  for (const nodes of [[label,value], [value,label], [node('', { text:'password', contentDescription:'value' })]]) {
+    const result = inspectSnapshot(page(...nodes));
+    assert.equal(result.diagnostic.rule, 'plaintext_password');
+    assert.equal(result.sensitive, 'password');
+  }
+  // Whitespace-only intermediate nodes have no value. A nonadjacent label on the same row is sufficient.
+  const filler = node(' ', { bounds: [0,100,20,120] });
+  assert.equal(inspectSnapshot(page(label,filler,filler,value)).diagnostic.rule, 'plaintext_password');
+  assert.ok(inspectSnapshot(page(label)).snapshot);
+});
+
+test('焦点仍在有原文的输入框时，即使键盘遮住其边界也拒绝返回', () => {
+  const field = node('原文', { role:'text_field', flags:{ editable:true, focused:true }, bounds:[0,0,0,0] });
+  assert.equal(actionFinding({ type:'global_action', name:'back' }, page(field)).rule, 'back_with_existing_text');
 });

@@ -22,6 +22,25 @@ function codeSpans(text) {
 // Test user-visible values, not resource IDs or accessibility refs. A label and its
 // value may be in separate nodes. Explicitly labeled short codes can be all letters.
 const codeLabel = /访问码|验证码|校验码|动态码|口令|登[录入]码|安全码|短信验证|\b(?:(?:access|verification|security|one[ -]?time)\s*code|code|passcode|pin|otp|two[ -]factor)\b/iu;
+const passwordLabel = /(?:临时|一次性|初始|默认|登录|账户|账号)?(?:密码|口令)|\b(?:(?:temporary|one[ -]time|initial|default|login|account|your)\s+)*(?:password|passcode|passphrase)\b/iu;
+const passwordMenu = /^(?:密码设置|密码管理)$/u;
+function plaintextPassword(labels) {
+  for (const [i, label] of labels.entries()) {
+    if (passwordMenu.test(label.value)) continue;
+    const match = passwordLabel.exec(label.value);
+    if (!match) continue;
+    const before = label.value.slice(0, match.index).trim();
+    const after = label.value.slice(match.index + match[0].length).trim().replace(/^[:=：]/u, '').trim();
+    if (before || after) return label;
+    // Accessibility often puts a credential label and its arbitrary value in separate views.
+    // Consider both reading order and row geometry, including text and description on one view.
+    const b = label.node?.bounds;
+    if (labels.some((other, j) => j !== i && other.value.trim() && (Math.abs(i - j) === 1 ||
+        (b && other.node && (label.node === other.node ||
+          Math.max(b[1], other.node.bounds[1]) < Math.min(b[3], other.node.bounds[3])))))) return label;
+  }
+}
+
 // A value can be next to the label, follow a short explanatory clause ("有效期五分钟："),
 // or precede the label ("blue is your OTP"). A separator can also be a node boundary.
 const shortValue = /^[\s"'“「(（【\[]*([a-z0-9_@*#+!-]{1,16})(?![a-z0-9_@*#+!-])/iu;
@@ -43,6 +62,7 @@ function labeledCode(text) {
 
 export function redactScreenCodes(message) {
   const normalized = message.normalize('NFKC');
+  if (passwordLabel.test(normalized)) return '[已隐藏含凭据的说明]';
   if (labeledCode(normalized)) return '[已隐藏含短码的说明]';
   const matches = [...codeSpans(normalized)];
   if (!matches.length) return message;
@@ -122,6 +142,8 @@ export function inspectSnapshot(s) {
   }
   if (/(?:^|\.)(?:sms|mms|messaging|systemui)(?:\.|$)/i.test(app)) return block('verification_code', 'private_package');
   if (notification) return block('verification_code', 'notification_node', notification);
+  const password = plaintextPassword(labels);
+  if (password) return block('password', 'plaintext_password', password.node);
   if (!home) codeField ??= fields.find(n => codeLabels.has(n.parentRef));
   if (codeField) return withhold('verification_code', 'code_field', codeField);
   if (passwordField) return withhold('password', 'password_field', passwordField);
@@ -163,18 +185,44 @@ export function inspectSnapshot(s) {
   return { app, snapshot };
 }
 
+const backLabel = /^(?:返回(?:上一级|上一页)?|向上导航|上一页|back|go back|navigate up|up|previous page|nav back|home as up)$/iu;
+const hasExistingText = node => node.text !== null && node.text !== '';
+const filledField = s => s.nodes.find(n => (visible(n) || n.flags.focused) && (n.flags.editable || n.role === 'text_field' ||
+  n.actions?.includes('set_text')) && hasExistingText(n));
+
+function backButton(target) {
+  return target && nodeLabels(target).some(v => backLabel.test(normalizedLabel(v)));
+}
+export function needsInputCheck(action, snapshot) {
+  return action.type === 'set_text' || action.type === 'global_action' && action.name === 'back' ||
+    ['activate', 'tap'].includes(action.type) && backButton(targetOf(action, snapshot));
+}
+
 export function actionFinding(action, s, semanticOnly = false) {
   if (action.type === 'wait') return;
-  if (action.type === 'global_action') return ['home', 'back', 'recents'].includes(action.name) ? undefined : diagnostic('global_action');
+  if (action.type === 'global_action') {
+    if (action.name === 'back') {
+      const field = filledField(s);
+      return field && diagnostic('back_with_existing_text', field);
+    }
+    return ['home', 'recents'].includes(action.name) ? undefined : diagnostic('global_action');
+  }
   const target = targetOf(action, s);
   if (!target || !target.flags.enabled) return diagnostic('ambiguous_or_disabled_target', target);
   // Keep the ordinary navigation/icon checks below. Without pixels only a semantic activation can target a view.
   if (semanticOnly && action.type !== 'activate') return diagnostic('unverified_desktop_target', target);
-  if (action.type === 'set_text') return target.role === 'text_field' && target.flags.editable && target.actions?.includes('set_text')
-    ? undefined : diagnostic('unverified_text_input', target);
+  if (action.type === 'set_text') {
+    if (!(target.role === 'text_field' && target.flags.editable && target.actions?.includes('set_text')))
+      return diagnostic('unverified_text_input', target);
+    return hasExistingText(target) ? diagnostic('replace_existing_text', target) : undefined;
+  }
   if (action.type === 'scroll') return target.flags.scrollable && target.actions?.includes('scroll_' + action.direction) &&
     !nodeLabels(target).some(manualVerb) ? undefined : diagnostic('unverified_scroll', target);
   if (!['activate', 'tap'].includes(action.type) || !actionable(target)) return diagnostic('unverified_action', target);
+  if (backButton(target)) {
+    const field = filledField(s);
+    if (field) return diagnostic('back_with_existing_text', field);
+  }
   if (s.windowTitle !== s.package && manualVerb(s.windowTitle)) return diagnostic('manual_window_action');
   const manual = s.nodes.find(n => visible(n) && nodeLabels(n).some(manualVerb));
   if (manual) return diagnostic('manual_button_or_dialog', manual);
@@ -185,7 +233,9 @@ export function actionFinding(action, s, semanticOnly = false) {
 
 // Copy a short button caption only. Form values, recipients and instructions embedded
 // in long labels do not belong in the task status or progress event.
-export function pressInstruction(action, snapshot) {
+export function pressInstruction(action, snapshot, finding) {
+  if (finding?.rule === 'replace_existing_text') return '输入框中已有内容或无法核实为空，请你在独占画面核对并亲自修改，再交还平板。';
+  if (finding?.rule === 'back_with_existing_text') return '页面中有已填写的输入框，返回可能保存或丢弃内容。请你核对后自己按「返回」，再交还平板。';
   const target = snapshot && targetOf(action, snapshot);
   if (target && actionable(target)) {
     for (const label of [target.text, target.contentDescription].map(normalizedLabel)) {

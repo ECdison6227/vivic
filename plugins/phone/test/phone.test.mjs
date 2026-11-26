@@ -194,7 +194,7 @@ test('操作工具在原任务固定完整节点 ID，拒绝模糊节点、跨�
     assert.equal((await f.before({ action: 'observe', ...p })).block, true);
   assert.equal((await f.before({ action: 'observe' }, 'call', { ...ctx, sessionId: 'other' })).block, true);
   const s = snapshot();
-  Object.assign(s.nodes[0], { role: 'text_field', actions: ['set_text'] });
+  Object.assign(s.nodes[0], { role: 'text_field', text: '', contentDescription: '正文', actions: ['set_text'] });
   s.nodes[0].flags.editable = true;
   const safe = await f.observe(s);
   assert.deepEqual(safe.details, s);
@@ -322,7 +322,7 @@ test('助手写好草稿主动让出最后一按，只有独占用户可执行�
   const f = await fixture(t), g = gatewayFixture(f);
   let page = snapshot('发送');
   page.nodes.push({ ...page.nodes[0], ref: 'draft', role: 'text_field', flags: { enabled: true, editable: true },
-    text: '正文', bounds: [0,110,100,150], actions: ['set_text'] });
+    text: null, contentDescription: '正文', bounds: [0,110,100,150], actions: ['set_text'] });
   const actions = [];
   f.phone.rpc = async (_method, p) => {
     if (p.command === 'mobile.ui.act') {
@@ -951,6 +951,16 @@ test('已启用平板重连，等待能力宣告期间不清屏、不观察，�
   assert.equal(f.device.stops, 0);
 });
 
+test('服务从实际启动上下文识别免认证，在访问设备目录前报出关闭通道的原因', async () => {
+  let service;
+  const errors = [];
+  entry.register({ config: { gateway: { auth: { mode:'token' } } }, logger: { error: m => errors.push(m) },
+    runtime: { state: { resolveStateDir: assert.fail } }, registerService(s) { service = s; },
+    registerTool() {}, registerNodeInvokePolicy() {}, on() {}, registerGatewayMethod() {}, registerHttpRoute() {} });
+  await assert.rejects(service.start({ config: { gateway: { auth: { mode:'none' } } } }), /回环免认证/);
+  assert.match(errors.join(' '), /\[vivic-phone\].*回环免认证.*禁止开放/);
+});
+
 test('服务启动时仅在缺少会话读取授权时提示 agent_end 的确切配置项', async () => {
   for (const value of [true, false, undefined]) {
     const warnings = [];
@@ -997,6 +1007,87 @@ test('疑似码、短信应用和通知栏同时关闭模型内容与普通面�
       assert.ok((await g.rpc('frame')).error);
       const output = JSON.stringify([g.pushes, f.phone.status(), f.events]);
       assert.ok(!output.includes(label) && !output.includes('frame-data'));
+    }
+  }
+});
+
+test('普通应用及桌面的明文密码拦截模型和普通面板，旧图、节点文字和诊断日志均不外泄', async t => {
+  const logs = t.mock.method(console, 'info', () => {});
+  for (const path of ['panel','model']) {
+    for (const app of ['example.recovery','com.google.android.apps.nexuslauncher']) {
+      const f = await fixture(t);
+      await f.observe();
+      const value = 'SpringMorning!';
+      const s = snapshot('临时密码：' + value, app);
+      f.device.signature = 'changed';
+      const rpc = async () => ({ ok: true, payload: { payload: s } });
+      f.phone.rpc = rpc;
+      const g = gatewayFixture(f, rpc);
+      if (path === 'model') await assert.rejects(f.operate(), /独占/);
+      else assert.match((await g.rpc('frame')).error, /独占/);
+      assert.equal(f.phone.task.intervention.reason, 'password');
+      assert.equal(f.phone.status().owner, 'waiting_user');
+      assert.equal(f.phone.frame, undefined);
+      assert.equal(f.phone.observation, undefined);
+      assert.ok((await g.rpc('frame')).error);
+      assert.doesNotMatch(JSON.stringify([f.phone.status(),g.pushes,logs.mock.calls.map(c => c.arguments)]), /SpringMorning|frame-data/);
+    }
+  }
+});
+
+test('只向已确认的空输入框派发写入，非空时修改、清空和两种返回操作交给用户', async t => {
+  for (const [original, action, allowed] of [
+    [null, { type:'set_text', ref:'n1', text:'草稿' }, true], ['', { type:'set_text', ref:'n1', text:'草稿' }, true],
+    ['原文', { type:'set_text', ref:'n1', text:'新稿' }, false], [' ', { type:'set_text', ref:'n1', text:'' }, false],
+    [undefined, { type:'set_text', ref:'n1', text:'新稿' }, false],
+    ['原文', { type:'global_action', name:'back' }, false], ['原文', { type:'activate', ref:'back' }, false],
+    ['原文', { type:'tap', x:5, y:115 }, false], ['', { type:'global_action', name:'back' }, true],
+  ]) {
+    const f = await fixture(t), s = snapshot(original);
+    s.nodes[0] = { ...s.nodes[0], role:'text_field', text:original, contentDescription:'正文', flags:{ editable:true, enabled:true },
+      actions:['set_text'] };
+    s.nodes.push({ ...snapshot('返回').nodes[0], ref:'back', bounds:[0,110,100,140] });
+    await f.observe(s);
+    const dispatched = [];
+    f.phone.rpc = async (_m, p) => {
+      if (p.command === 'mobile.ui.act') dispatched.push(p.params.action);
+      return { ok:true, payload:{ payload:p.command === 'mobile.ui.act' ? { code:'completed' } : s } };
+    };
+    const work = f.operate({ action:'act', confirmed:true, snapshotId:s.snapshotId, mobileAction:action });
+    if (allowed) { await work; assert.deepEqual(dispatched, [action]); }
+    else {
+      await assert.rejects(work, /独占画面|自己按「返回」/);
+      assert.equal(f.phone.task.owner, 'waiting_user');
+      assert.equal(f.phone.task.intervention.reason, 'review');
+      assert.deepEqual(dispatched, []);
+    }
+  }
+});
+
+test('输入框在观察后被应用填入时，派发前重新观察并转独占；目标变化使旧引用失效', async t => {
+  for (const changed of ['filled','target','same']) {
+    const f = await fixture(t), initial = snapshot('', 'example.notes');
+    Object.assign(initial.nodes[0], { role:'text_field', contentDescription:'正文', actions:['set_text'] });
+    initial.nodes[0].flags.editable = true;
+    await f.observe(initial);
+    const fresh = structuredClone(initial);
+    fresh.snapshotId = 'fresh';
+    if (changed === 'filled') fresh.nodes[0].text = '恢复的原文';
+    if (changed === 'target') fresh.nodes[0].viewId = 'example.notes:id/another_field';
+    const requests = [];
+    f.phone.rpc = async (_method, p) => {
+      requests.push(p);
+      return { ok:true, payload:{ payload:p.command === 'mobile.ui.act' ? { code:'completed' } : fresh } };
+    };
+    const work = f.operate({ action:'act', snapshotId:initial.snapshotId, confirmed:true,
+      mobileAction:{ type:'set_text', ref:'n1', text:'新草稿' } });
+    if (changed === 'same') {
+      await work;
+      assert.equal(requests[1].params.snapshotId, 'fresh');
+    } else {
+      await assert.rejects(work, changed === 'filled' ? /亲自修改/ : /重新 observe/);
+      assert.deepEqual(requests.map(p => p.command), ['mobile.ui.observe']);
+      assert.equal(f.phone.task.owner, changed === 'filled' ? 'waiting_user' : 'agent');
     }
   }
 });
