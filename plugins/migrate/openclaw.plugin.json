@@ -1,0 +1,8 @@
+{
+  "id": "vivic-migrate",
+  "name": "Vivic 资料迁移",
+  "description": "预览并搬入旧版 Vivic 的资料。",
+  "activation": { "onStartup": false },
+  "contracts": { "migrationProviders": ["vivicloud"] },
+  "configSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+}

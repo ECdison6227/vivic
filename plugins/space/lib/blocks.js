@@ -102,6 +102,7 @@ function when(v, what, required, zone) {
         throw new PanelError(`${what} 的日期看不懂：${text}，用 "YYYY-MM-DD" 或 "YYYY-MM-DD HH:mm"`);
     return { at: timestamp(at, what), allDay: dateOnly };
 }
+export { when as blockDate };
 // Stored countdown rows require a date on the wire; other component dates are optional.
 export function repairStoredDates(card, fallback) {
     const groups = Array.isArray(card.blocks) ? [...card.blocks] : [];

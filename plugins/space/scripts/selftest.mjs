@@ -387,8 +387,7 @@ async function testPanelFields() {
         assert.deepEqual(checkPublic(result), changed);
     await rpc('delete', { id: card.id });
     const deleted = await readHttp();
-    assert.equal(deleted.refresh, null);
-    for (const key of ['sources', 'buttons', 'refreshedAt', 'refreshCheckedAt', 'refreshStatus']) assert.ok(!(key in deleted));
+    assert.deepEqual(deleted, { id: card.id, version: changed.version + 1, status: 'deleted' });
     await rpc('create', base, paired, 403);
     const { card: restored } = await rpc('create', { kind: 'pinned', title: '恢复', blocks: panelBlocks, ref: base.ref });
     assert.equal(restored.id, card.id);
@@ -1546,7 +1545,11 @@ async function testEvalIsolation() {
     await edit({ action: 'update', id: fixture.id, title: '本题修改' });
     const { id: deleted } = await edit({ ...fields, ref: 'second', action: 'create' });
     await edit({ action: 'delete', id: deleted });
-    assert.deepEqual((await call('list')).cards.map(c => c.title).sort(), ['', '本题修改'].sort());
+    const listed = (await call('list')).cards;
+    assert.deepEqual(listed.map(c => c.id).sort(), [fixture.id, deleted].sort());
+    assert.equal(listed.find(c => c.id === fixture.id).title, '本题修改');
+    const tombstone = listed.find(c => c.id === deleted);
+    assert.deepEqual(tombstone, { id: deleted, version: tombstone.version, status: 'deleted' });
     const { id: todo } = await edit({ action: 'create', kind: 'pinned', title: '隔离清单', type: 'TodoCard', refresh,
         data: { record: { displayProps: { items: [{ id: 'old', text: '旧条目', done: false }] } } },
         buttons: [{ kind: 'prompt', label: '查看', prompt: '查看清单', compose: false }] });
@@ -1824,7 +1827,7 @@ async function testSpace() {
     // Vivic deletes native cards into the bin. Only permanent removal (purge)
     // produces an {id,version} removed frame on the generic cards stream.
     const tombstone = await cardEvent('card');
-    assert.deepEqual(tombstone, { ...card, title: '', blocks: [], pinned: false, status: 'deleted', version: 3, updatedAt: tombstone.updatedAt });
+    assert.deepEqual(tombstone, { id, status: 'deleted', version: 3 });
     assert.deepEqual(await get('/space/api/cards?since=2', token), { version: 3, cards: [tombstone], removed: [] });
     const replay = await events('/space/api/cards/stream?since=2', token);
     assert.deepEqual(await rpc('list', { since: 2 }), await get('/space/api/cards?since=2', token));
