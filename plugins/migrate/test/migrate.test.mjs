@@ -175,7 +175,7 @@ test('没有旧时区的重复提醒列入未迁移，一次性任务按绝对�
   assert.equal(plan.items.find((i) => i.id === 'schedules-task').status, 'planned');
 });
 
-test('OpenClaw 2026.11.7 从注册入口迁入后，从实际模型凭据、定时任务和大屏存储读回', async (t) => {
+async function runHost(t, scenario = 'full') {
   const { root, ctx, targets } = await setup(t);
   (await fixture(ctx.source)).close();
   await fs.mkdir(ctx.stateDir);
@@ -184,7 +184,7 @@ test('OpenClaw 2026.11.7 从注册入口迁入后，从实际模型凭据、定�
     ctx.stateDir + '/openclaw.json',
     JSON.stringify({ agents: { defaults: { workspace: targets.workspaceDir } } }),
   );
-  const run = spawnSync(process.execPath, [path.join(plugin, 'test-data/host.mjs'), root], {
+  const run = spawnSync(process.execPath, [path.join(plugin, 'test-data/host.mjs'), root, scenario], {
     env: {
       ...process.env,
       OPENCLAW_HOME: root + '/home',
@@ -197,6 +197,11 @@ test('OpenClaw 2026.11.7 从注册入口迁入后，从实际模型凭据、定�
     timeout: 90000,
   });
   assert.equal(run.status, 0, [run.error, run.stdout, run.stderr].join('\n'));
+  return { root, ctx, targets };
+}
+
+test('从注册入口迁入后，从实际模型凭据、定时任务和大屏存储读回', async (t) => {
+  const { ctx, targets } = await runHost(t);
   const files = (await walk(targets.workspaceDir)).map((row) => row.rel);
   assert(files.includes('skills/vivic-learned-example-org/SKILL.md'));
   assert.equal(files.filter((p) => p.endsWith('SKILL.md')).length, 2);
@@ -211,11 +216,8 @@ test('OpenClaw 2026.11.7 从注册入口迁入后，从实际模型凭据、定�
   const readTable = (name) =>
     JSON.parse(JSON.stringify(raw.prepare('SELECT * FROM ' + name + ' ORDER BY 1').all()));
   try {
-    const memory = await fs.readFile(targets.workspaceDir + '/memory/imports/vivicloud/future.md', 'utf8');
-    assert.match(memory, /限时记忆/);
-    assert(
-      memory.includes('"valid_until":' + readTable('memories').find((r) => r.id === 'future').valid_until),
-    );
+    assert(files.includes('memory/imports/vivicloud/permanent.md'));
+    assert(!files.includes('memory/imports/vivicloud/future.md'));
     assert(!files.includes('memory/imports/vivicloud/past.md'));
     assert.equal(
       JSON.parse(await fs.readFile(ctx.stateDir + '/vivic-migrate/archive/expired-memories/past.json'))
@@ -265,7 +267,9 @@ test('现有模型设置冲突在确认前显示，未选凭据的计划不带�
   (await fixture(ctx.source)).close();
   ctx.config = { agents: { defaults: { model: '其他服务/模型', userTimezone: 'UTC' } } };
   const plan = await provider.plan(ctx);
-  assert.equal(plan.items.find((i) => i.id === 'config-chat').status, 'conflict');
+  assert.equal(plan.items.find((i) => i.id === 'config-chat').status, 'planned');
+  const withKey = await provider.plan({ ...ctx, includeSecrets: true });
+  assert.equal(withKey.items.find((i) => i.id === 'secret-chat').status, 'conflict');
   assert.equal(plan.items.find((i) => i.id === 'config-timezone').status, 'conflict');
   assert.equal(plan.items.find((i) => i.id === 'secret-chat').status, 'skipped');
   assert(!JSON.stringify(plan).includes('synthetic-only'));
@@ -444,4 +448,171 @@ test('旧待办卡和含清单面板转为 Space 新结构后读回一致，搬�
     ],
   );
   assert(checklist.blocks[0].items.every((item) => /^[A-Za-z0-9_-]{1,64}$/.test(item.id)));
+});
+
+async function convertedCards(ctx) {
+  let cards;
+  await spaceJob((_id, _kind, message, rows) => { cards = { message, rows }; }, await inventory(ctx.source), ctx, Date.now());
+  return cards;
+}
+
+function selected(plan, ...ids) {
+  return { ...plan, items: plan.items.filter((item) => ids.includes(item.id)) };
+}
+
+test('项目卡片、置顶面板和任务结果卡仅备份', async (t) => {
+  const { ctx, provider } = await setup(t);
+  const db = await fixture(ctx.source);
+  try {
+    db.exec(`
+      INSERT INTO projects VALUES ('active', 0, NULL), ('trash', 0, 1);
+      ALTER TABLE cards ADD COLUMN project_id TEXT;
+      ALTER TABLE panels ADD COLUMN project_id TEXT;
+      ALTER TABLE tasks ADD COLUMN project_id TEXT;
+      UPDATE cards SET project_id='active' WHERE id='c_todo';
+      UPDATE panels SET project_id='trash' WHERE id='z';
+      UPDATE tasks SET project_id='project';
+    `);
+  } finally { db.close(); }
+  const { rows, message } = await convertedCards(ctx);
+  assert.deepEqual(rows.map((r) => r.id).sort(), ['c_1', 'c_todo_blocks', 'panel:a', 'panel:checklist']);
+  assert.match(message, /3 张项目卡片.*对应设置仅备份/);
+  assert.match((await provider.plan(ctx)).items.find((i) => i.id === 'cards').message, /大屏无法保留项目访问范围/);
+});
+
+test('项目对话和回收站消息仅备份，关联附件和会议不进入工作区', async (t) => {
+  const { ctx, targets, provider } = await setup(t);
+  const db = await fixture(ctx.source);
+  try {
+    db.exec(`
+      ALTER TABLE threads ADD COLUMN kind TEXT;
+      INSERT INTO projects VALUES ('live', 0, NULL), ('trash', 0, 1);
+      INSERT INTO threads VALUES ('project:live', '', '项目私有摘要', 1, 'project'),
+        ('project:trash', '', '回收站摘要', 1, NULL), ('alternate', '', '项目摘要', 1, 'project');
+      INSERT INTO messages VALUES ('hidden', 'project:trash', 'user', '回收站正文', '{}', 1),
+        ('hidden2','alternate','assistant','其他项目正文','{}',1),
+        ('orphan','project:missing','user','未知项目正文','{}',1),
+        ('voice','main','assistant','旧版隐藏正文','{"voice":{"recordId":"hidden"}}',1);
+      ALTER TABLE meetings ADD COLUMN thread_id TEXT;
+      INSERT INTO meetings VALUES ('private', '项目会议原文', 'project:trash');
+      INSERT INTO attachments VALUES ('private', '私有附件', 'hidden');
+    `);
+  } finally { db.close(); }
+  for (const suffix of ['', '.thumb', '.txt']) await fs.writeFile(ctx.source + '/attachments/private' + suffix, '项目文件');
+  const plan = await provider.plan(ctx);
+  assert.match(plan.items.find((i) => i.id === 'conversations').message, /仅备份：3 个对话、3 条消息/);
+  assert.match(plan.items.find((i) => i.id === 'conversations').message, /1 条旧版隐藏的语音记录仅备份/);
+  const result = await provider.apply(ctx, selected(plan, 'conversations', 'meetings', 'attachments'));
+  assert.equal(result.summary.errors, 0);
+  for (const { rel, info } of await walk(targets.workspaceDir)) {
+    if (!info.isFile()) continue;
+    assert(!rel.includes('private'));
+    assert.doesNotMatch(await fs.readFile(path.join(targets.workspaceDir, rel), 'utf8'), /私有|项目正文|项目摘要|回收站|项目会议原文|旧版隐藏正文/);
+  }
+  const backup = new DatabaseSync(result.metadata.sourceBackup + '/vivicloud.db', { readOnly: true });
+  try { assert.equal(backup.prepare("SELECT content FROM messages WHERE id='hidden'").get().content, '回收站正文'); }
+  finally { backup.close(); }
+});
+
+test('项目提醒和项目定时任务不会进入调度器', async (t) => {
+  await runHost(t, 'project-schedules');
+});
+
+test('没有明确收件人的定时任务关闭自动投递', async (t) => {
+  await runHost(t, 'delivery');
+});
+
+test('跳过或单独排除密钥时仅迁服务，凭据写入成功后才切换模型', async (t) => {
+  await runHost(t, 'model');
+});
+
+test('待办勾选项与说明分开显示，无法转换的原文记入卡片', async (t) => {
+  const { ctx } = await setup(t);
+  const db = await fixture(ctx.source);
+  const original = '操作前先核对[说明](https://example.invalid/manual)\n\n- [x] 签字\n\n签字后归档。';
+  const longNote = '完整操作说明'.repeat(80);
+  try {
+    db.prepare("UPDATE cards SET data=NULL, blocks=? WHERE id='c_todo'").run(JSON.stringify([
+      { type: 'text', text: original }, { type: 'text', text: '第二组\n\n- [ ] 寄回' }, { type: 'text', text: longNote },
+    ]));
+    db.prepare("UPDATE cards SET data=?, blocks='[]' WHERE id='c_todo_blocks'").run(JSON.stringify({ markdown: original }));
+  } finally { db.close(); }
+  const { rows } = await convertedCards(ctx);
+  for (const id of ['c_todo', 'c_todo_blocks']) {
+    const card = rows.find((r) => r.id === id);
+    assert.deepEqual(card.data.record.displayProps.items.map((i) => [i.text, i.done]),
+      id === 'c_todo' ? [['签字', true], ['寄回', false]] : [['签字', true]]);
+    assert.match(card.blocks[0].text, /操作前先核对说明[\s\S]*签字后归档。/);
+    assert(!card.blocks[0].text.includes('[x]'));
+    assert(card.vivicloud.unmapped.some((u) => u.value === original));
+    if (id === 'c_todo') assert(card.vivicloud.unmapped.some((u) => u.value === longNote));
+  }
+});
+
+test('限时记忆按原失效时间备份，到期前后都不进入检索', async (t) => {
+  const { ctx, targets, provider } = await setup(t);
+  const db = await fixture(ctx.source);
+  const until = db.prepare("SELECT valid_until FROM memories WHERE id='future'").get().valid_until;
+  db.close();
+  const plan = await provider.plan(ctx);
+  assert.match(plan.items.find((i) => i.id === 'memories').message, /1 条尚未到期的限时记忆仅备份/);
+  const result = await provider.apply(ctx, selected(plan, 'memories'));
+  assert.equal(result.summary.errors, 0);
+  const snapshot = new DatabaseSync(result.metadata.sourceBackup + '/vivicloud.db', { readOnly: true });
+  try { assert.equal(snapshot.prepare("SELECT valid_until FROM memories WHERE id='future'").get().valid_until, until); }
+  finally { snapshot.close(); }
+  const { listMemoryFiles } = await import('openclaw/plugin-sdk/memory-core-host-runtime-files');
+  for (const now of [until - 1, until + 1]) {
+    t.mock.timers.enable({ apis: ['Date'], now });
+    try {
+      const indexed = await listMemoryFiles(targets.workspaceDir);
+      assert(indexed.some((file) => file.endsWith('/permanent.md')));
+      assert(!indexed.some((file) => file.endsWith('/future.md') || file.endsWith('/past.md')));
+    } finally { t.mock.timers.reset(); }
+  }
+  const onlyTimed = new DatabaseSync(ctx.source + '/vivicloud.db');
+  let legacyText;
+  try {
+    onlyTimed.exec("DELETE FROM memories WHERE id != 'future'");
+    const { content, ...meta } = onlyTimed.prepare('SELECT * FROM memories').get();
+    legacyText = ['---', 'vivicloud: ' + JSON.stringify(meta), '---', '', content, ''].join('\n');
+  } finally { onlyTimed.close(); }
+  assert.equal(selected(await provider.plan(ctx), 'memories').items[0].status, 'skipped');
+  const oldFile = targets.workspaceDir + '/memory/imports/vivicloud/future.md';
+  await fs.writeFile(oldFile, legacyText);
+  const cleanup = selected(await provider.plan(ctx), 'memories');
+  assert.equal(cleanup.items[0].status, 'planned');
+  assert.equal((await provider.apply(ctx, cleanup)).summary.errors, 0);
+  await assert.rejects(fs.stat(oldFile), { code: 'ENOENT' });
+});
+
+test('重新迁移比较目标任务内容，确认后改期并防止覆盖确认后的编辑', async (t) => {
+  await runHost(t, 'reschedule');
+  const { ctx, provider } = await setup(t);
+  (await fixture(ctx.source)).close();
+  const plan = await provider.plan({ ...ctx, config: { database: { families: { state: { engine: 'postgres' } } } } });
+  for (const item of selected(plan, 'schedules-remind', 'schedules-task').items) {
+    assert.equal(item.status, 'skipped');
+    assert.match(item.message, /仅备份.*无法只读核对 PostgreSQL 目标任务/);
+  }
+});
+
+test('倒计时超范围时用文字保留原截止日，正常日期仍可倒计时', async (t) => {
+  const { ctx, provider } = await setup(t);
+  const db = await fixture(ctx.source);
+  const late = Date.UTC(2101, 0, 2);
+  const dates = ['2101-01-01', late, { at: late, allDay: true }];
+  try {
+    db.prepare("UPDATE cards SET blocks=? WHERE id='c_1'").run(JSON.stringify([{ type: 'countdown', items: [
+      { label: '正常', date: '2030-01-05' }, ...dates.map((date, i) => ({ label: '超范围' + i, date })),
+    ] }]));
+  } finally { db.close(); }
+  const { rows } = await convertedCards(ctx);
+  const card = rows.find((r) => r.id === 'c_1');
+  assert.deepEqual(card.blocks[0].items.map((r) => r.label), ['正常']);
+  assert.equal(card.blocks[0].items[0].date.allDay, true);
+  assert.match(card.blocks[1].text, /原截止日：2101-01-01/);
+  assert.match(card.blocks[1].text, /原截止日：2101-01-02/);
+  assert.deepEqual(card.vivicloud.unmapped.filter((u) => u.reason === '倒计时日期无法转换').map((u) => u.value), dates);
+  assert.match((await provider.plan(ctx)).items.find((i) => i.id === 'cards').message, /3 个倒计时日期无法转换/);
 });

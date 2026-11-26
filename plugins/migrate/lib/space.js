@@ -73,7 +73,19 @@ function validateTodoItems(items, zone, todoBlocks, unmapped) {
   }
 }
 
-function prepareBlocks(rawBlocks, cardId, isTimestamp, unmapped) {
+function originalDate(value, zone) {
+  const at = value && typeof value === 'object' ? value.at : value;
+  if (typeof at === 'string') return at;
+  if (typeof at === 'number' && Number.isFinite(new Date(at).getTime())) {
+    if (value?.allDay) return new Intl.DateTimeFormat('sv-SE', { timeZone: zone, dateStyle: 'short' }).format(at);
+    return new Date(at).toISOString();
+  }
+  return JSON.stringify(value) ?? '缺失';
+}
+
+function prepareBlocks(rawBlocks, cardId, space, zone, unmapped, limit = 6) {
+  const { isTimestamp, blockDate } = space;
+  let spare = Math.max(0, limit - rawBlocks.length);
   const blocks = [];
   const usedBlockIds = new Set();
   for (const [blockIdx, rawBlock] of rawBlocks.entries()) {
@@ -130,7 +142,39 @@ function prepareBlocks(rawBlocks, cardId, isTimestamp, unmapped) {
           }
         }
       }
-    } else if ((copy.type === 'countdown' || copy.type === 'stages') && Array.isArray(copy.items)) {
+    } else if (copy.type === 'countdown' && Array.isArray(copy.items)) {
+      const valid = [], invalid = [];
+      for (const [index, item] of copy.items.entries()) {
+        try {
+          const value = typeof item.date === 'number' ? { at: item.date } : item.date;
+          item.date = blockDate(value, '倒计时', true, zone);
+          valid.push(item);
+        } catch {
+          unmapped.push({ field: `blocks[${blockIdx}].items[${index}].date`, reason: '倒计时日期无法转换', value: rawBlock.items[index].date });
+          invalid.push(item);
+        }
+      }
+      if (invalid.length) {
+        if (valid.length && !spare) {
+          // A full card cannot fit a second block. A dated list can display
+          // both representable dates and the original text in the same slot.
+          blocks.push({ type: 'list', ordered: true, title: copy.title, items: copy.items.map((item) => ({
+            title: item.label, note: item.note, ...(valid.includes(item)
+              ? { date: item.date } : { value: '原截止日：' + originalDate(item.date, zone) }),
+          })) });
+        } else {
+          if (valid.length) {
+            blocks.push({ ...copy, items: valid });
+            spare--;
+          }
+          const lines = invalid.map((item) => `${item.label} · 原截止日：${originalDate(item.date, zone)}`);
+          blocks.push({ type: 'text', text: [copy.title, ...lines].filter(Boolean).join('\n') });
+          // Notes and the original grouping also belong to the legacy card.
+          unmapped.push({ field: `blocks[${blockIdx}]`, value: rawBlock });
+        }
+        continue;
+      }
+    } else if (copy.type === 'stages' && Array.isArray(copy.items)) {
       for (const [itemIdx, item] of copy.items.entries()) {
         if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
         if (typeof item.date === 'number') {
@@ -169,36 +213,42 @@ function recordRepairedCardTimes(row, checkCardTimes, unmapped) {
   }
 }
 
-async function extractMarkdownTodos(rawData, displayProps, otherBlocks) {
-  const candidates = [];
-  if (typeof rawData === 'string') candidates.push({ source: rawData, kind: 'rawData' });
-  if (typeof rawData?.markdown === 'string') candidates.push({ source: rawData.markdown, kind: 'dataMarkdown' });
-  if (typeof rawData?.content === 'string') candidates.push({ source: rawData.content, kind: 'dataContent' });
-  if (typeof displayProps?.markdown === 'string')
-    candidates.push({ source: displayProps.markdown, kind: 'displayPropsMarkdown' });
-  for (const [index, block] of otherBlocks.entries()) {
-    if (block?.type === 'text' && typeof block.text === 'string' && /(?:^|\n)\s*(?:[-+*]|\d+[.)])\s+\[[ xX]\]/.test(block.text)) {
-      candidates.push({ source: block.text, kind: 'textBlock', blockIndex: index });
-    }
-  }
-  if (!candidates.length) return null;
-  const { parsePanelSource } = await spaceModule('todo-markdown.js');
-  const collected = [];
-  const consumedBlockIndices = new Set();
-  for (const candidate of candidates) {
+async function extractMarkdownTodos(rawData, displayProps, blocks, unmapped) {
+  const { splitChecklistSource } = await spaceModule('todo-markdown.js');
+  function split(source, field) {
+    if (typeof source !== 'string') return;
     try {
-      const parsed = parsePanelSource(candidate.source, true);
-      if (parsed.items?.length) {
-        collected.push(...parsed.items);
-        if (candidate.kind === 'textBlock') consumedBlockIndices.add(candidate.blockIndex);
-        else return { items: collected, consumedBlockIndices, sourceKind: candidate.kind };
+      const parsed = splitChecklistSource(source);
+      if (parsed.items.length) {
+        // The Space projection is plain text. Keep the exact Markdown, including
+        // formatting, link targets and any content its parser cannot represent.
+        unmapped.push({ field, reason: '待办已转为清单，保留原文', value: source });
+        return parsed;
       }
     } catch {
-      /* Not a valid Markdown task list; leave untouched. */
+      unmapped.push({ field, reason: '待办原文无法转换', value: source });
     }
   }
-  if (collected.length) return { items: collected, consumedBlockIndices, sourceKind: 'textBlock' };
-  return null;
+  for (const [source, field] of [
+    [rawData, 'data'], [rawData?.markdown, 'data.markdown'], [rawData?.content, 'data.content'],
+    [displayProps?.markdown, 'data.record.displayProps.markdown'],
+  ]) {
+    const parsed = split(source, field);
+    if (parsed) {
+      const extra = parsed.content ? [{ type: 'text', text: parsed.content }, ...blocks] : blocks;
+      return { items: parsed.items, blocks: extra };
+    }
+  }
+  const items = [], extra = [];
+  for (const [index, block] of blocks.entries()) {
+    const parsed = block?.type === 'text' && split(block.text, `blocks[${index}].text`);
+    if (!parsed) extra.push(block);
+    else {
+      items.push(...parsed.items);
+      if (parsed.content) extra.push({ ...block, text: parsed.content });
+    }
+  }
+  return { items, blocks: extra };
 }
 
 async function normalizeTodoCard(row, zone, space, unmapped) {
@@ -235,17 +285,9 @@ async function normalizeTodoCard(row, zone, space, unmapped) {
     rawItems = unorderedLists.flatMap((b) => (Array.isArray(b.items) ? b.items : []));
     sourceKind = 'blocksList';
   } else {
-    const markdown = await extractMarkdownTodos(rawData, displayProps, otherBlocks);
-    if (markdown) {
-      rawItems = markdown.items;
-      sourceKind = markdown.sourceKind;
-      if (markdown.consumedBlockIndices.size) {
-        otherBlocks = otherBlocks.filter((_, index) => !markdown.consumedBlockIndices.has(index));
-      }
-    } else {
-      rawItems = [];
-      sourceKind = 'empty';
-    }
+    const markdown = await extractMarkdownTodos(rawData, displayProps, otherBlocks, unmapped);
+    rawItems = markdown.items;
+    otherBlocks = markdown.blocks;
   }
 
   const usedIds = new Set();
@@ -301,7 +343,8 @@ async function normalizeTodoCard(row, zone, space, unmapped) {
   }
 
   const baseData = rawData && typeof rawData === 'object' && !Array.isArray(rawData) ? { ...rawData } : {};
-  if (rawData != null && (typeof rawData !== 'object' || Array.isArray(rawData))) {
+  if (rawData != null && (typeof rawData !== 'object' || Array.isArray(rawData)) &&
+      !unmapped.some((entry) => entry.field === 'data')) {
     unmapped.push({ field: 'data', value: rawData });
   }
   if (sourceKind === 'dataItems') delete baseData.items;
@@ -328,8 +371,8 @@ async function normalizeTodoCard(row, zone, space, unmapped) {
     record: { ...baseRecord, displayProps: { ...baseDisplayProps, items } },
   }).data;
 
-  let preparedExtra = prepareBlocks(otherBlocks, row.id, isTimestamp, unmapped);
   const maxExtra = Math.max(0, 6 - projected.length);
+  let preparedExtra = prepareBlocks(otherBlocks, row.id, space, zone, unmapped, maxExtra);
   if (preparedExtra.length > maxExtra) {
     unmapped.push({ field: 'blocks.overflow', value: preparedExtra.slice(maxExtra) });
     preparedExtra = preparedExtra.slice(0, maxExtra);
@@ -345,15 +388,22 @@ async function normalizeTodoCard(row, zone, space, unmapped) {
     refresh: zone ? { timezone: zone } : null,
     data: row.data,
   });
+  const visibleText = new Set(normalizedExtra.filter((b) => b.type === 'text').map((b) => b.text));
+  for (const [index, block] of rawBlocks.entries()) {
+    if (block?.type !== 'text' || visibleText.has(block.text)) continue;
+    const field = `blocks[${index}].text`;
+    if (!unmapped.some((entry) => entry.field === field))
+      unmapped.push({ field, reason: '保留未完整显示的待办原文', value: block.text });
+  }
   row.blocks = cleanJson(normalizedExtra);
   // Final verification with refresh: null matching openCards' startup validator.
   cardBlocks(row.blocks, row.kind, { type: 'TodoCard', refresh: null, data: row.data });
 }
 
 function normalizeStandardCard(row, zone, space, unmapped) {
-  const { cardBlocks, checkRich, repairStoredDates, checkCardTimes, isTimestamp } = space;
+  const { cardBlocks, checkRich, repairStoredDates, checkCardTimes } = space;
   const rawBlocks = Array.isArray(row.blocks) ? row.blocks : [];
-  let prepared = prepareBlocks(rawBlocks, row.id, isTimestamp, unmapped);
+  let prepared = prepareBlocks(rawBlocks, row.id, space, zone, unmapped);
   if (prepared.length > 6) {
     unmapped.push({ field: 'blocks.overflow', value: prepared.slice(6) });
     prepared = prepared.slice(0, 6);
@@ -451,14 +501,13 @@ export async function writeCards(rows, ctx) {
 }
 
 export async function spaceJob(add, { data, config }, ctx, now) {
-  const [{ cardBlocks, checkRich, todoBlocks, repairStoredDates }, { checkCardTimes, isTimestamp }] =
+  const [{ cardBlocks, checkRich, todoBlocks, repairStoredDates, blockDate }, { checkCardTimes, isTimestamp }] =
     await Promise.all([spaceModule('blocks.js'), spaceModule('timestamps.js')]);
-  const space = { cardBlocks, checkRich, todoBlocks, repairStoredDates, checkCardTimes, isTimestamp };
+  const space = { cardBlocks, checkRich, todoBlocks, repairStoredDates, checkCardTimes, isTimestamp, blockDate };
   const zone = validZone(config?.timezone) ? config.timezone : undefined;
 
   const meta = new Map(data.card_meta.map((row) => [row.id, row]));
-  const deletedProjects = new Set(data.projects.filter((p) => p.deleted_at != null).map((p) => p.id));
-  const visible = (row) => !deletedProjects.has(row.project_id);
+  const visible = (row) => row.project_id == null;
   const rows = [];
   function card(row, id, base) {
     const m = meta.get(id);
@@ -533,8 +582,14 @@ export async function spaceJob(add, { data, config }, ctx, now) {
   }
   for (const row of rows) await normalizeCard(row, zone, space);
 
+  const projectIds = new Set([
+    ...data.cards.filter((r) => !visible(r)).map((r) => r.id),
+    ...data.panels.filter((r) => !visible(r)).map((r) => 'panel:' + r.id),
+    ...data.tasks.filter((r) => !visible(r)).map((r) => 'task:' + r.id),
+  ]);
   const ids = new Set(rows.map((r) => r.id));
-  const unmatched = data.card_meta.filter((m) => !ids.has(m.id)).length;
+  const unmatched = data.card_meta.filter((m) => !ids.has(m.id) && !projectIds.has(m.id)).length;
+  const invalidDates = rows.flatMap((r) => r.vivicloud.unmapped ?? []).filter((u) => u.reason === '倒计时日期无法转换').length;
   const message =
     '卡片 ' +
     data.cards.length +
@@ -545,6 +600,8 @@ export async function spaceJob(add, { data, config }, ctx, now) {
     ' 张，卡片设置 ' +
     data.card_meta.length +
     ' 条' +
+    (projectIds.size ? `，其中 ${projectIds.size} 张项目卡片（含面板、任务结果卡及回收站项目）和对应设置仅备份，大屏无法保留项目访问范围` : '') +
+    (invalidDates ? `，${invalidDates} 个倒计时日期无法转换，原截止日保留为文字并记入卡片搬家记录` : '') +
     (unmatched ? '，其中 ' + unmatched + ' 条没有对应卡片，仅备份' : '');
   add('cards', 'workspace', message, rows, rows.length, () => writeCards(rows, ctx));
 }

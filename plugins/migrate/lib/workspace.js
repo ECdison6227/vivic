@@ -145,37 +145,47 @@ function skills(recipes, specialties) {
     });
 }
 
-export function workspaceJobs(add, source, targets, now) {
-  const { data, config, root, attachments, attachmentDirs } = source;
+export async function workspaceJobs(add, source, targets, now) {
+  const { data, config, root, attachmentDirs } = source;
   const workspace = targets.workspaceDir,
     state = targets.stateDir;
-  const active = [],
-    expired = [];
-  for (const row of data.memories)
-    (row.valid_until != null && row.valid_until <= now ? expired : active).push(row);
+  const permanent = data.memories.filter((row) => row.valid_until == null);
+  const expired = data.memories.filter((row) => row.valid_until != null && row.valid_until <= now);
+  const limited = data.memories.length - permanent.length;
+  const memoryPath = (row) => safePath(workspace, 'memory/imports/vivicloud/' + component(row.id) + '.md');
+  let memoryWrites = permanent.length + expired.length;
+  if (!memoryWrites && workspace) {
+    // A pre-fix import may have left a timed memory in the searchable directory.
+    for (const row of data.memories) {
+      if (await stat(await memoryPath(row))) {
+        memoryWrites++;
+        break;
+      }
+    }
+  }
   add(
     'memories',
     'memory',
-    '记忆 ' + data.memories.length + ' 条，其中 ' + expired.length + ' 条已过期，仅归档',
-    [active, expired],
-    data.memories.length,
+    `记忆 ${data.memories.length} 条，其中 ${expired.length} 条已过期，仅归档；` +
+      `${limited - expired.length} 条尚未到期的限时记忆仅备份。新系统不能自动失效，只有 ${permanent.length} 条永久记忆进入检索`,
+    [data.memories, expired.map((row) => row.id)],
+    memoryWrites,
     async () => {
       let changed = false;
-      for (const row of [...active, ...expired]) {
+      for (const row of data.memories) {
         const { content, ...meta } = row;
-        const file = await safePath(workspace, 'memory/imports/vivicloud/' + component(row.id) + '.md');
+        const file = await memoryPath(row);
         const text = ['---', 'vivicloud: ' + JSON.stringify(meta), '---', '', content, ''].join('\n');
-        if (row.valid_until == null || row.valid_until > Date.now())
+        if (row.valid_until == null)
           changed = (await putText(file, text)) || changed;
         else {
-          const target = await safePath(
-            state,
-            'vivic-migrate/archive/expired-memories/' + component(row.id) + '.json',
-          );
-          changed = (await putText(target, json(row))) || changed;
+          if (row.valid_until <= now) {
+            const target = await safePath(state, 'vivic-migrate/archive/expired-memories/' + component(row.id) + '.json');
+            changed = (await putText(target, json(row))) || changed;
+          }
           if (await stat(file)) {
             if ((await fs.readFile(file, 'utf8')) !== text)
-              fail('已过期的记忆在新工作区被编辑过，请手动核对。');
+              fail('限时记忆在新工作区被编辑过，请手动核对。');
             await fs.unlink(file);
             changed = true;
           }
@@ -205,34 +215,55 @@ export function workspaceJobs(add, source, targets, now) {
       return changed;
     },
   );
+  const threads = data.threads.filter((r) =>
+    r.kind !== 'project' && r.project_id == null && !r.id.startsWith('project:'));
+  const threadIds = new Set(threads.map((r) => r.id));
+  const scoped = data.messages.filter((r) => r.project_id == null && threadIds.has(r.thread_id));
+  const messages = scoped.filter((r) => {
+    // Mirrors the legacy visible_messages view, including malformed metadata.
+    try { return !Object.hasOwn(JSON.parse(r.meta)?.voice ?? {}, 'recordId'); }
+    catch { return true; }
+  });
   add(
     'conversations',
     'session',
-    '对话 ' + data.threads.length + ' 个、消息 ' + data.messages.length + ' 条，按日期归档',
-    [data.threads, data.messages, config.timezone],
-    data.threads.length + data.messages.length,
-    () => saveConversations(workspace, data.threads, data.messages, config.timezone),
+    `对话 ${threads.length} 个、消息 ${messages.length} 条，按日期归档。` +
+      `项目对话（含回收站）及无法确认归属的消息仅备份：${data.threads.length - threads.length} 个对话、${data.messages.length - scoped.length} 条消息，新系统无法保留原访问范围` +
+      (scoped.length > messages.length ? `。另有 ${scoped.length - messages.length} 条旧版隐藏的语音记录仅备份` : ''),
+    [threads, messages, config.timezone],
+    threads.length + messages.length,
+    () => saveConversations(workspace, threads, messages, config.timezone),
   );
   for (const [name, field, label] of [
     ['meetings', 'id', '会议'],
     ['model_usage', 'request_id', '模型用量'],
   ]) {
+    const rows = name === 'meetings'
+      ? data.meetings.filter((r) => r.thread_id == null || threadIds.has(r.thread_id))
+      : data[name];
     add(
       name,
       'archive',
-      label + '记录 ' + data[name].length + ' 条',
-      data[name],
-      data[name].length,
+      label + '记录 ' + rows.length + ' 条' +
+        (rows.length < data[name].length ? `，另有 ${data[name].length - rows.length} 条属于未迁对话，仅备份` : ''),
+      rows,
+      rows.length,
       async () =>
-        archiveRows(await safePath(workspace, 'vivic-archive/' + name + '.json'), data[name], field),
+        archiveRows(await safePath(workspace, 'vivic-archive/' + name + '.json'), rows, field),
     );
   }
+  const messageIds = new Set(messages.map((r) => r.id));
+  const excludedAttachments = new Set(data.attachments.filter((r) =>
+    r.project_id != null || (r.message_id != null && !messageIds.has(r.message_id))).map((r) => r.id));
+  const attachmentRows = data.attachments.filter((r) => !excludedAttachments.has(r.id));
+  const attachments = source.attachments.filter(({ rel }) => !excludedAttachments.has(rel.replace(/\.(thumb|txt)$/, '')));
   add(
     'attachments',
     'file',
-    '附件 ' + data.attachments.length + ' 条登记、' + attachments.length + ' 个文件',
-    [attachments, attachmentDirs, data.attachments],
-    attachmentDirs.length + attachments.length + data.attachments.length,
+    '附件 ' + attachmentRows.length + ' 条登记、' + attachments.length + ' 个文件' +
+      (excludedAttachments.size ? `，另有 ${excludedAttachments.size} 条项目或未迁消息的附件仅备份` : ''),
+    [attachments, attachmentDirs, attachmentRows],
+    attachmentDirs.length + attachments.length + attachmentRows.length,
     async () => {
       let changed = false;
       for (const rel of attachmentDirs) {
@@ -254,7 +285,7 @@ export function workspaceJobs(add, source, targets, now) {
       return (
         (await archiveRows(
           await safePath(workspace, 'vivic-archive/attachments.json'),
-          data.attachments,
+          attachmentRows,
           'id',
         )) || changed
       );

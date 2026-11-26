@@ -43,13 +43,13 @@ async function collect(source, ctx, targets) {
       message,
       status: count ? 'planned' : 'skipped',
       ...options,
-      details: { revision: digest(data) },
+      details: { ...options.details, revision: digest(data) },
     };
     jobs.set(id, { item, write });
   }
   const now = Date.now();
-  workspaceJobs(add, source, targets, now);
-  scheduleJobs(add, source, ctx, now);
+  await workspaceJobs(add, source, targets, now);
+  await scheduleJobs(add, source, ctx, now);
   await spaceJob(add, source, ctx, now);
   configJobs(add, source, ctx, targets);
   const ignored = Object.entries(source.ignored).map(
@@ -91,7 +91,10 @@ async function backupRevision(source) {
   );
 }
 
-function completedItem(item, done) {
+function completedItem(item, done, current) {
+  // A source receipt cannot certify the contents of a mutable target schedule.
+  if (item.kind === 'cron' && !(current?.status === 'skipped' && current.details.revision === item.details.revision))
+    return item;
   if (['planned', 'conflict'].includes(item.status) && done[item.id] === item.details.revision)
     return { ...item, status: 'skipped', reason: item.message + '。已经迁移，跳过。' };
   return item;
@@ -163,6 +166,7 @@ async function apply(ctx, reviewed, resolveTargets) {
   // A caller can retry an already confirmed plan after losing the result.
   // Recheck receipts under the CLI's exclusive state ownership as well.
   const items = [];
+  let currentJobs;
   for (const item of reviewed.items) {
     if (
       item.id === 'backup' &&
@@ -170,7 +174,11 @@ async function apply(ctx, reviewed, resolveTargets) {
       (await hasBackup(targets, done, item.details.revision))
     )
       items.push({ ...item, status: 'skipped', message: '这份旧资料已有完整备份' });
-    else items.push(completedItem(item, done));
+    else {
+      if (item.kind === 'cron' && item.status === 'planned' && done[item.id] === item.details.revision)
+        currentJobs ??= await collect(await inventory(source), ctx, targets);
+      items.push(completedItem(item, done, currentJobs?.get(item.id)?.item));
+    }
   }
   if (items.some((i) => i.status === 'planned')) {
     ctx.signal?.throwIfAborted();
@@ -197,7 +205,8 @@ async function apply(ctx, reviewed, resolveTargets) {
         continue;
       }
       const job = jobs.get(item.id);
-      if (!job || job.item.details.revision !== item.details?.revision || job.item.status !== 'planned') {
+      if (!job || job.item.details.revision !== item.details?.revision ||
+          job.item.details.targetRevision !== item.details?.targetRevision || job.item.status !== 'planned') {
         results.push(errorItem(item, new MigrationError('这项资料或迁移条件在确认后有变动，请重新预览。')));
         continue;
       }

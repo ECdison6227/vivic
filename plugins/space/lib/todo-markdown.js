@@ -143,15 +143,25 @@ function emptyChecklist(tokens) {
     });
 }
 
+function checklistItems(blocks) {
+    const items = [];
+    walkTokens(blocks, token => {
+        if (token.type !== 'list_item' || typeof token.checked !== 'boolean') return;
+        const text = visibleBlocks(token.tokens, true);
+        if (text) items.push({ text, done: token.checked });
+    });
+    return items;
+}
+
+export function splitChecklistSource(source) {
+    const blocks = visibleTree(markdown.lexer(source));
+    return { items: checklistItems(blocks), content: visibleBlocks(blocks, true) };
+}
+
 export function parsePanelSource(source, todo, wasChecklist) {
     const blocks = visibleTree(markdown.lexer(source));
     if (todo) {
-        const items = [];
-        walkTokens(blocks, token => {
-            if (token.type !== 'list_item' || typeof token.checked !== 'boolean') return;
-            const text = visibleBlocks(token.tokens, true);
-            if (text) items.push({ text, done: token.checked });
-        });
+        const items = checklistItems(blocks);
         if (items.length || (wasChecklist && emptyChecklist(blocks))) return { items };
     }
     const content = visibleBlocks(blocks, false);

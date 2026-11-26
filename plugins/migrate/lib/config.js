@@ -71,17 +71,19 @@ function chooseModel(draft, ctx, slot, ref, agentSdk) {
   }
 }
 
-async function storeSecret(ctx, targets, provider, key, expected) {
+async function storeSecret(ctx, targets, provider, key, expected, slot, ref) {
   const { updateAuthProfileStoreWithLock, applyAuthProfileConfig } =
     await import('openclaw/plugin-sdk/provider-auth');
   const profileId = provider + ':vivicloud';
+  const agentSdk = await import('openclaw/plugin-sdk/agent-runtime');
   const api = ctx.configRuntime ?? ctx.runtime?.config;
   function checkTarget(draft) {
     const route = draft.models?.providers?.[provider];
     if (
       !route ||
       route.baseUrl !== expected.baseUrl ||
-      route.models?.some((m) => m.baseUrl && m.baseUrl !== expected.baseUrl)
+      !route.models?.some((m) => m.id === expected.models[0].id) ||
+      route.models.some((m) => m.baseUrl && m.baseUrl !== expected.baseUrl)
     )
       fail('模型服务地址尚未迁入或已变更，密钥仍保留在备份中。');
     const p = draft.auth?.profiles?.[profileId];
@@ -106,6 +108,7 @@ async function storeSecret(ctx, targets, provider, key, expected) {
       draft,
       applyAuthProfileConfig(draft, { profileId, provider, mode: 'api_key', preferProfileFirst: false }),
     );
+    chooseModel(draft, ctx, slot, ref, agentSdk);
   });
   return true;
 }
@@ -196,11 +199,14 @@ export function configJobs(add, { config }, ctx, targets) {
     const key = slot === 'chat' ? 'model' : 'utilityModel';
     const owner = ctx.config.agents?.entries?.[ctx.targetAgentId ?? targets.defaultAgentId];
     const selected = owner?.[key] ?? defaults?.[key];
+    const selection = [typeof selected === 'object' ? selected?.primary : selected, ref];
+    const hasKey = typeof model.apiKey === 'string' && Boolean(model.apiKey.trim());
     const route = ctx.config.models?.providers?.[provider];
     add(
       'config-' + slot,
       'config',
-      label + ' 1 个（' + (model.model || 'gpt-6-astra') + '）',
+      label + ' 1 个（' + (model.model || 'gpt-6-astra') + '）' +
+        (definition ? (ctx.includeSecrets && hasKey ? '，密钥迁入成功后才切换模型' : '，仅导入服务设置，未迁入密钥，保留当前模型') : ''),
       [definition, ref],
       1,
       async () => {
@@ -220,22 +226,23 @@ export function configJobs(add, { config }, ctx, targets) {
             const entry = ((owner.models ??= {})[ref] ??= {});
             assign(entry, 'agentRuntime', { id: 'codex' }, ctx.overwrite);
           }
-          chooseModel(draft, ctx, slot, ref, agentSdk);
+          if (!definition) chooseModel(draft, ctx, slot, ref, agentSdk);
         });
         return true;
       },
-      conflict(ctx, [route, definition], [typeof selected === 'object' ? selected?.primary : selected, ref]),
+      definition ? conflict(ctx, [route, definition]) : conflict(ctx, selection),
     );
-    if (definition && model.apiKey)
+    if (definition && hasKey)
       add(
         'secret-' + slot,
         'secret',
-        label + '的密钥 1 个',
-        [provider, definition, model.apiKey],
+        label + '的密钥 1 个，写入成功后切换' + label,
+        [provider, definition, model.apiKey, ref],
         1,
-        () => storeSecret(ctx, targets, provider, model.apiKey, definition),
+        () => storeSecret(ctx, targets, provider, model.apiKey, definition, slot, ref),
         {
           sensitive: true,
+          ...conflict(ctx, selection),
           ...(!ctx.includeSecrets && { status: 'skipped', reason: '模型密钥需要单独确认。' }),
         },
       );
