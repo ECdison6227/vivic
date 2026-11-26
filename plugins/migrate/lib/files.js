@@ -138,7 +138,9 @@ async function sqliteFile(file, info) {
   }
 }
 
-export async function backupSource(source, stateDir) {
+export const runtimeFile = (info) => info.isSocket() || info.isFIFO();
+
+export async function backupSource(source, stateDir, skippedRuntimeFiles = []) {
   const root = await safePath(stateDir, 'backups');
   await fs.mkdir(root, { recursive: true, mode: 0o700 });
   const temp = await fs.mkdtemp(path.join(root, '.vivicloud-'));
@@ -157,6 +159,10 @@ export async function backupSource(source, stateDir) {
         to = path.join(temp, rel);
       const base = rel.replace(/-(wal|shm|journal)$/, '');
       if (base !== rel && databases.has(base)) continue;
+      if (runtimeFile(info)) {
+        skippedRuntimeFiles.push(rel);
+        continue;
+      }
       if (info.isDirectory()) await fs.mkdir(to, { mode: 0o700 });
       else if (info.isSymbolicLink()) await fs.symlink(await fs.readlink(from), to);
       else if (databases.has(rel)) {

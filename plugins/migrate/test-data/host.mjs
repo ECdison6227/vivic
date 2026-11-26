@@ -42,6 +42,103 @@ await runWithLocalStateOwner({
     }
     const item = (plan, id) => plan.items.find((i) => i.id === id);
     const scenario = process.argv[3];
+    if (scenario === 'read-only') {
+      const db = new DatabaseSync(ctx.source + '/vivicloud.db');
+      try { db.exec("UPDATE schedules SET prompt='给团队发信并写入文件' WHERE id='once'"); } finally { db.close(); }
+      const plan = await provider.plan(ctx);
+      assert.match(item(plan, 'schedules-task').message, /只允许读取.*外发与写操作须在新系统重新授权/);
+      assert.equal((await applyItems(ctx, plan, 'schedules-task')).summary.errors, 0);
+      const [job] = (await loadCronStore(await resolveCronStorePathAsync())).jobs;
+      assert.deepEqual(job.payload.toolsAllow, ['read']);
+      assert.equal(job.delivery.mode, 'none');
+      return;
+    }
+    if (scenario === 'model-switch') {
+      const configPath = ctx.source + '/config.json';
+      const original = JSON.parse(await fs.readFile(configPath));
+      const apply = async () => {
+        ctx.config = current();
+        const plan = await provider.plan(ctx);
+        const result = await applyItems(ctx, plan, 'config-chat', 'secret-chat');
+        assert.equal(result.summary.errors, 0, JSON.stringify(result.items));
+        return plan;
+      };
+      await apply();
+      const first = current().agents.defaults.model;
+      const providerId = first.split('/')[0];
+      const modelA = current().models.providers[providerId].models[0];
+      original.models.chat.model = 'second';
+      original.models.chat.apiKey = 'second-secret';
+      await fs.writeFile(configPath, JSON.stringify(original));
+      ctx.overwrite = true;
+      for (const include of [false, true]) {
+        ctx.includeSecrets = include;
+        const plan = await apply();
+        assert.match(item(plan, 'config-chat').message, /旧版有变动，未同步：对话模型.*手动选择/);
+        assert.equal(item(plan, 'secret-chat').status, 'skipped');
+        const cfg = current();
+        assert.equal(cfg.agents.defaults.model, first);
+        assert.deepEqual(cfg.models.providers[providerId].models.map((m) => m.id), ['test-chat','second']);
+        assert.deepEqual(cfg.models.providers[providerId].models[0], modelA);
+        const auth = await loadAuthProfileStoreWithoutExternalProfilesAsync(stateDir + '/agents/main/agent');
+        assert.equal(auth.profiles[providerId + ':vivicloud'].key, 'synthetic-only');
+        assert.doesNotMatch(JSON.stringify(plan), /second-secret|synthetic-only/);
+      }
+      delete original.models.chat;
+      await fs.writeFile(configPath, JSON.stringify(original));
+      assert.match(item(await apply(), 'config-chat').message, /旧版有变动，未同步：对话模型.*test-chat 已从旧版移除/);
+      assert.equal(current().agents.defaults.model, first);
+      return;
+    }
+    if (scenario === 'card-changes' || scenario === 'card-errors') {
+      const stores = pluginStores({ openKeyedStoreV2: (opts) =>
+        createPluginStateKeyedStoreV2('vivic-space', opts, { assertCurrent() {} }) });
+      const db = new DatabaseSync(ctx.source + '/vivicloud.db');
+      try {
+        const apply = async () => {
+          const plan = await provider.plan(ctx);
+          const result = await applyItems(ctx, plan, 'cards', 'memories');
+          assert.equal(result.summary.errors, 0, JSON.stringify(result.items));
+          return { plan, result };
+        };
+        if (scenario === 'card-errors') {
+          const detail = {record:{displayProps:{items:Array.from({length:72}, () => ({text:'清单',done:false}))}}};
+          detail.padding = 'x'.repeat(256 * 1024 - Buffer.byteLength(JSON.stringify(detail)) - 24);
+          assert(Buffer.byteLength(JSON.stringify(detail)) < 256 * 1024);
+          db.prepare("UPDATE cards SET data=? WHERE id='c_todo'").run(JSON.stringify(detail));
+          db.exec("UPDATE panels SET blocks='broken' WHERE id='z'; UPDATE tasks SET card='broken' WHERE id='result'");
+          const {plan, result} = await apply();
+          const cards = item(plan, 'cards');
+          assert.match(cards.message, /c_todo.*256 KB.*备份/);
+          assert.deepEqual(cards.details.failedCardIds.sort(), ['c_todo','panel:z','task:result']);
+          assert(await stores.cards.lookup('c_1'));
+          assert(!(await stores.cards.lookup('c_todo')));
+          assert((await fs.stat(root + '/workspace/memory/imports/vivicloud/permanent.md')).isFile());
+          const snapshot = new DatabaseSync(result.metadata.sourceBackup + '/vivicloud.db', {readOnly:true});
+          try { assert.equal(snapshot.prepare("SELECT data FROM cards WHERE id='c_todo'").get().data, JSON.stringify(detail)); }
+          finally { snapshot.close(); }
+          return;
+        }
+        await apply();
+        const before = await stores.cards.lookup('c_todo');
+        const panel = await stores.cards.lookup('panel:a');
+        await stores.cards.register('panel:a', { ...panel, title: '用户在大屏编辑的标题' });
+        const details = JSON.parse(db.prepare("SELECT data FROM cards WHERE id='c_todo'").get().data);
+        details.record.displayProps.items[0].done = true;
+        db.prepare("UPDATE cards SET data=? WHERE id='c_todo'").run(JSON.stringify(details));
+        db.exec("UPDATE panels SET title='新版源标题' WHERE id='a'; DELETE FROM cards WHERE id='c_1'; INSERT INTO panels SELECT 'added', title,icon,blocks,position,created_at,updated_at FROM panels WHERE id='a'");
+        ctx.overwrite = true;
+        const {plan} = await apply();
+        const message = item(plan, 'cards').message;
+        for (const id of ['c_todo','panel:a','c_1']) assert(message.includes('旧版有变动，未同步：' + id), message);
+        assert.deepEqual(await stores.cards.lookup('c_todo'), before);
+        assert(await stores.cards.lookup('c_1'));
+        assert(await stores.cards.lookup('panel:added'));
+        assert.equal((await stores.cards.lookup('panel:a')).title, '用户在大屏编辑的标题');
+        assert.equal(item((await apply()).plan, 'cards').status, 'skipped');
+      } finally { db.close(); }
+      return;
+    }
     if (scenario === 'wizard') {
       const ctx = { config: current(), stateDir, source: root + '/source', reportDir: stateDir + '/migration/test',
         includeSecrets: false, overwrite: false };
@@ -122,11 +219,12 @@ await runWithLocalStateOwner({
       });
       ctx.config = current();
       ctx.overwrite = false;
-      assert.equal(item(await provider.plan(ctx), 'secret-background').status, 'conflict');
+      assert.equal(item(await provider.plan(ctx), 'secret-background').status, 'skipped');
       ctx.overwrite = true;
       const withKey = await provider.plan(ctx);
       assert.equal((await applyItems(ctx, withKey, id, 'secret-background')).summary.errors, 0);
-      assert.match(current().agents.entries.main.utilityModel.primary, /^vivic-background-.+\/test-chat$/);
+      assert.match(item(withKey, id).message, /旧版有变动，未同步：后台模型/);
+      assert.equal(current().agents.entries.main.utilityModel.primary, undefined);
       assert.deepEqual(current().agents.entries.main.utilityModel.fallbacks, ['other/fallback']);
       assert.equal(current().agents.defaults.utilityModel, 'other/shared');
       return;

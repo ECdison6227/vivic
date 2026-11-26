@@ -71,18 +71,15 @@ export async function inventory(root) {
   });
   const config = await readJson(await safePath(root, 'config.json'), {});
   if (!config || typeof config !== 'object' || Array.isArray(config)) fail('旧版配置格式不正确。');
-  const attachments = [],
-    attachmentDirs = [];
+  const attachments = [];
   const directory = await safePath(root, 'attachments');
   if (await stat(directory)) {
-    attachmentDirs.push('');
     for (const { rel, info } of await walk(directory)) {
       if (info.isFile()) attachments.push({ rel, hash: await fileHash(path.join(directory, rel)) });
-      else if (info.isDirectory()) attachmentDirs.push(rel);
-      else fail('附件目录中有链接或特殊文件，请检查后再预览。');
+      // Links and non-regular entries are never attachment originals or derivatives.
     }
   }
   const key = await safePath(root, 'vault.key');
   const keyHash = (await stat(key))?.isFile() ? await fileHash(key) : null;
-  return { root, data, ignored, config, attachments, attachmentDirs, keyHash, vaultInitialized };
+  return { root, data, ignored, config, attachments, keyHash, vaultInitialized };
 }

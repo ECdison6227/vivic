@@ -3,6 +3,7 @@ import { hash } from 'node:crypto';
 import path from 'node:path';
 import { domainToASCII } from 'node:url';
 import { atomicFile, digest, fail, fileHash, json, putText, readJson, safePath, stat } from './files.js';
+import { trackRecords } from './records.js';
 
 const component = (id) => (/^[a-z0-9_-]{1,100}$/i.test(id) ? id : digest(id));
 export function validZone(value) {
@@ -17,7 +18,7 @@ export function validZone(value) {
 
 // Daily files are append-only. Stable source ids allow later imports on the
 // same day without replacing edits or duplicating already archived messages.
-async function saveConversations(workspace, threads, messages, zone) {
+async function saveConversations(workspace, threads, messages, zone, tracking, saveReceipt) {
   const fmt = new Intl.DateTimeFormat('sv-SE', {
     timeZone: validZone(zone) ? zone : 'UTC',
     dateStyle: 'short',
@@ -25,12 +26,14 @@ async function saveConversations(workspace, threads, messages, zone) {
   const days = new Map(),
     names = new Map(threads.map((row) => [row.id, row.title || row.id]));
   function add(kind, row, title, body) {
+    const id = (kind === 'thread' ? '对话 ' : '消息 ') + row.id;
+    if (!tracking.fresh(id)) return;
     const day = fmt.format(row.created_at);
     if (!days.has(day)) days.set(day, []);
     const marker = '<!-- vivicloud-' + digest([kind, row.id]) + ' -->';
     const { content, summary, ...metadata } = row;
     days.get(day).push({
-      marker,
+      id, marker,
       time: row.created_at,
       text: [
         marker,
@@ -66,13 +69,14 @@ async function saveConversations(workspace, threads, messages, zone) {
     if (!old.startsWith(header)) fail('当天已有其他对话归档，已保留原文件。');
     const archived = new Set(old.match(/^<!-- vivicloud-[a-f0-9]{64} -->$/gm));
     const extra = entries.sort((a, b) => a.time - b.time).filter((entry) => !archived.has(entry.marker));
-    if (!extra.length) continue;
-    await atomicFile(
+    if (extra.length) await atomicFile(
       file,
       (temp) => fs.writeFile(temp, old + '\n' + extra.map((e) => e.text).join('\n'), { mode: 0o600 }),
       !!exists,
     );
-    changed = true;
+    changed ||= Boolean(extra.length);
+    tracking.remember(entries.map((e) => e.id));
+    await saveReceipt();
   }
   return changed;
 }
@@ -151,88 +155,59 @@ function memoryText(row) {
   return ['---', 'vivicloud: ' + JSON.stringify(meta), '---', '', content, ''].join('\n');
 }
 
-// Older receipts only attest to the whole memory batch. Recover individual
-// hashes from its sealed backup only when that batch digest also matches.
-export function restoreMemoryReceipt(done, rows, now) {
-  const expired = rows.filter((r) => r.valid_until != null && r.valid_until <= now);
-  if (digest([rows, expired.map((r) => r.id)]) !== done.memories) return;
-  done.memoryFiles = Object.fromEntries(rows.filter((r) => r.valid_until == null)
-    .map((r) => [digest(r.id), hash('sha256', memoryText(r))]));
-}
-
 export async function workspaceJobs(add, source, targets, now, done) {
-  const { data, config, root, attachmentDirs } = source;
-  const workspace = targets.workspaceDir,
-    state = targets.stateDir;
-  const permanent = data.memories.filter((row) => row.valid_until == null);
-  const expired = data.memories.filter((row) => row.valid_until != null && row.valid_until <= now);
+  const { data, config, root } = source;
+  const workspace = targets.workspaceDir, state = targets.stateDir;
+  const permanent = data.memories.filter((r) => r.valid_until == null);
+  const expired = data.memories.filter((r) => r.valid_until != null && r.valid_until <= now);
   const limited = data.memories.length - permanent.length;
-  const memoryPath = (row) => safePath(workspace, 'memory/imports/vivicloud/' + component(row.id) + '.md');
-  let memoryWrites = permanent.length + expired.length;
-  const editedTimed = [];
-  let needsRemoval = false;
-  if (workspace && (!memoryWrites || done.memories || done.memoryFiles)) {
-    for (const row of data.memories.filter((r) => r.valid_until != null)) {
-      // Old releases could leave timed memories in the searchable directory.
-      const previous = done.memoryFiles?.[digest(row.id)];
-      const file = await memoryPath(row);
-      if (!(await stat(file))) continue;
-      memoryWrites++;
-      needsRemoval = true;
-      if (await fileHash(file) !== (previous ?? hash('sha256', memoryText(row)))) editedTimed.push(row.id);
+  // R2 stored the hash of the rendered memory under a hash of its source id.
+  // The same representation lets even a partially saved R2 receipt prove a
+  // version. Existing filenames can identify deleted source rows.
+  const memoryVersions = new Map(data.memories.map((r) => [r.id, hash('sha256', memoryText(r))]));
+  const known = new Map();
+  if (workspace && done.memoryFiles) {
+    const ids = new Set(memoryVersions.keys());
+    const dir = await safePath(workspace, 'memory/imports/vivicloud');
+    if ((await stat(dir))?.isDirectory()) {
+      for (const file of await fs.readdir(dir)) {
+        if (file.endsWith('.md')) ids.add(file.slice(0, -3));
+      }
+    }
+    for (const id of ids) {
+      const prior = done.memoryFiles[digest(id)];
+      if (prior) known.set(id, prior);
+    }
+  }
+  const memories = trackRecords(done, 'memories', memoryVersions, '请在新系统核对、编辑或移出检索范围。', known);
+  const eligible = [...permanent, ...expired];
+  const fresh = eligible.filter((r) => memories.fresh(r.id));
+  const timedInWorkspace = [];
+  if (workspace && (done.memories || done.memoryFiles)) {
+    for (const r of data.memories.filter((row) => row.valid_until != null)) {
+      const file = await safePath(workspace, 'memory/imports/vivicloud/' + component(r.id) + '.md');
+      if (await stat(file)) timedInWorkspace.push(r.id);
     }
   }
   add(
-    'memories',
-    'memory',
+    'memories', 'memory',
     `记忆 ${data.memories.length} 条，其中 ${expired.length} 条已过期，仅归档；` +
-      `${limited - expired.length} 条尚未到期的限时记忆仅备份。新系统不能自动失效，只有 ${permanent.length} 条永久记忆进入检索` +
-      (limited && done.memories && !done.memoryFiles ? '。旧回执与可用备份无法核对，工作区中来源不明的文件须手动核对' : '') +
-      (editedTimed.length ? `。工作区内 ${editedTimed.length} 条限时记忆有用户编辑，须手动移出检索（旧编号：${editedTimed.join('、')}）` : ''),
-    [data.memories, expired.map((row) => row.id)],
-    memoryWrites,
+      `${limited - expired.length} 条尚未到期的限时记忆仅备份。新系统不能自动失效，本次新增导入 ${fresh.length} 条。` + memories.notes +
+      timedInWorkspace.map((id) => '\n限时记忆 ' + id + ' 的旧文件仍在工作区，请手动移出检索范围。').join(''),
+    [data.memories, expired.map((r) => r.id)], fresh.length,
     async (saveReceipt) => {
       let changed = false;
-      const edited = [];
-      done.memoryFiles ??= {};
-      for (const row of data.memories) {
-        const file = await memoryPath(row);
-        const text = memoryText(row);
-        const next = hash('sha256', text);
-        const key = digest(row.id);
-        const previous = done.memoryFiles?.[key];
-        const actual = (await stat(file)) && await fileHash(file);
-        const matches = row.valid_until != null && previous ? actual === previous : actual === next || actual === previous;
-        if (actual && !matches) {
-          edited.push(row.id);
-        } else if (row.valid_until == null) {
-          if (actual !== next) {
-            await atomicFile(file, (tmp) => fs.writeFile(tmp, text, { mode: 0o600 }), Boolean(actual));
-            changed = true;
-          }
-          if (previous !== next) {
-            done.memoryFiles[key] = next;
-            await saveReceipt();
-          }
-        } else {
-          if (actual) {
-            await fs.unlink(file);
-            changed = true;
-          }
-          if (previous) {
-            delete done.memoryFiles[key];
-            await saveReceipt();
-          }
-        }
-        if (row.valid_until != null && row.valid_until <= now) {
-          const target = await safePath(state, 'vivic-migrate/archive/expired-memories/' + component(row.id) + '.json');
-          changed = (await putText(target, json(row))) || changed;
-        }
+      for (const row of fresh) {
+        const file = row.valid_until == null
+          ? await safePath(workspace, 'memory/imports/vivicloud/' + component(row.id) + '.md')
+          : await safePath(state, 'vivic-migrate/archive/expired-memories/' + component(row.id) + '.json');
+        changed = (await putText(file, row.valid_until == null ? memoryText(row) : json(row))) || changed;
+        memories.remember([row.id]);
+        await saveReceipt();
       }
-      if (edited.length) fail('记忆文件与上次写入不同，已保留用户编辑，请手动核对（旧编号：' + edited.join('、') + '）。');
       return changed;
     },
-    { details: { needsRemoval } },
+    { baseline: eligible.map((r) => [r.id, memoryVersions.get(r.id)]) },
   );
   const learned = skills(data.recipes, data.specialties);
   add(
@@ -264,15 +239,23 @@ export async function workspaceJobs(add, source, targets, now, done) {
     try { return !Object.hasOwn(JSON.parse(r.meta)?.voice ?? {}, 'recordId'); }
     catch { return true; }
   });
+  const conversationEntries = [
+    ...threads.map((r) => ['对话 ' + r.id, digest(r)]),
+    ...messages.map((r) => ['消息 ' + r.id, digest(r)]),
+  ];
+  const conversations = trackRecords(done, 'conversations', conversationEntries, '请对照旧版完整记录，手动补入对应日期的对话归档。');
+  const newConversationCount = conversationEntries.filter(([id]) => conversations.fresh(id)).length;
   add(
     'conversations',
     'session',
     `对话 ${threads.length} 个、消息 ${messages.length} 条，按日期归档。` +
       `项目对话（含回收站）及无法确认归属的消息仅备份：${data.threads.length - threads.length} 个对话、${data.messages.length - scoped.length} 条消息，新系统无法保留原访问范围` +
-      (scoped.length > messages.length ? `。另有 ${scoped.length - messages.length} 条旧版隐藏的语音记录仅备份` : ''),
+      (scoped.length > messages.length ? `。另有 ${scoped.length - messages.length} 条旧版隐藏的语音记录仅备份` : '') +
+      `。本次新增导入 ${newConversationCount} 条。` + conversations.notes,
     [threads, messages, config.timezone],
-    threads.length + messages.length,
-    () => saveConversations(workspace, threads, messages, config.timezone),
+    newConversationCount,
+    (saveReceipt) => saveConversations(workspace, threads, messages, config.timezone, conversations, saveReceipt),
+    { baseline: conversationEntries },
   );
   for (const [name, field, label] of [
     ['meetings', 'id', '会议'],
@@ -281,45 +264,47 @@ export async function workspaceJobs(add, source, targets, now, done) {
     const rows = name === 'meetings'
       ? data.meetings.filter((r) => r.thread_id == null || threadIds.has(r.thread_id))
       : data[name];
+    const entries = rows.map((r) => [r[field], digest(r)]);
+    const tracking = name === 'meetings' && trackRecords(done, name, entries, '请对照旧版最终记录，手动补入工作区会议归档。');
+    const fresh = tracking ? rows.filter((r) => tracking.fresh(r[field])) : rows;
     add(
       name,
       'archive',
       label + '记录 ' + rows.length + ' 条' +
-        (rows.length < data[name].length ? `，另有 ${data[name].length - rows.length} 条属于未迁对话，仅备份` : ''),
+        (rows.length < data[name].length ? `，另有 ${data[name].length - rows.length} 条属于未迁对话，仅备份` : '') + (tracking ? `。本次新增导入 ${fresh.length} 条。` + tracking.notes : ''),
       rows,
-      rows.length,
-      async () =>
-        archiveRows(await safePath(workspace, 'vivic-archive/' + name + '.json'), rows, field),
+      fresh.length,
+      async () => {
+        const changed = await archiveRows(await safePath(workspace, 'vivic-archive/' + name + '.json'), fresh, field);
+        if (tracking) tracking.remember(fresh.map((r) => r[field]));
+        return changed;
+      },
+      tracking ? { baseline: entries } : {},
     );
   }
   const messageIds = new Set(messages.map((r) => r.id));
-  const excludedAttachments = new Set(data.attachments.filter((r) =>
-    r.project_id != null || (r.message_id != null && !messageIds.has(r.message_id))).map((r) => r.id));
+  const registered = new Set(data.attachments.map((row) => row.id));
+  const eligibleAttachments = data.attachments.filter((r) =>
+    r.project_id == null && messageIds.has(r.message_id) && typeof r.id === 'string' && /^[\w-]+$/.test(r.id));
+  const excludedCount = data.attachments.length - eligibleAttachments.length;
   const files = new Set(source.attachments.map(({ rel }) => rel));
-  const eligible = data.attachments.filter((r) => !excludedAttachments.has(r.id));
-  const missing = eligible.filter((r) => !files.has(r.id));
-  const attachmentRows = eligible.filter((r) => files.has(r.id));
-  const excludedFiles = new Set([...excludedAttachments, ...missing.map((r) => r.id)]
-    .flatMap((id) => [id, id + '.thumb', id + '.txt']));
-  const attachments = source.attachments.filter(({ rel }) => !excludedFiles.has(rel));
-  const directories = missing.length && !attachments.length && !attachmentRows.length ? [] : attachmentDirs;
+  const missing = eligibleAttachments.filter((r) => !files.has(r.id));
+  const attachmentRows = eligibleAttachments.filter((r) => files.has(r.id));
+  const allowed = new Set(attachmentRows.flatMap(({ id }) =>
+    [id, ...[id + '.thumb', id + '.txt'].filter((name) => !registered.has(name))]));
+  const attachments = source.attachments.filter(({ rel }) => allowed.has(rel));
+  const leftover = source.attachments.length - attachments.length;
   add(
     'attachments',
     'file',
     '附件 ' + attachmentRows.length + ' 条登记、' + attachments.length + ' 个文件' +
       (missing.length ? `，${missing.length} 条原件缺失，登记及衍生文件仅备份（旧编号：${missing.map((r) => r.id).join('、')}）` : '') +
-      (excludedAttachments.size ? `，另有 ${excludedAttachments.size} 条项目或未迁消息的附件仅备份` : ''),
-    [attachments, directories, attachmentRows, missing.map((r) => r.id)],
-    directories.length + attachments.length + attachmentRows.length,
+      (excludedCount ? `，另有 ${excludedCount} 条项目、未迁消息或归属不明的附件仅备份` : '') +
+      (leftover ? `。${leftover} 个文件没有合格登记或可确认的归属，仅备份` : ''),
+    [attachments, attachmentRows, missing.map((r) => r.id)],
+    attachmentRows.length,
     async () => {
       let changed = false;
-      for (const rel of directories) {
-        const dir = await safePath(workspace, path.join('attachments', rel));
-        if (!(await stat(dir))) {
-          await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-          changed = true;
-        }
-      }
       for (const { rel, hash } of attachments) {
         const file = await safePath(workspace, path.join('attachments', rel));
         if (await stat(file)) {

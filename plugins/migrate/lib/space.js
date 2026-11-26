@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { digest, fail } from './files.js';
 import { validZone } from './workspace.js';
+import { trackRecords } from './records.js';
 
 const VALID_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const LIST_ITEM_KEYS = new Set(['id', 'title', 'note', 'tag', 'tone', 'date', 'done', 'value', 'lines', 'day', 'url']);
@@ -517,7 +518,7 @@ function normalizeCard(row, zone, space) {
   if (unmapped.length) row.vivicloud.unmapped = cleanJson(unmapped);
 }
 
-export async function writeCards(rows, ctx) {
+export async function writeCards(rows, ctx, checkpoint, revisions) {
   const { pluginStores } = await spaceModule('storage.js');
   const { openCards } = await spaceModule('cards.js');
   const { createPluginStateKeyedStoreV2 } = await import('openclaw/plugin-sdk/plugin-state-store-runtime');
@@ -534,92 +535,80 @@ export async function writeCards(rows, ctx) {
     changed = false;
   for (const row of rows) {
     const old = view.get(row.id);
+    const sourceRevision = revisions?.get(row.id);
     if (old) {
-      if (old.status && !old.vivicloud) fail('大屏中已有相同编号的卡片，已保留现有卡片。');
-      continue;
+      if (!old.vivicloud || old.vivicloud.sourceRevision !== sourceRevision)
+        fail('大屏中已有相同编号的卡片，已保留现有卡片：' + row.id);
+    } else {
+      const stored = { ...row, vivicloud: { ...row.vivicloud, sourceRevision }, version: ++version };
+      if (!(await cards.registerIfAbsent(row.id, stored))) fail('大屏资料刚刚变动，请重新预览。');
+      changed = true;
     }
-    if (!(await cards.registerIfAbsent(row.id, { ...row, version: ++version })))
-      fail('大屏资料刚刚变动，请重新预览。');
-    changed = true;
+    await checkpoint?.(row.id);
   }
   return changed;
 }
 
-export async function spaceJob(add, { data, config }, ctx, now, load = spaceModule) {
+export async function spaceJob(add, { data, config }, ctx, now, load = spaceModule, done = {}) {
   const zone = validZone(config?.timezone) ? config.timezone : undefined;
 
   const meta = new Map(data.card_meta.map((row) => [row.id, row]));
   const visible = (row) => row.project_id == null;
-  const rows = [];
-  function card(row, id, base) {
+  const rows = [], failures = [];
+  const revisions = new Map();
+  function card(row, id, convert) {
     const m = meta.get(id);
-    const panel = base.kind === 'pinned' && id.startsWith('panel:');
-    rows.push({
-      id,
-      projectId: row.project_id ?? null,
-      ...base,
-      pinned: panel || Boolean(m?.pinned ?? base.pinned),
-      saved: Boolean(m?.saved ?? base.saved),
-      status: m?.status ?? base.status,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      refresh: null,
-      stale: null,
-      vivicloud: {
-        updatedAt: row.updated_at,
-        ...(m && { cardMeta: { ...m } }),
-        ...(panel && { position: row.position }),
-      },
-    });
+    revisions.set(id, digest([row, m]));
+    try {
+      const { feedTime, ...base } = convert();
+      const panel = base.kind === 'pinned' && id.startsWith('panel:');
+      rows.push({
+        id, projectId: row.project_id ?? null, ...base,
+        pinned: panel || Boolean(m?.pinned ?? base.pinned),
+        saved: Boolean(m?.saved ?? base.saved),
+        status: m?.status ?? base.status,
+        createdAt: row.created_at,
+        updatedAt: feedTime ?? row.updated_at,
+        refresh: null, stale: null,
+        vivicloud: {
+          updatedAt: row.updated_at,
+          ...(m && { cardMeta: { ...m } }),
+          ...(panel && { position: row.position }),
+        },
+      });
+    } catch {
+      failures.push({ id, reason: '旧版卡片数据格式无法解析' });
+    }
   }
   for (const r of data.cards.filter(visible))
-    card(r, r.id, {
-      kind: r.kind,
-      title: r.title,
-      ...(r.icon && { icon: r.icon }),
+    card(r, r.id, () => ({
+      kind: r.kind, title: r.title, ...(r.icon && { icon: r.icon }),
       blocks: JSON.parse(r.blocks),
       ...(r.type && { type: r.type, data: JSON.parse(r.data ?? 'null') }),
-      status: r.status,
-      pinned: r.pinned,
-      saved: r.saved,
-      expiresAt: r.expires_at,
+      status: r.status, pinned: r.pinned, saved: r.saved, expiresAt: r.expires_at,
       origin: { app: r.origin_app, ref: r.origin_ref },
-    });
-  const panels = data.panels
-    .filter(visible)
+    }));
+  const panels = data.panels.filter(visible)
     .sort((a, b) => a.position - b.position || a.created_at - b.created_at);
-  // Space orders the feed by updatedAt. Give panels distinct descending feed
-  // times in the old display order; keep each original time above.
   const panelTime = panels.reduce((max, row) => Math.max(row.updated_at, max), 0);
   for (const [i, p] of panels.entries()) {
-    card(p, 'panel:' + p.id, {
-      kind: 'pinned',
-      title: p.title,
-      icon: p.icon,
-      blocks: JSON.parse(p.blocks),
-      pinned: true,
-      saved: true,
-      status: 'active',
-      expiresAt: null,
-      origin: { app: 'core', ref: p.id },
-    });
-    rows.at(-1).updatedAt = panelTime - i;
+    card(p, 'panel:' + p.id, () => ({
+      kind: 'pinned', title: p.title, icon: p.icon, blocks: JSON.parse(p.blocks),
+      pinned: true, saved: true, status: 'active', expiresAt: null,
+      origin: { app: 'core', ref: p.id }, feedTime: panelTime - i,
+    }));
   }
   for (const t of data.tasks.filter(visible)) {
-    const c = JSON.parse(t.card),
-      id = 'task:' + t.id,
-      m = meta.get(id);
-    const expiresAt = t.status === 'done' ? t.updated_at + 86400000 : null;
-    card(t, id, {
-      kind: 'task',
-      title: c.title,
-      blocks: c.blocks,
-      ...(c.type && { type: c.type, data: c.data ?? null }),
-      pinned: false,
-      saved: false,
-      status: expiresAt && expiresAt <= now && !m?.pinned && !m?.saved ? 'archived' : 'active',
-      expiresAt,
-      origin: { app: t.caller ? 'client' : 'core', ref: t.caller_ref ?? t.id },
+    const id = 'task:' + t.id;
+    card(t, id, () => {
+      const c = JSON.parse(t.card), m = meta.get(id);
+      const expiresAt = t.status === 'done' ? t.updated_at + 86400000 : null;
+      return {
+        kind: 'task', title: c.title, blocks: c.blocks, ...(c.type && { type: c.type, data: c.data ?? null }),
+        pinned: false, saved: false,
+        status: expiresAt && expiresAt <= now && !m?.pinned && !m?.saved ? 'archived' : 'active',
+        expiresAt, origin: { app: t.caller ? 'client' : 'core', ref: t.caller_ref ?? t.id },
+      };
     });
   }
 
@@ -628,7 +617,7 @@ export async function spaceJob(add, { data, config }, ctx, now, load = spaceModu
     ...data.panels.filter((r) => !visible(r)).map((r) => 'panel:' + r.id),
     ...data.tasks.filter((r) => !visible(r)).map((r) => 'task:' + r.id),
   ]);
-  const ids = new Set(rows.map((r) => r.id));
+  const ids = new Set(revisions.keys());
   const unmatched = data.card_meta.filter((m) => !ids.has(m.id) && !projectIds.has(m.id)).length;
   let message =
     '卡片 ' +
@@ -642,10 +631,9 @@ export async function spaceJob(add, { data, config }, ctx, now, load = spaceModu
     ' 条' +
     (projectIds.size ? `，其中 ${projectIds.size} 张项目卡片（含面板、任务结果卡及回收站项目）和对应设置仅备份，大屏无法保留项目访问范围` : '') +
     (unmatched ? '，其中 ' + unmatched + ' 条没有对应卡片，仅备份' : '');
-  if (!rows.length) {
-    add('cards', 'workspace', message, [], 0);
-    return;
-  }
+  const tracking = trackRecords(done, 'cards', revisions, '请在新大屏核对并手动勾选、编辑或删除对应卡片。');
+  const failureNotes = () => failures.map(({ id, reason }) =>
+    '\n卡片 ' + id + '：' + reason + '，仅保留在备份中。').join('');
   const space = {};
   const required = {
     'blocks.js': ['cardBlocks', 'checkRich', 'todoBlocks', 'repairStoredDates', 'blockDate'],
@@ -654,18 +642,39 @@ export async function spaceJob(add, { data, config }, ctx, now, load = spaceModu
     'storage.js': ['pluginStores'],
     'cards.js': ['openCards'],
   };
-  for (const [file, names] of Object.entries(required)) {
+  for (const [file, names] of rows.length ? Object.entries(required) : []) {
     const api = await load(file).catch(() => ({}));
     const missing = names.filter((name) => typeof api[name] !== 'function');
     if (missing.length) {
-      const reason = message + '。卡片仅备份，请安装 Vivic Space 0.1.1 或兼容新版再迁移。缺少接口：' + missing.join('、');
-      add('cards', 'workspace', reason, [], 0, undefined, { status: 'error', reason });
+      const reason = message + '。卡片仅备份，请安装 Vivic Space 0.1.1 或兼容新版再迁移。缺少接口：' +
+        missing.join('、') + failureNotes() + tracking.notes;
+      add('cards', 'workspace', reason, [], 0, undefined, {
+        status: 'error', reason, details: { failedCardIds: failures.map((f) => f.id) },
+      });
       return;
     }
     for (const name of names) space[name] = api[name];
   }
-  for (const row of rows) normalizeCard(row, zone, space);
-  const invalidDates = rows.flatMap((r) => r.vivicloud.unmapped ?? []).filter((u) => u.reason === '倒计时日期无法转换').length;
+  const converted = [];
+  for (const row of rows) {
+    try {
+      normalizeCard(row, zone, space);
+      converted.push(row);
+    } catch (error) {
+      const reason = error.message?.includes('256KB') ? '详情超过新大屏 256 KB 上限' : '组件或详情不符合新大屏格式';
+      failures.push({ id: row.id, reason });
+    }
+  }
+  const invalidDates = converted.flatMap((r) => r.vivicloud.unmapped ?? []).filter((u) => u.reason === '倒计时日期无法转换').length;
   if (invalidDates) message += `，${invalidDates} 个倒计时日期无法转换，原截止日保留为文字并记入卡片搬家记录`;
-  add('cards', 'workspace', message, rows, rows.length, () => writeCards(rows, ctx));
+  const fresh = converted.filter((r) => tracking.fresh(r.id));
+  message += `。本次新增导入 ${fresh.length} 张。` + failureNotes() + tracking.notes;
+  add('cards', 'workspace', message, converted, fresh.length, (saveReceipt) =>
+    writeCards(fresh, ctx, async (id) => {
+      tracking.remember([id]);
+      await saveReceipt();
+    }, revisions), {
+    baseline: converted.map((r) => [r.id, revisions.get(r.id)]),
+    details: { targetRevision: digest([...revisions]), failedCardIds: failures.map((f) => f.id) },
+  });
 }

@@ -27,10 +27,10 @@ function assign(target, key, value, overwrite) {
   target[key] = value;
 }
 
-function mutate(ctx, change) {
+function mutate(ctx, change, base = 'runtime') {
   const api = ctx.configRuntime ?? ctx.runtime?.config;
   if (!api?.mutateConfigFile) fail('无法打开 OpenClaw 配置。');
-  return api.mutateConfigFile({ base: 'runtime', afterWrite: { mode: 'auto' }, mutate: change });
+  return api.mutateConfigFile({ base, afterWrite: { mode: 'auto' }, mutate: change });
 }
 
 function conflict(ctx, ...pairs) {
@@ -141,7 +141,23 @@ async function storeSecret(ctx, targets, provider, key, expected, slot, ref) {
   return true;
 }
 
-export function configJobs(add, { config }, ctx, targets) {
+// A provider can serve several active models. Preserve its connection settings
+// and every previously configured model when adding a newly seen model id.
+function mergeRoute(route, definition) {
+  if (!route) return definition;
+  if (route.baseUrl !== definition.baseUrl || (route.api && route.api !== definition.api) || !Array.isArray(route.models))
+    fail('目标模型服务的连接设置不同，请在新系统手动核对地址和型号。');
+  if (route.models.some((m) => m.id === definition.models[0].id)) return route;
+  return { ...route, models: [...route.models, ...definition.models] };
+}
+
+export function rememberModel(done, slot, ref, revision) {
+  const slots = (done.modelSlots ??= {});
+  const record = (slots[slot] ??= { ref, catalog: {} });
+  record.catalog[ref] ??= revision;
+}
+
+export function configJobs(add, { config }, ctx, targets, done = {}) {
   const unmappedPrices = new Set(Object.keys(config.pricing ?? {}));
   const defaults = ctx.config.agents?.defaults;
   const pending = Object.keys(config)
@@ -164,8 +180,18 @@ export function configJobs(add, { config }, ctx, targets) {
       conflict(ctx, [defaults?.userTimezone, config.timezone]),
     );
   else if (config.timezone) pending.push('无法识别的时区');
-  for (const [slot, model] of Object.entries(config.models ?? {})) {
+  const slots = new Set([...Object.keys(config.models ?? {}), ...['chat', 'background'].filter((s) =>
+    done.modelSlots?.[s] || done['config-' + s] || done['secret-' + s])]);
+  for (const slot of slots) {
+    const model = config.models?.[slot];
+    const prior = done.modelSlots?.[slot];
+    const unknown = !prior && Boolean(done['config-' + slot] || done['secret-' + slot]);
     const label = slot === 'chat' ? '对话模型' : '后台模型';
+    const changeNote = (change) => `旧版有变动，未同步：${label}（${change}）。请在新系统的模型设置中核对并手动选择。`;
+    if ((prior || unknown) && !model) {
+      add('config-' + slot, 'config', changeNote((prior?.ref ?? label) + ' 已从旧版移除'), null, 0);
+      continue;
+    }
     if (!model || !['chat', 'background'].includes(slot)) {
       pending.push('模型设置 ' + slot);
       continue;
@@ -216,6 +242,7 @@ export function configJobs(add, { config }, ctx, targets) {
       for (const field of Object.keys(model).filter((k) => !['provider', 'model'].includes(k)))
         pending.push(label + '.' + field);
     } else {
+      if (prior || unknown) add('config-' + slot, 'config', changeNote('旧版服务已变更，当前格式仅备份'), null, 0);
       pending.push(
         label +
           (model.provider === 'grok-cli'
@@ -231,20 +258,32 @@ export function configJobs(add, { config }, ctx, targets) {
     const runtimeChoice = [setting.owner?.models?.[ref]?.agentRuntime, { id: 'codex' }];
     const hasKey = typeof model.apiKey === 'string' && Boolean(model.apiKey.trim());
     const route = ctx.config.models?.providers?.[provider];
+    const revision = digest([definition, ref]);
+    const previous = prior?.catalog[ref];
+    const switched = prior && prior.ref !== ref;
+    const modified = previous && previous !== revision;
+    const note = unknown ? label + '的旧回执无法核实原型号，仅备份。请在新系统核对并手动选择。' :
+      switched ? changeNote(prior.ref + ' → ' + ref) : modified ? changeNote(ref + ' 的服务设置已修改') : '';
+    const addDefinition = !unknown && !previous && (!switched || definition);
+    const routeConflict = definition && route &&
+      (route.baseUrl !== definition.baseUrl || (route.api && route.api !== definition.api) || !Array.isArray(route.models));
+    const options = routeConflict
+      ? { status: 'conflict', reason: '目标模型服务的连接设置不同，请先在新系统手动核对。' + (note ? '\n' + note : '') }
+      : !definition ? conflict(ctx, selection, runtimeChoice) : {};
     add(
-      'config-' + slot,
-      'config',
+      'config-' + slot, 'config',
       label + ' 1 个（' + (model.model || 'gpt-6-astra') + '）' +
-        (definition ? (ctx.includeSecrets && hasKey ? '，密钥迁入成功后才切换模型' : '，仅导入服务设置，未迁入密钥，保留当前模型') : ''),
-      [definition, ref],
-      1,
+        (definition ? (ctx.includeSecrets && hasKey && !note ? '，密钥迁入成功后才切换模型' : '，仅导入服务设置，保留当前模型') : '') +
+        (note ? '\n' + note : ''),
+      [definition, ref], addDefinition,
       async () => {
         // The host's mutation callback is synchronous. Load the SDK beforehand.
         const agentSdk = await import('openclaw/plugin-sdk/agent-runtime');
         await mutate(ctx, (draft) => {
           if (definition) {
             draft.models ??= {};
-            assign((draft.models.providers ??= {}), provider, definition, ctx.overwrite);
+            const providers = (draft.models.providers ??= {});
+            providers[provider] = mergeRoute(providers[provider], definition);
           }
           if (model.provider === 'codex-cli') {
             const owner = modelOwner(draft, id, modelSetting(draft, id, key, Boolean(ctx.targetAgentId)));
@@ -252,29 +291,34 @@ export function configJobs(add, { config }, ctx, targets) {
             assign(entry, 'agentRuntime', { id: 'codex' }, ctx.overwrite);
           }
           if (!definition) chooseModel(draft, ctx, slot, ref, agentSdk, id);
-        });
+        }, definition ? 'source' : 'runtime');
+        rememberModel(done, slot, ref, revision);
         return true;
       },
-      definition ? conflict(ctx, [route, definition]) : {
-        details: { modelChange: selection[0] !== ref || !isDeepStrictEqual(...runtimeChoice) },
-        ...conflict(ctx, selection, runtimeChoice),
-      },
+      { modelRef: ref, details: { modelChange: Boolean(addDefinition && !definition &&
+          (selection[0] !== ref || !isDeepStrictEqual(...runtimeChoice))) }, ...(addDefinition && options) },
     );
-    if (definition && hasKey)
-      add(
-        'secret-' + slot,
-        'secret',
-        label + '的密钥 1 个，写入成功后切换' + label,
-        [provider, definition, model.apiKey, ref],
-        1,
-        () => storeSecret(ctx, targets, provider, model.apiKey, definition, slot, ref),
-        {
-          sensitive: true,
-          details: { modelChange: selection[0] !== ref },
-          ...conflict(ctx, selection),
-          ...(!ctx.includeSecrets && { status: 'skipped', reason: '模型密钥需要单独确认。' }),
+    const secretId = 'secret-' + slot;
+    if (definition && hasKey) {
+      const secretData = [provider, definition, model.apiKey, ref];
+      const secretChanged = done[secretId] && done[secretId] !== digest(secretData);
+      const skip = note || (secretChanged ? changeNote('模型凭据或服务设置已修改') : '');
+      const eligible = !skip && !done[secretId] && ctx.includeSecrets;
+      add(secretId, 'secret',
+        skip || label + '的密钥 1 个，写入成功后切换' + label,
+        secretData, eligible,
+        async () => {
+          await storeSecret(ctx, targets, provider, model.apiKey, definition, slot, ref);
+          rememberModel(done, slot, ref, revision);
+          return true;
         },
+        { modelRef: ref, sensitive: true, details: { modelChange: Boolean(eligible && selection[0] !== ref) },
+          ...(eligible && conflict(ctx, selection)),
+          ...(!eligible && { reason: skip || (done[secretId] ? '此凭据已导入。' : '模型密钥需要单独确认。') }) },
       );
+    } else if (done[secretId]) {
+      add(secretId, 'secret', changeNote('旧版凭据已移除或更换服务'), null, 0, undefined, { sensitive: true });
+    }
   }
   if (unmappedPrices.size)
     pending.push('未对应到可迁模型的美元价格或其他币种价格 ' + unmappedPrices.size + ' 条');

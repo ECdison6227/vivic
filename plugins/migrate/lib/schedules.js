@@ -103,7 +103,7 @@ function scheduledJob(row, zone, now, agentId, originScope) {
     delivery: { mode: 'none' },
     failureAlert: false,
     wakeMode: 'now',
-    payload: { kind: 'agentTurn', message: row.prompt, ...(kind === 'remind' && { toolsAllow: [] }) },
+    payload: { kind: 'agentTurn', message: row.prompt, toolsAllow: kind === 'task' ? ['read'] : [] },
     state: row.next_run_at > now ? { nextRunAtMs: row.next_run_at } : {},
   };
 }
@@ -118,6 +118,7 @@ export function restoreScheduleReceipt(done, rows, config, now, agentId, scope) 
       const zone = row.timezone || config.timezone;
       if (skipReason(row, zone, now)) continue;
       const job = scheduledJob(row, zone, now, agentId, undefined);
+      delete job.payload.toolsAllow;
       if (kind === 'remind') {
         delete job.delivery;
         delete job.failureAlert;
@@ -189,7 +190,7 @@ export async function scheduleJobs(add, source, ctx, now, done) {
     const conflicts = pending.filter((job) => existing.has(job.id));
     const message = label + ' ' + rows.length + ' 个' +
       (excluded.length ? '，跳过：' + excluded.join('、') : '') + '，可迁 ' + jobs.length + ' 个' +
-      (kind === 'task' && jobs.length ? `。其中 ${jobs.length} 个没有明确收件人，禁用自动投递，外发前须确认收件人（旧编号：${jobs.map((job) => JSON.parse(job.description).id).join('、')}）` : '') +
+      (kind === 'task' && jobs.length ? `。其中 ${jobs.length} 个没有明确收件人，禁用自动投递。任务默认只允许读取文件，外发与写操作须在新系统重新授权，外发前须确认收件人（旧编号：${jobs.map((job) => JSON.parse(job.description).id).join('、')}）` : '') +
       (kind === 'remind' && jobs.length ? `。仅写入主会话，外发前须确认收件人（旧编号：${jobs.map((job) => JSON.parse(job.description).id).join('、')}）` : '') +
       (removed.length ? `。旧版已删除（旧编号：${removed.map((r) => r.id).join('、')}）` : '') +
       (done['schedules-' + kind] && !prior[kind] ? '。旧回执与可用备份无法核对，已从旧版删除的编号须手动核对' : '') +

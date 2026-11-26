@@ -9,17 +9,17 @@ import {
   fail,
   json,
   MigrationError,
-  readDatabase,
+  runtimeFile,
   readJson,
   safePath,
   stat,
   walk,
 } from './files.js';
 import { inventory, sourcePath, tableNames } from './source.js';
-import { restoreMemoryReceipt, workspaceJobs } from './workspace.js';
+import { workspaceJobs } from './workspace.js';
 import { restoreScheduleReceipt, scheduleJobs } from './schedules.js';
 import { spaceJob } from './space.js';
-import { configJobs } from './config.js';
+import { configJobs, rememberModel } from './config.js';
 
 const pair = '需要重新扫码配对手机';
 const wizardModelHint = '首次设置向导需要在暂存阶段验证新对话模型。要同时切换对话模型，请先完成设置，再运行 openclaw migrate vivicloud。';
@@ -35,9 +35,9 @@ function summary(items) {
     sensitive: items.filter((i) => i.sensitive).length,
   };
 }
-async function collect(source, ctx, targets, done = {}) {
+async function collect(source, ctx, targets, done = {}, now = Date.now()) {
   const jobs = new Map();
-  function add(id, kind, message, data, count, write, options = {}) {
+  function add(id, kind, message, data, count, write, { baseline, modelRef, ...options } = {}) {
     const item = {
       id,
       kind,
@@ -48,13 +48,12 @@ async function collect(source, ctx, targets, done = {}) {
       ...options,
       details: { ...options.details, revision: digest(data) },
     };
-    jobs.set(id, { item, write });
+    jobs.set(id, { item, write, baseline, modelRef });
   }
-  const now = Date.now();
   await workspaceJobs(add, source, targets, now, done);
   await scheduleJobs(add, source, ctx, now, done);
-  await spaceJob(add, source, ctx, now);
-  configJobs(add, source, ctx, targets);
+  await spaceJob(add, source, ctx, now, undefined, done);
+  configJobs(add, source, ctx, targets, done);
   const ignored = Object.entries(source.ignored).map(
     ([key, n]) =>
       (key === 'tasks' ? '任务运行记录' : Object.hasOwn(tableNames, key) ? tableNames[key] : key) +
@@ -71,29 +70,37 @@ async function collect(source, ctx, targets, done = {}) {
 // registration, state-owner acquisition, config loading or target access.
 export async function sourcePlan(source) {
   const data = await inventory(sourcePath(source));
-  return [...(await collect(data, { config: {} }, {})).values()].map((job) => job.item);
+  const backup = backupItem(data.root, await backupInventory(data.root), false);
+  const jobs = await collect(data, { config: {} }, {});
+  return [backup, ...Array.from(jobs.values(), (job) => job.item)];
 }
 
 async function restoreLegacyReceipts(done, targets, source) {
-  const memories = done.memories && !done.memoryFiles;
+  const groups = ['memories', 'meetings', 'conversations', 'cards'].filter((id) => done[id] && !done.records?.[id]);
+  const slots = ['chat', 'background'].filter((s) => !done.modelSlots?.[s] && (done['config-' + s] || done['secret-' + s]));
   const schedules = ['task', 'remind'].some((kind) => done['schedules-' + kind] && !done.schedules?.[kind]);
-  if ((!memories && !schedules) || !done.backup?.path) return;
+  if ((!groups.length && !slots.length && !schedules) || !done.backup?.path) return;
   const root = path.join(targets.stateDir, 'backups');
   if (!contains(root, done.backup.path)) return;
   const backup = await safePath(targets.stateDir, path.relative(targets.stateDir, done.backup.path));
   const info = await stat(backup);
   if (!info?.isDirectory()) return;
-  const file = await safePath(backup, 'vivicloud.db');
-  if (!(await stat(file))?.isFile()) return;
-  const config = schedules && await readJson(await safePath(backup, 'config.json'), {});
-  await readDatabase(file, (db) => {
-    const table = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
-    if (memories && table.get('memories'))
-      restoreMemoryReceipt(done, db.prepare('SELECT * FROM memories ORDER BY 1').all(), info.mtimeMs);
-    if (schedules && table.get('schedules'))
-      restoreScheduleReceipt(done, db.prepare('SELECT * FROM schedules ORDER BY 1').all(), config,
-        info.mtimeMs, targets.agentId, digest(source));
-  });
+  const snapshot = await inventory(backup);
+  if (schedules) restoreScheduleReceipt(done, snapshot.data.schedules, snapshot.config,
+    info.mtimeMs, targets.agentId, digest(source));
+  if (!groups.length && !slots.length) return;
+  const jobs = await collect(snapshot, { config: {}, source }, {}, {}, info.mtimeMs);
+  for (const group of groups) {
+    const job = jobs.get(group);
+    if (job?.baseline && job.item.details.revision === done[group])
+      (done.records ??= {})[group] = Object.fromEntries(job.baseline);
+  }
+  for (const slot of slots) {
+    const config = jobs.get('config-' + slot), secret = jobs.get('secret-' + slot);
+    if (config?.modelRef && (done['config-' + slot] === config.item.details.revision ||
+        (secret && done['secret-' + slot] === secret.item.details.revision)))
+      rememberModel(done, slot, config.modelRef, config.item.details.revision);
+  }
 }
 
 async function context(ctx, resolveTargets) {
@@ -107,24 +114,41 @@ async function context(ctx, resolveTargets) {
   const scope = digest([source, targets.workspaceDir, targets.agentDir]);
   const ledger = await safePath(targets.stateDir, 'vivic-migrate/receipts/' + scope + '.json');
   const done = await readJson(ledger, {});
-  // A missing or damaged R1 backup cannot authorize cleanup. Keep the old
-  // aggregate receipt and let the affected preview items explain the gap.
+  // An unreadable old backup cannot establish which individual rows were
+  // imported. Keep the aggregate receipt so the preview reports the gap.
   try { await restoreLegacyReceipts(done, targets, source); } catch {}
   return { source, targets, done, ledger };
 }
 
-async function backupRevision(source) {
+async function backupInventory(source) {
   const files = await walk(source);
-  return digest(
+  const revision = digest(
     files.filter(({ rel }) => !rel.endsWith('-shm')).map(({ rel, info }) => [rel, info.size, info.mtimeMs]),
   );
+  return { revision, skippedRuntimeFiles: files.filter(({ info }) => runtimeFile(info)).map(({ rel }) => rel) };
+}
+
+function backupMessage(message, skipped) {
+  return message + (skipped.length ? '。跳过运行时通信文件：' + skipped.join('、') : '');
+}
+
+function backupItem(source, details, exists) {
+  return {
+    id: 'backup', kind: 'archive', source: path.join(source, 'vivicloud.db'),
+    action: 'archive', applyPhase: 'after-promotion', status: exists ? 'skipped' : 'planned',
+    message: backupMessage(exists ? '这份旧资料已有完整备份' : '先完整备份旧资料，包括原有密钥和附件', details.skippedRuntimeFiles),
+    details,
+  };
 }
 
 function completedItem(item, done, current) {
+  if (current && (item.details.revision !== current.details.revision ||
+      (item.kind !== 'cron' && item.details.targetRevision !== current.details.targetRevision)))
+    return errorItem(item, new MigrationError('来源或目标已变动，请重新预览逐条迁移清单。'));
   // A source receipt cannot certify the contents of a mutable target schedule.
   if (item.kind === 'cron' && !(current?.status === 'skipped' && current.details.revision === item.details.revision))
     return item;
-  if ((current ?? item).details.modelChange || (current ?? item).details.needsRemoval) return item;
+  if ((current ?? item).details.modelChange) return item;
   if (['planned', 'conflict'].includes(item.status) && done[item.id] === item.details.revision)
     return { ...item, status: 'skipped', deferredCompletion: true, reason: item.message + '。已经迁移，跳过。' };
   return item;
@@ -140,20 +164,8 @@ async function hasBackup(targets, done, revision) {
 async function plan(ctx, resolveTargets) {
   const { source, targets, done } = await context(ctx, resolveTargets);
   const jobs = await collect(await inventory(source), { ...ctx, source }, targets, done);
-  const revision = await backupRevision(source);
-  const backupExists = await hasBackup(targets, done, revision);
-  const items = [
-    {
-      id: 'backup',
-      kind: 'archive',
-      source: path.join(source, 'vivicloud.db'),
-      action: 'archive',
-      applyPhase: 'after-promotion',
-      status: backupExists ? 'skipped' : 'planned',
-      message: backupExists ? '这份旧资料已有完整备份' : '先完整备份旧资料，包括原有密钥和附件',
-      details: { revision },
-    },
-  ];
+  const details = await backupInventory(source);
+  const items = [backupItem(source, details, await hasBackup(targets, done, details.revision))];
   for (const { item } of jobs.values()) items.push(completedItem(item, done));
   // The wizard verifies a newly selected chat model before promotion. Credentials
   // and model selection must follow the mandatory durable source backup.
@@ -211,32 +223,35 @@ async function apply(ctx, reviewed, resolveTargets) {
       item.status === 'planned' &&
       (await hasBackup(targets, done, item.details.revision))
     )
-      items.push({ ...item, status: 'skipped', deferredCompletion: true, message: '这份旧资料已有完整备份' });
+      items.push({ ...item, status: 'skipped', deferredCompletion: true,
+        message: backupMessage('这份旧资料已有完整备份', done.backup.skippedRuntimeFiles ?? []) });
     else {
-      if ((item.kind === 'cron' || item.details?.modelChange || item.details?.needsRemoval) &&
+      if ((item.kind === 'cron' || item.details?.modelChange || done.records?.[item.id] ||
+          /^(config|secret)-(chat|background)$/.test(item.id)) &&
           item.status === 'planned' && done[item.id] === item.details.revision)
         currentJobs ??= await collect(await inventory(source), { ...ctx, source }, targets, done);
-      items.push(completedItem(item, done, currentJobs?.get(item.id)?.item));
+      items.push(completedItem(item, done, item.status === 'planned' ? currentJobs?.get(item.id)?.item : undefined));
     }
   }
   if (items.some((i) => i.status === 'planned')) {
     ctx.signal?.throwIfAborted();
     // Required even for --item and --no-backup: the CLI backup covers the
     // OpenClaw target, whereas this snapshot protects the entire Vivic source.
-    const revision = await backupRevision(source);
+    const { revision } = await backupInventory(source);
+    const skippedRuntimeFiles = [];
     try {
-      sourceBackup = await backupSource(source, targets.stateDir);
+      sourceBackup = await backupSource(source, targets.stateDir, skippedRuntimeFiles);
     } catch (error) {
       if (error instanceof MigrationError) throw error;
       fail('完整备份失败，尚未搬入任何资料。请检查源文件和备份目录的可用空间。');
     }
-    done.backup = { revision, path: sourceBackup };
+    done.backup = { revision, path: sourceBackup, skippedRuntimeFiles };
     await saveReceipt();
     const jobs = await collect(await inventory(sourceBackup), { ...ctx, source }, targets, done);
     for (const item of items) {
       ctx.signal?.throwIfAborted();
       if (item.id === 'backup') {
-        results.push({ ...item, status: 'migrated', message: '旧资料已完整备份', target: sourceBackup });
+        results.push({ ...item, status: 'migrated', message: backupMessage('旧资料已完整备份', skippedRuntimeFiles), details: { revision, skippedRuntimeFiles }, target: sourceBackup });
         continue;
       }
       if (item.status !== 'planned') {
@@ -272,7 +287,7 @@ async function apply(ctx, reviewed, resolveTargets) {
     items: results,
     summary: summary(results),
     backupPath: ctx.backupPath,
-    metadata: { ...reviewed.metadata, sourceBackup },
+    metadata: { ...reviewed.metadata, sourceBackup, skippedRuntimeFiles: done.backup?.skippedRuntimeFiles ?? [] },
     reportDir: ctx.reportDir,
   };
   if (ctx.reportDir) {
@@ -287,6 +302,8 @@ async function apply(ctx, reviewed, resolveTargets) {
       '',
       ...results.map((i) => '- ' + (i.reason || i.message)),
       '',
+      ...(!results.some((i) => i.id === 'backup') && done.backup?.skippedRuntimeFiles?.length
+        ? [backupMessage('旧资料备份', done.backup.skippedRuntimeFiles), ''] : []),
       ...reviewed.nextSteps,
       '',
     ];

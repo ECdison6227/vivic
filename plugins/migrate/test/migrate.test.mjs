@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
-import { spawnSync, fork } from 'node:child_process';
+import { spawn, spawnSync, fork } from 'node:child_process';
 import { once } from 'node:events';
+import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fixture, ignored } from '../test-data/fixture.mjs';
-import { buildProvider } from '../lib/provider.js';
-import { fileHash, walk } from '../lib/files.js';
+import { buildProvider, sourcePlan } from '../lib/provider.js';
+import { digest, fileHash, walk } from '../lib/files.js';
 import { inventory } from '../lib/source.js';
 import { spaceJob } from '../lib/space.js';
 import { openCards } from '../../space/lib/cards.js';
@@ -581,9 +583,10 @@ test('限时记忆按原失效时间备份，到期前后都不进入检索', as
   const oldFile = targets.workspaceDir + '/memory/imports/vivicloud/future.md';
   await fs.writeFile(oldFile, legacyText);
   const cleanup = selected(await provider.plan(ctx), 'memories');
-  assert.equal(cleanup.items[0].status, 'planned');
+  assert.equal(cleanup.items[0].status, 'skipped');
+  assert.match(cleanup.items[0].message, /future.*手动移出检索/);
   assert.equal((await provider.apply(ctx, cleanup)).summary.errors, 0);
-  await assert.rejects(fs.stat(oldFile), { code: 'ENOENT' });
+  assert.equal(await fs.readFile(oldFile, 'utf8'), legacyText);
 });
 
 test('重新迁移比较目标任务内容，确认后改期并防止覆盖确认后的编辑', async (t) => {
@@ -666,10 +669,12 @@ test('待办按编号合并清单说明和日期，歧义及冲突原值记入�
 });
 
 for (const legacy of [false, true]) {
-  test(legacy ? '旧整批回执从匹配的备份恢复记忆摘要' : '永久记忆改为限时时按上次写入摘要移出检索，保留用户编辑', async (t) => {
+  test(legacy ? '旧整批回执从匹配的备份恢复逐条记忆版本' : '旧记忆修改、设期限或删除逐条提示，只追加新增记忆', async (t) => {
     const { ctx, provider, targets } = await setup(t);
     const db = await fixture(ctx.source);
-    db.prepare("INSERT INTO memories SELECT 'edited',content,valid_until,kind,updated_at FROM memories WHERE id='permanent'").run();
+    for (const id of ['edited', 'removed']) {
+      db.prepare("INSERT INTO memories SELECT ?,content,valid_until,kind,updated_at FROM memories WHERE id='permanent'").run(id);
+    }
     db.close();
     const apply = async () => provider.apply(ctx, selected(await provider.plan(ctx), 'memories'));
     const first = await apply();
@@ -678,27 +683,60 @@ for (const legacy of [false, true]) {
     const ledger = receipts + '/' + (await fs.readdir(receipts))[0];
     const receipt = JSON.parse(await fs.readFile(ledger));
     const dir = targets.workspaceDir + '/memory/imports/vivicloud';
-    assert(Object.values(receipt.memoryFiles).includes(await fileHash(dir + '/permanent.md')));
+    const original = await fs.readFile(dir + '/permanent.md', 'utf8');
+    assert(receipt.records.memories.permanent);
     if (legacy) {
-      delete receipt.memoryFiles;
+      delete receipt.records;
       await fs.writeFile(ledger, JSON.stringify(receipt));
     }
     const changed = new DatabaseSync(ctx.source + '/vivicloud.db');
     const until = Date.now() + 3600000;
-    try { changed.prepare("UPDATE memories SET valid_until=?, content='旧版后来修改' WHERE valid_until IS NULL").run(until); }
+    try { changed.prepare("UPDATE memories SET valid_until=?, content='旧版后来修改' WHERE valid_until IS NULL").run(until);
+      changed.exec("DELETE FROM memories WHERE id IN ('past','removed'); INSERT INTO memories VALUES ('added','新增记忆',NULL,'fact',123)"); }
     finally { changed.close(); }
     await fs.writeFile(dir + '/edited.md', '用户编辑');
     const preview = selected(await provider.plan(ctx), 'memories');
-    assert.match(preview.items[0].message, /须手动移出检索.*edited/);
+    for (const id of ['permanent', 'edited', 'removed', 'past'])
+      assert(preview.items[0].message.includes('旧版有变动，未同步：' + id), preview.items[0].message);
+    assert.match(preview.items[0].message, /past（已删除/);
     const second = await apply();
-    assert.match(second.items[0].reason, /保留用户编辑.*edited/);
+    assert.equal(second.summary.errors, 0);
     assert.equal(await fs.readFile(dir + '/edited.md', 'utf8'), '用户编辑');
-    await assert.rejects(fs.stat(dir + '/permanent.md'), { code: 'ENOENT' });
+    assert.equal(await fs.readFile(dir + '/permanent.md', 'utf8'), original);
+    assert.match(await fs.readFile(dir + '/removed.md', 'utf8'), /永久记忆/);
+    assert.match(await fs.readFile(dir + '/added.md', 'utf8'), /新增记忆/);
+    const again = selected(await provider.plan({ ...ctx, overwrite: true }), 'memories');
+    assert.equal(again.items[0].status, 'skipped');
+    assert.match(again.items[0].message, /旧版有变动，未同步：past/);
     const backup = new DatabaseSync(second.metadata.sourceBackup + '/vivicloud.db', { readOnly: true });
     try { assert.equal(backup.prepare("SELECT valid_until FROM memories WHERE id='permanent'").get().valid_until, until); }
     finally { backup.close(); }
   });
 }
+
+test('旧备份缺失时仍按旧文件回执识别已删除记忆，来源不明的编号提示手动核对', async (t) => {
+  const { ctx, provider, targets } = await setup(t);
+  (await fixture(ctx.source)).close();
+  const first = selected(await provider.plan(ctx), 'memories');
+  assert.equal((await provider.apply(ctx, first)).summary.errors, 0);
+  const dir = ctx.stateDir + '/vivic-migrate/receipts';
+  const ledger = path.join(dir, (await fs.readdir(dir))[0]);
+  const done = JSON.parse(await fs.readFile(ledger));
+  const file = targets.workspaceDir + '/memory/imports/vivicloud/permanent.md';
+  done.memoryFiles = { [digest('permanent')]: await fileHash(file) };
+  delete done.records;
+  done.backup.path += '-missing';
+  await fs.writeFile(ledger, JSON.stringify(done));
+  const db = new DatabaseSync(ctx.source + '/vivicloud.db');
+  try {
+    db.exec("DELETE FROM memories WHERE id='permanent'; INSERT INTO memories VALUES ('unverified','待核实',NULL,'fact',123)");
+  } finally { db.close(); }
+  const second = selected(await provider.plan(ctx), 'memories');
+  assert.equal(second.items[0].status, 'skipped');
+  assert.match(second.items[0].message, /旧版有变动，未同步：permanent（已删除/);
+  assert.match(second.items[0].message, /unverified：旧回执无法核实是否新增，仅备份/);
+  assert.equal(await fileHash(file), done.memoryFiles[digest('permanent')]);
+});
 
 test('预览逐项检查大屏接口，缺转换函数时报告升级并保留卡片', async (t) => {
   const { ctx } = await setup(t);
@@ -738,3 +776,113 @@ test('附件原件缺失时逐项列出，仅将原件齐全的登记和文件�
   assert.deepEqual(JSON.parse(await fs.readFile(targets.workspaceDir + '/vivic-archive/attachments.json')).map((r) => r.id), ['att']);
   assert.equal(await fs.readFile(result.metadata.sourceBackup + '/attachments/lost.thumb', 'utf8'), '仅存缩略图');
 });
+
+test('附件仅复制可见消息登记的原件和衍生文件，清理残留仅备份', async (t) => {
+  const { ctx, provider, targets } = await setup(t);
+  const db = await fixture(ctx.source);
+  db.exec("INSERT INTO attachments VALUES('gone','项目附件','m'),('draft','未绑定',NULL),('unknown','消息缺失','no-message'); DELETE FROM attachments WHERE id='gone'");
+  db.close();
+  for (const id of ['gone', 'draft', 'unknown', 'att']) {
+    for (const suffix of ['', '.thumb', '.txt']) await fs.writeFile(ctx.source + '/attachments/' + id + suffix, id);
+  }
+  await fs.mkdir(ctx.source + '/attachments/private');
+  await fs.writeFile(ctx.source + '/attachments/private/leftover', '残留');
+  const plan = selected(await provider.plan(ctx), 'attachments');
+  assert.match(plan.items[0].message, /10 个文件没有合格登记或可确认的归属，仅备份/);
+  const result = await provider.apply(ctx, plan);
+  assert.equal(result.summary.errors, 0);
+  assert.deepEqual(await fs.readdir(targets.workspaceDir + '/attachments'), ['att', 'att.thumb', 'att.txt']);
+  assert.equal(await fs.readFile(result.metadata.sourceBackup + '/attachments/gone.txt', 'utf8'), 'gone');
+});
+
+test('对话和会议的后续完成与删除逐条列为未同步，新增消息仍可追加', async (t) => {
+  const { ctx, provider, targets } = await setup(t);
+  const db = await fixture(ctx.source);
+  db.exec("ALTER TABLE messages ADD COLUMN status TEXT; UPDATE messages SET status='streaming' WHERE id='n'; ALTER TABLE meetings ADD COLUMN status TEXT; UPDATE meetings SET status='recording'");
+  db.close();
+  const workspace = targets.workspaceDir;
+  async function migrate() {
+    return provider.apply(ctx, selected(await provider.plan(ctx), 'conversations', 'meetings'));
+  }
+  assert.equal((await migrate()).summary.errors, 0);
+  const reader = () => fs.readFile(workspace + '/vivic-archive/meetings.json','utf8');
+  const firstMeeting = JSON.parse(await reader())[0];
+  const file = new DatabaseSync(ctx.source + '/vivicloud.db');
+  try {
+    file.exec("UPDATE messages SET content='最终回复', status='done' WHERE id='n'; DELETE FROM messages WHERE id='m'; UPDATE threads SET summary='最终摘要' WHERE id='main'; DELETE FROM threads WHERE id='empty'; UPDATE meetings SET status='done', segments='完整会议'; INSERT INTO meetings VALUES('new-meeting','新会议','done')");
+    file.prepare("INSERT INTO messages SELECT 'new-message',thread_id,role,'追加的消息',meta,created_at,status FROM messages WHERE id='n'").run();
+  } finally { file.close(); }
+  const plan = await provider.plan({ ...ctx, overwrite: true });
+  const conversations = selected(plan, 'conversations').items[0].message;
+  for (const id of ['对话 main','对话 empty','消息 m','消息 n']) assert(conversations.includes('旧版有变动，未同步：' + id));
+  assert.match(selected(plan, 'meetings').items[0].message, /旧版有变动，未同步：meet.*手动/);
+  assert.equal((await migrate()).summary.errors, 0);
+  assert.deepEqual(JSON.parse(await reader()), [firstMeeting, {id:'new-meeting',segments:'新会议',status:'done'}]);
+  const archive = workspace + '/memory/vivic-archive';
+  const text = (await Promise.all((await fs.readdir(archive)).map((name) => fs.readFile(archive + '/' + name,'utf8')))).join('\n');
+  assert.match(text, /回复内容/);
+  assert.match(text, /追加的消息/);
+  assert.doesNotMatch(text, /最终回复|最终摘要/);
+  const again = await migrate();
+  assert.equal(again.summary.migrated, 0);
+  assert.match(again.items[0].message, /旧版有变动，未同步/);
+});
+
+test('整包备份记录并跳过 Unix 套接字和命名管道，保留服务状态', { skip: process.platform === 'win32' }, async (t) => {
+  const { ctx, provider } = await setup(t);
+  (await fixture(ctx.source)).close();
+  // The relative IPC name stays within sockaddr_un's length limit.
+  const socketFile = path.join(ctx.source, 'tailscaled.sock');
+  const child = spawn(process.execPath, ['-e', `
+    const server = require('node:net').createServer();
+    server.on('error', e => process.send(e.code));
+    process.on('disconnect', () => server.close());
+    server.listen('tailscaled.sock', () => process.send('ready'));
+  `], { cwd: ctx.source, stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  t.after(async () => {
+    if (child.connected) {
+      const closed = once(child, 'exit');
+      child.disconnect();
+      await closed;
+    }
+  });
+  const [status] = await once(child, 'message');
+  if (status !== 'ready') {
+    // A restricted sandbox may forbid local IPC. Model only this stat result.
+    assert(['EPERM', 'EACCES'].includes(status), status);
+    await fs.writeFile(socketFile, '');
+    const lstat = fs.lstat;
+    const socketStat = t.mock.method(fs.default, 'lstat', async (file, ...options) => {
+      const info = await lstat(file, ...options);
+      if (file === socketFile) info.mode = constants.S_IFSOCK | 0o600;
+      return info;
+    });
+    syncBuiltinESMExports();
+    t.after(() => { socketStat.mock.restore(); syncBuiltinESMExports(); });
+  }
+  assert((await fs.lstat(socketFile)).isSocket());
+  assert.equal(spawnSync('mkfifo', ['control.pipe'], { cwd: ctx.source }).status, 0);
+  await fs.writeFile(ctx.source + '/tailscaled.state', '持久状态');
+  await fs.writeFile(ctx.source + '/normal.sock', '普通文件');
+  const plan = await provider.plan(ctx);
+  const backup = selected(plan, 'backup').items[0];
+  assert.match(backup.message, /跳过运行时通信文件.*control.pipe.*tailscaled.sock/);
+  assert.equal((await sourcePlan(ctx.source))[0].message, backup.message);
+  const result = await provider.apply(ctx, selected(plan, 'backup', 'memories'));
+  assert.equal(result.summary.errors, 0);
+  assert.deepEqual(result.metadata.skippedRuntimeFiles, ['control.pipe','tailscaled.sock']);
+  assert.equal(await fs.readFile(result.metadata.sourceBackup + '/tailscaled.state','utf8'), '持久状态');
+  assert.equal(await fs.readFile(result.metadata.sourceBackup + '/normal.sock','utf8'), '普通文件');
+  for (const rel of result.metadata.skippedRuntimeFiles)
+    await assert.rejects(fs.lstat(result.metadata.sourceBackup + '/' + rel), {code:'ENOENT'});
+  const receipts = ctx.stateDir + '/vivic-migrate/receipts';
+  const done = JSON.parse(await fs.readFile(receipts + '/' + (await fs.readdir(receipts))[0]));
+  assert.deepEqual(done.backup.skippedRuntimeFiles, result.metadata.skippedRuntimeFiles);
+});
+
+for (const [name, scenario] of [
+  ['定时任务只允许读取工具，外发和写操作须重新授权', 'read-only'],
+  ['模型重迁按型号追加服务配置，跳过密钥及确认覆盖均保留当前选择', 'model-switch'],
+  ['已导入卡片的勾选、编辑和删除逐张提示，仅新增卡片写入大屏', 'card-changes'],
+  ['单卡超限或格式错误按编号仅备份，其余卡片和记忆继续迁入', 'card-errors'],
+]) test(name, async (t) => { await runHost(t, scenario); });
