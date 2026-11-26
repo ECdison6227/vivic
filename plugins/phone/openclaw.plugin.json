@@ -1,0 +1,34 @@
+{
+  "id": "vivic-phone",
+  "name": "Vivic 虚拟平板",
+  "description": "在用户和助手之间交接专用虚拟平板",
+  "activation": {
+    "onStartup": true
+  },
+  "contracts": {
+    "gatewayMethodDispatch": [
+      "authenticated-request"
+    ],
+    "tools": [
+      "vivic_phone_task",
+      "vivic_tablet"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "debugSnapshots": {
+        "type": "boolean",
+        "default": false,
+        "description": "仅供本机开发联验，在接管或停看时保存节点原始快照"
+      },
+      "idleMinutes": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1440,
+        "default": 15
+      }
+    }
+  }
+}
