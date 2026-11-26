@@ -2,6 +2,14 @@
 
 插件 `vivic-phone`（包名 `@vivic/openclaw-phone`）注册顶层操作工具 **`vivic_tablet`**。它通过原版网关向已配对的安卓 App 派发 `mobile.ui.observe` 和 `mobile.ui.act`。内置 computer 面向桌面。任务工具 `vivic_phone_task` 负责计划、人工介入和收尾。客户端使用 `vivic.phone.*` 查看进度和接管。[客户端协议](../../docs/phone-protocol.md)
 
+## 安卓客户端接入
+
+首次连接或重连时，调用 `vivic.phone.status({})`，从 `tasks` 取得有权查看的进行中任务。每项仅含 `taskId`、`sessionKey`、`phase`、`owner`、`intent`。没有任务或确认没有原任务权限时列表为空。权限暂时无法核验时，两种查询均返回 `UNAVAILABLE` 和 `retryable:true`，客户端保留任务入口并稍后重试。打开任务后带原 `sessionKey` 查询详情或订阅；服务仍由网关核验原会话写权限和 `vivic_phone_task` 工具权限。进度订阅遇到权限刷新时跳过本次事件，恢复后继续推送；连接断开或明确撤权后结束订阅。
+
+收到待启用状态时，按 `activation.canConfirm` 决定是否显示确认按钮。等待人工介入时优先展示 `intervention.prompt`，例如「请你自己按『确认付款』」。具体提示要求规范化后的完整按钮文案与白名单操作名一致，最多 20 字。同屏有「取消发送」和「发送」时，前者显示通用提示，后者显示「请你自己按『发送』」。含金额、其他文字或相互矛盾的标签也使用通用提示。收件人、表单内容、用途不明的控件和过期引用统一提示「请打开画面，亲自完成最后一步」。从已填写表单返回时提示「返回可能丢失或保存草稿，请你自己决定」。登录与凭据提示使用固定文案。
+
+接管返回的 `privatePath` 相对网关根路径，客户端应先加上自己的 `contextPath`。例如部署前缀为 `/gateway` 时，独占请求地址为 `/gateway/vivic-phone/private`。按错误 `code` 处理清除画面、重新取帧、等待设备、重新接管和管理员确认等情况。网关和私有接口均提供中文 `message`，私有接口同时保留原有 `error` 字符串。完整错误码和请求示例见上方客户端协议。
+
 ## 安装
 
 在插件目录运行 `openclaw plugins install .`。在目标网关配置中合并以下设置，保留该插件已有配置。

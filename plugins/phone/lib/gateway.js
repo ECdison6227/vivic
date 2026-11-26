@@ -1,52 +1,70 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { gatewayOwner, resolveOwner } from './activation.js';
 import { dispatchGatewayMethod } from 'openclaw/plugin-sdk/gateway-method-runtime';
 import { eligible, validId } from './enrollment.js';
 import { scheduleAccepted } from './background.js';
 import { newWakeRunId, PhoneError, requirePhone } from './control.js';
-import { readJson, safeError, sendJson } from './transport.js';
+import { clientError, readJson, sendError, sendJson } from './transport.js';
 
 const resumeInstruction = '请直接调用顶层工具 vivic_tablet，用 observe 观察新画面后继续执行。';
+const sessionPolicy = { scope: 'operator.write', sessionAccess: { mode: 'write', requiredTool: 'vivic_phone_task' } };
+const privatePath = '/vivic-phone/private';
 
 function isAdmin(client) {
   const scopes = client?.connect?.scopes;
   return Array.isArray(scopes) && scopes.includes('operator.admin');
+}
+function forViewer(result, client) {
+  return result?.activation ? { ...result, activation: { ...result.activation, canConfirm: isAdmin(client) } } : result;
+}
+
+function statusError(cause) {
+  if (cause instanceof PhoneError) return clientError(cause);
+  // The router returns an error envelope; a retained session grant throws
+  // the same envelope on .error when its membership check is pending or revoked.
+  const error = cause?.error ?? cause;
+  const code = error?.gatewayCode ?? error?.code;
+  if (code === 'FORBIDDEN' || error?.details?.code === 'MISSING_SCOPE')
+    return { code: 'FORBIDDEN', message: '当前连接无权查询原会话的虚拟平板任务' };
+  if (code === 'INVALID_REQUEST' && !error.retryable)
+    return { code, message: '原会话的状态查询参数无效' };
+  return { code: 'UNAVAILABLE', message: '暂时无法核验原会话权限，请稍后重试', retryable: true };
 }
 
 function gatewaySender(client) {
   const internal = client?.internal;
   requirePhone(client?.connId && client.connect?.role === 'operator' && internal?.authenticatedOperator === true &&
     !client.invalidated && !client.connectionSignal?.aborted && !internal.syntheticClient && !internal.agentRuntimeIdentity &&
-    !internal.agentToolCaller && !internal.operatorRunAuthority, '需要原对话的已认证用户连接');
+    !internal.agentToolCaller && !internal.operatorRunAuthority, '需要原对话的已认证用户连接', 'FORBIDDEN');
   const profile = client.authenticatedUserProfile?.profileId;
-  requirePhone(typeof profile === 'string' && profile.trim(), '无法核验所有者账户');
+  requirePhone(typeof profile === 'string' && profile.trim(), '无法核验所有者账户', 'FORBIDDEN');
   const actor = internal.operatorRoleActor;
   // Stock shared-token connections can have neither a named role actor nor a paired operator device.
   const shared = profile === gatewayOwner;
   requirePhone(!actor || actor.kind === 'system' || !shared && actor.kind === 'operator' && actor.profileId === profile,
-    '网关连接与已认证账户不匹配');
+    '网关连接与已认证账户不匹配', 'FORBIDDEN');
   return { requesterSenderId: profile, senderIsOwner: shared || isAdmin(client) };
 }
 
 export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod) {
   let lease, scheduler, serviceRpc;
   const watchers = new Map();
-  function subscribe(req, enabled) {
-    const { client, context, sessionAccessAuthority: authority } = req;
+  function subscribe({ client, context }, enabled, target, auth) {
     watchers.get(client.connId)?.close();
     if (!enabled) return;
     requirePhone(client.connectionSignal && typeof context?.broadcastToConnIds === 'function', '此连接无法订阅进度');
-    const conn = client.connId, auth = authority.retain(), connection = client.connectionSignal;
-    const target = authority.target;
+    const conn = client.connId, connection = client.connectionSignal;
     const watch = {
       push(t, event, status) {
         if (t.sessionId !== target.sessionId || t.sessionKey !== target.sessionKey) return;
+        requirePhone(!connection.aborted && !auth.signal.aborted, '订阅连接或授权已失效', 'FORBIDDEN');
+        requirePhone(resolveOwner(t.ownerId, gatewaySender(client)), '当前账户无权访问原任务', 'FORBIDDEN');
         auth.assertCurrent();
-        requirePhone(!connection.aborted && !auth.signal.aborted);
-        requirePhone(resolveOwner(t.ownerId, gatewaySender(client)), '当前账户无权访问原任务');
-        context.broadcastToConnIds('vivic.phone.progress', { ...event, ...status,
+        context.broadcastToConnIds('vivic.phone.progress', { ...event, ...forViewer(status, client),
           ...(t.finalFrame && { finalSnapshot: t.finalFrame }) }, new Set([conn]));
       },
       close() {
+        if (watchers.get(conn) !== watch) return;
         watchers.delete(conn);
         auth.signal.removeEventListener('abort', watch.close);
         connection.removeEventListener('abort', watch.close);
@@ -66,40 +84,93 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     l.auth.release();
     getPhone()?.disconnect(l.conn);
   }
+  function checkViewer(req, phone, auth) {
+    requirePhone(auth && req.hasCurrentClientAuthority?.() !== false, '需要原对话的已认证用户连接', 'FORBIDDEN');
+    const sender = gatewaySender(req.client);
+    requirePhone(resolveOwner(phone?.activation.ownerId ?? phone?.task?.ownerId, sender), '当前账户无权访问本网关所有者的平板', 'FORBIDDEN');
+    auth.assertCurrent();
+    return sender;
+  }
   function method(name, handler) {
     api.registerGatewayMethod('vivic.phone.' + name, async req => {
       const { client, params, respond, sessionAccessAuthority: auth } = req;
       try {
         const phone = getPhone();
         const check = () => {
-          requirePhone(auth && req.hasCurrentClientAuthority?.() !== false, '需要原对话的已认证用户连接');
-          const sender = gatewaySender(client);
-          requirePhone(resolveOwner(phone?.activation.ownerId ?? phone?.task?.ownerId, sender), '当前账户无权访问本网关所有者的平板');
-          if (name === 'confirmActivation') requirePhone(isAdmin(client), '首次启用虚拟平板需要管理员权限');
-          auth.assertCurrent();
+          const sender = checkViewer(req, phone, auth);
+          if (name === 'confirmActivation') requirePhone(isAdmin(client), '首次启用虚拟平板需要管理员权限', 'ADMIN_REQUIRED');
           return sender;
         };
         const sender = check();
-        requirePhone(phone, '虚拟平板服务未连接');
+        requirePhone(phone, '虚拟平板服务未连接', 'SERVICE_UNAVAILABLE');
         requirePhone(params && !Array.isArray(params) && typeof params === 'object');
-        if (name === 'status' && !params.taskId) {
-          if (typeof params.subscribe === 'boolean') subscribe(req, params.subscribe);
-          return respond(true, phone.latestStatus(auth.target, sender));
-        }
         requirePhone(typeof params.taskId === 'string', '请指定原任务');
         const t = phone.find(auth.target, params.taskId, false);
-        requirePhone(resolveOwner(t.ownerId, sender), '当前账户无权访问原任务');
-        if (name === 'status' && typeof params.subscribe === 'boolean') subscribe(req, params.subscribe);
+        requirePhone(resolveOwner(t.ownerId, sender), '当前账户无权访问原任务', 'FORBIDDEN');
         const result = await handler(phone, t, params, { auth, client, sender, conn: client.connId, connection: client.connectionSignal, check });
         check();
-        respond(true, result);
-      } catch (e) { respond(false, undefined, { code: 'INVALID_REQUEST', message: safeError(e) }); }
-    }, { scope: 'operator.write', sessionAccess: { mode: 'write', requiredTool: 'vivic_phone_task' } });
+        respond(true, forViewer(result, client));
+      } catch (e) { respond(false, undefined, clientError(e)); }
+    }, sessionPolicy);
   }
   const active = (phone, t, p) => {
-    requirePhone(p.taskId === t.id && t === phone.task && t.phase === 'running', '任务入口已失效');
+    requirePhone(p.taskId === t.id && t === phone.task && t.phase === 'running', '任务入口已失效', 'TASK_NOT_ACTIVE');
   };
-  method('status', (phone, t) => phone.status(t));
+  // The host requires a sessionKey before it invokes a method with sessionAccess.
+  // Ask the same router for the candidate's authority, bound to the original human request.
+  const statusRead = new AsyncLocalStorage();
+  api.registerGatewayMethod('vivic.phone.statusAccess', ({ client, sessionAccessAuthority: auth, respond }) => {
+    try {
+      const read = statusRead.getStore();
+      requirePhone(read && !read.closed && client?.connId === read.conn && auth?.target.sessionKey === read.sessionKey,
+        '需要原对话的状态查询', 'FORBIDDEN');
+      read.target = auth.target;
+      read.grant = auth.retain();
+      respond(true, {});
+    } catch (e) { respond(false, undefined, statusError(e)); }
+  }, sessionPolicy);
+  api.registerGatewayMethod('vivic.phone.status', async req => {
+    const { client, params = {}, respond } = req;
+    const discover = params?.sessionKey === undefined;
+    const read = { conn: client?.connId };
+    try {
+      requirePhone(params && typeof params === 'object' && !Array.isArray(params));
+      const caller = gatewaySender(client);
+      const phone = getPhone();
+      requirePhone(phone, '虚拟平板服务未连接', 'SERVICE_UNAVAILABLE');
+      const candidate = phone.task;
+      if (discover && (!phone.hasOpenTask || !resolveOwner(candidate.ownerId, caller))) return respond(true, { tasks: [] });
+      read.sessionKey = discover ? candidate.sessionKey : params.sessionKey;
+      const reply = await statusRead.run(read,
+        () => dispatch('vivic.phone.statusAccess', { ...params, sessionKey: read.sessionKey }));
+      if (!reply.ok || !read.grant) throw reply.error ?? new Error('未取得会话授权');
+      const sender = checkViewer(req, phone, read.grant);
+      requirePhone(getPhone() === phone, '虚拟平板服务已停止', 'SERVICE_UNAVAILABLE');
+      if (discover) {
+        const t = candidate;
+        const visible = phone.hasOpenTask && phone.task === t && t.sessionId === read.target.sessionId && resolveOwner(t.ownerId, sender);
+        return respond(true, { tasks: visible ? [{ taskId: t.id, sessionKey: t.sessionKey, phase: t.phase, owner: t.owner, intent: t.intent }] : [] });
+      }
+      let result;
+      if (params.taskId) {
+        const t = phone.find(read.target, params.taskId, false);
+        requirePhone(resolveOwner(t.ownerId, sender), '当前账户无权访问原任务', 'FORBIDDEN');
+        result = phone.status(t);
+      } else result = phone.latestStatus(read.target, sender);
+      if (typeof params.subscribe === 'boolean') {
+        subscribe(req, params.subscribe, read.target, read.grant);
+        if (params.subscribe) delete read.grant; // The watcher now owns the retained grant.
+      }
+      respond(true, forViewer(result, client));
+    } catch (e) {
+      const error = statusError(e);
+      if (discover && error.code === 'FORBIDDEN') return respond(true, { tasks: [] });
+      respond(false, undefined, error);
+    } finally {
+      read.closed = true;
+      read.grant?.release();
+    }
+  }, { scope: 'operator.read' });
   async function notify(phone, t, notice, message, rpc, guard, retain) {
     // Retrying a transport failure may repeat an acknowledgement, never the device action or the turn.
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -122,7 +193,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     }
   }
   method('confirmActivation', (phone, t, p, c) => {
-    requirePhone(scheduler && serviceRpc, '虚拟平板后台服务未就绪');
+    requirePhone(scheduler && serviceRpc, '虚拟平板后台服务未就绪', 'SERVICE_UNAVAILABLE');
     const begin = phone.acceptActivation(t, p.accepted, p.version, resolveOwner(undefined, c.sender));
     const startup = t.startup;
     if (!begin && (t.phase !== 'running' || startup.sent || startup.work)) return phone.status(t);
@@ -132,7 +203,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     startup.work = scheduleAccepted(scheduler, t.life.signal, c.auth, serviceRpc, true, async (rpc, check, signal, retain) => {
       const guard = () => {
         check();
-        requirePhone(phone.task === t && t.startup === startup, '启用请求已失效');
+        requirePhone(phone.task === t && t.startup === startup, '启用请求已失效', 'TASK_NOT_ACTIVE');
       };
       signal.addEventListener('abort', revoked, { once: true });
       try {
@@ -161,7 +232,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
   });
   method('frame', (phone, t, p, c) => {
     if (t.phase === 'completed') {
-      requirePhone(t.finalFrame, '任务已完成，最后截图不可用，请查看完成摘要');
+      requirePhone(t.finalFrame, '任务已完成，最后截图不可用，请查看完成摘要', 'FRAME_HIDDEN');
       return t.finalFrame;
     }
     active(phone, t, p);
@@ -186,7 +257,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     // The lease revokes agent access immediately. Private frame/input retain the
     // same exclusive gate and will report busy until the already-dispatched step settles.
     phone.checkController(token);
-    return { ...phone.status(), token, privatePath: '/vivic-phone/private', ...(phone.busy && { controlPending: true }) };
+    return { ...phone.status(), token, privatePath, ...(phone.busy && { controlPending: true }) };
   });
 
   async function wake(phone, t, notice, message, rpc, retain) {
@@ -211,7 +282,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     active(phone, t, p);
     if (!(t.resume?.conn === c.conn && t.resume.id === p.interventionId && t.resume.intervention === intervention &&
         t.resume.epoch === phone.epoch)) {
-      requirePhone((t.owner === 'waiting_user') === intervention, '控制状态不匹配');
+      requirePhone((t.owner === 'waiting_user') === intervention, '控制状态不匹配', 'TAKEOVER_EXPIRED');
       phone.release(c.conn, p.interventionId, p.safeToResume);
       drop();
       t.resume = { conn: c.conn, id: p.interventionId, intervention, epoch: phone.epoch, key: newWakeRunId() };
@@ -221,7 +292,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
       const current = () => phone.task === t && t.resume === receipt && phone.epoch === receipt.epoch;
       receipt.work = scheduleAccepted(scheduler, t.life.signal, c.auth, serviceRpc, false, (rpc, check, _signal, retain) =>
         notify(phone, t, receipt, '用户已交还虚拟平板。请查询任务 ' + t.id + '，观察画面核实用户操作的结果，再继续或收尾。' + resumeInstruction, rpc, () => {
-          check(); requirePhone(current(), '交还入口已失效');
+          check(); requirePhone(current(), '交还入口已失效', 'TAKEOVER_EXPIRED');
         }, retain)).catch(() => {
           if (current()) {
             t.notificationError = '交还已生效，原对话通知未送达，可重试交还请求';
@@ -237,7 +308,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     requirePhone(p.taskId === t.id);
     const phase = cancel ? 'cancelled' : 'stopped';
     if (t.phase !== phase) {
-      requirePhone(t === phone.task && phone.hasOpenTask, '任务入口已失效');
+      requirePhone(t === phone.task && phone.hasOpenTask, '任务入口已失效', 'TASK_NOT_ACTIVE');
       if (cancel) {
         const result = phone.cancelTask(c.conn, p.challenge);
         if (result.confirmationRequired) return result;
@@ -266,33 +337,34 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
   method('stop', (phone, t, p, c) => terminate(phone, t, p, c, false));
   method('cancel', (phone, t, p, c) => terminate(phone, t, p, c, true));
 
-  api.registerHttpRoute({ path: '/vivic-phone/private', match: 'exact', auth: 'plugin',
+  api.registerHttpRoute({ path: privatePath, match: 'exact', auth: 'plugin',
     async handler(req, res) {
       try {
         const loopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket?.remoteAddress);
-        requirePhone(req.socket?.encrypted || loopback, '独占画面需要加密连接');
+        requirePhone(req.socket?.encrypted || loopback, '独占画面需要加密连接', 'FORBIDDEN');
         if (req.headers.origin) {
           const origin = new URL(req.headers.origin);
-          requirePhone(origin.protocol === 'https:' || loopback && ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname), '独占画面需要安全来源');
+          requirePhone(origin.protocol === 'https:' || loopback && ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname), '独占画面需要安全来源', 'FORBIDDEN');
         }
         const l = lease;
         const phone = getPhone();
         // The bearer comes only from the authenticated, session-bound takeover response.
         const check = () => {
           requirePhone(!res.destroyed && l && l === lease && !l.connection?.aborted &&
-            !l.auth.signal.aborted && req.headers.authorization === 'Bearer ' + l.token, '独占入口已失效');
+            !l.auth.signal.aborted && req.headers.authorization === 'Bearer ' + l.token, '独占入口已失效', 'TAKEOVER_EXPIRED');
           l.auth.assertCurrent();
           phone.checkController(l.token);
-          requirePhone(resolveOwner(phone.task.ownerId, gatewaySender(l.client)), '当前账户无权访问原任务');
+          requirePhone(resolveOwner(phone.task.ownerId, gatewaySender(l.client)), '当前账户无权访问原任务', 'FORBIDDEN');
         };
         check();
         requirePhone(req.method === 'POST' && req.headers['content-type']?.split(';')[0] === 'application/json');
         const p = await readJson(req);
         check();
+        requirePhone(p && typeof p === 'object' && !Array.isArray(p));
         const result = p.action === 'frame' ? await phone.privateFrame(l.token, check) : await phone.privateInput(l.token, p, check);
         check();
         sendJson(res, 200, result);
-      } catch (e) { if (!res.destroyed) sendJson(res, 409, { error: safeError(e) }); }
+      } catch (e) { if (!res.destroyed) sendError(res, e); }
       return true;
     } });
   return {
@@ -301,7 +373,8 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     progress(phone, event) {
       const t = phone.task, status = phone.status(t);
       for (const watch of watchers.values()) {
-        try { watch.push(t, event, status); } catch { watch.close(); }
+        try { watch.push(t, event, status); }
+        catch (e) { if (statusError(e).code === 'FORBIDDEN') watch.close(); }
       }
     },
     close() {

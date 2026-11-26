@@ -79,6 +79,33 @@ const label = (text, ref, parentRef) => node(text, { ref, parentRef, role: 'text
 const field = (text, extra = {}) => node(text, { ref: 'field', role: 'text_field', bounds: [0,90,80,150],
   flags: { enabled: true, editable: true }, actions: ['set_text'], ...extra });
 
+test('介入提示只引用规范化后完整一致的白名单按钮文案', () => {
+  const button = (s, action = activate) => pressInstruction(action, s, actionFinding(action, s)).prompt;
+  for (const name of ['发送', '确认发送', '付款', '确认付款', '立即支付', '支付', '提交', '确认提交', '删除', '确认删除',
+    '下单', '提交订单', '确认', 'Send', 'Pay', 'Submit', 'Delete', 'Confirm'])
+    assert.equal(button(page(node(name))), '请你自己按『' + name + '』');
+  assert.equal(button(page(node(null, { contentDescription: '  Ｐａｙ   Ｎｏｗ  ' })), tap), '请你自己按『Pay Now』');
+  const clippedLabel = { ...label('发送', 'caption', 'button'), bounds: [0, 0, 0, 0] };
+  assert.equal(button(page(node(null, { viewId: 'mail:id/send' }), clippedLabel), tap), '请打开画面，亲自完成最后一步');
+  assert.equal(button(page(node(''), label('继续', 'title', 'button'), field('保密草稿'))), '请你自己按『继续』');
+  for (const s of [
+    page(node('确认付款 ¥ 123.45')), page(node('向测试收款人付款'), field('测试收款人')),
+    page(node('Pay Alice', { contentDescription: 'Pay' })), page(node('发送', { contentDescription: '取消发送' })),
+    page(node(''), label('取消', 'prefix', 'button'), label('发送', 'verb', 'button')),
+    page(node('发送'), label('否', 'note', 'button')), page(node('取消发送'), field('取消')),
+    page(node('不要付款')), page(node('是否确认')), page(node('撤销提交')), page(node('Send later')), page(node('Delete!')),
+    page(node('不返回', { viewId: 'notes:id/back' }), field('草稿')),
+    page(node('', { viewId: 'app:id/btnDelete' })), page(node('临时密码：SecretPass')),
+    page(node('草稿内容'), field('草稿内容')), page(node(''), field('确认付款', { parentRef: 'button' })),
+    page(node('动态码 ABCD')), page(node(''), label('隐藏', 'caption', 'unrelated')),
+    page(node('张晓岚'), field('草稿')), page(node(null, { contentDescription: 'Alice Smith' })),
+    page(node('预约保密草稿', { viewId: 'app:id/primary' }), field('保密草稿')),
+    page(node('检查本次预订的全部选项并再次核对预约地点和时间'), field('草稿')),
+    page(node('设置')), page(node('确认付款'), field('确认付款')),
+    page(node('Pay', { viewId: 'app:id/recipientChip' })), page(node('收件人：提交')),
+  ]) assert.equal(button(s), '请打开画面，亲自完成最后一步');
+});
+
 test('语义激活选最近可点击祖先，裁剪的文字仍参与按钮与弹窗判定', () => {
   const row = node(null, { ref:'row', parentRef:'button' });
   const title = { ...label('关于平板电脑','n93','layout'), bounds:[192,2545,592,1536] };
@@ -93,7 +120,7 @@ test('语义激活选最近可点击祖先，裁剪的文字仍参与按钮与�
   assert.equal(actionFinding(action,s), undefined);
   title.text = '确认支付';
   assert.equal(actionFinding(action,s).rule, 'manual_button');
-  assert.match(pressInstruction(action,s), /自己按「确认支付」/);
+  assert.match(pressInstruction(action,s).current, /自己按「确认支付」/);
   title.text = '继续';
   s.nodes.push(field('草稿'));
   assert.equal(actionFinding(action,s).rule, 'filled_form_primary');
@@ -127,8 +154,8 @@ test('判断当前按钮及其文字子节点，普通页面其他操作不影�
     }
   }
   assert.equal(actionFinding(activate, page(node('展开'), node('删除', { parentRef: 'button', ref:'delete' }))), undefined);
-  assert.match(pressInstruction(activate, page(node('Pay Alice'))), /自己按「Pay」/);
-  assert.match(pressInstruction(activate, page(node('', { contentDescription: '确认支付' }))), /自己按「确认支付」/);
+  assert.doesNotMatch(pressInstruction(activate, page(node('Pay Alice'))).current, /Pay|Alice/);
+  assert.match(pressInstruction(activate, page(node('', { contentDescription: '确认支付' }))).current, /自己按「确认支付」/);
 });
 
 test('独立控件或所属图标的危险资源名触发人工，包名和其他按钮的标识不影响导航', () => {
@@ -137,7 +164,7 @@ test('独立控件或所属图标的危险资源名触发人工，包名和其�
     for (const s of [page(node(null,{ viewId:'notes.app:id/' + id })), page(node(null),icon(id))]) {
       for (const action of [tap,activate]) {
         assert.equal(actionFinding(action,s)?.rule,'manual_button',id);
-        assert.match(pressInstruction(action,s),/控件标识.*自己按/);
+        assert.match(pressInstruction(action,s).current, /自己按画面提示完成/);
       }
     }
   }

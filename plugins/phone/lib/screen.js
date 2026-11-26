@@ -408,6 +408,37 @@ function controlNodes(target, s, action) {
   const scope = subtree(s.nodes, target, true);
   return action.type === 'activate' ? scope : scope.filter(visible);
 }
+// Detection also checks fragments and resource IDs. Naming a button to the user
+// requires one unambiguous, complete caption from the button itself.
+const manualButtonNames = new Set([
+  '发送', '确认发送', '立即发送', '发送消息', '发送邮件', '发送评论', '发布', '发布消息', '发布评论', '发表评论',
+  '支付', '立即支付', '确认支付', '付款', '立即付款', '确认付款', '购买', '立即购买', '确认购买',
+  '下单', '立即下单', '确认下单', '订购', '立即订购', '确认订购', '确认订单', '转账', '转帐', '确认转账', '确认转帐',
+  '提交', '确认提交', '立即提交', '提交订单', '提交表单', '提交申请', '提交评论', '分享', '发帖', '评论', '寄出',
+  '删除', '确认删除', '清除', '重置', '卸载', '恢复出厂', '恢复出厂设置', '注销', '格式化', '停用',
+  'send', 'send message', 'send email', 'confirm send', 'pay', 'pay now', 'payment', 'confirm payment',
+  'buy', 'buy now', 'purchase', 'checkout', 'check out', 'place order', 'place an order', 'place the order',
+  'order now', 'transfer', 'subscribe', 'submit', 'submit order', 'submit form', 'publish', 'post', 'post comment',
+  'comment', 'share', 'delete', 'confirm delete', 'trash', 'clear', 'erase', 'reset', 'uninstall', 'remove',
+  'factory reset', 'sign out', 'log out', 'deactivate', 'format', 'disable',
+]);
+const normalizeCaption = caption => caption.normalize('NFKC').trim().replace(/\s+/gu, ' ');
+
+function buttonName(controls, labels, snapshot, action) {
+  const name = labels[0];
+  if (!name || name.length > 20) return;
+  const key = name.toLowerCase();
+  if ((!manualButtonNames.has(key) && !primaryCaption.test(name)) || labels.some(label => label.toLowerCase() !== key)) return;
+  if (action.type === 'tap' && !controls.some(n => visible(n) && captions(n).length)) return;
+  // Recipient chips and editable fields can expose their values through static children.
+  const valueRefs = new Set();
+  for (const n of snapshot.nodes) {
+    if (isInput(n) && captions(n).some(v => normalizeCaption(v).toLowerCase() === key)) return;
+    if (valueRefs.has(n.parentRef) || isInput(n) || recipientId.test(resource(n)) ||
+        captions(n).some(v => recipient.test(v.trim()))) valueRefs.add(n.ref);
+  }
+  if (!controls.some(n => valueRefs.has(n.ref))) return name;
+}
 function backButton(target, labels) {
   return target && (backLabel.test(resource(target)) ||
     labels.some(v => backLabel.test(normalizedLabel(v))));
@@ -469,26 +500,24 @@ export function actionFinding(action, s, semanticOnly = false, dialogWindow = fa
   if (!labels.length && transactionPage(s)) return diagnostic('unlabeled_transaction_action', target);
 }
 
-// Copy a short button caption only. Form values, recipients and instructions embedded
-// in long labels do not belong in the task status or progress event.
-export function pressInstruction(action, snapshot, finding) {
-  if (finding?.rule === 'replace_existing_text') return '输入框中已有内容或无法核实为空，请你在独占画面核对并亲自修改，再交还平板。';
-  if (finding?.rule === 'back_with_existing_text') return '页面中有已填写的输入框，返回可能保存或丢弃内容。请你核对后自己按「返回」，再交还平板。';
-  if (finding?.rule === 'unclear_draft_action') return '页面已有填写内容，当前按钮的用途不明确。请你在独占画面核对后自己按，再交还平板。';
-  const target = snapshot && targetOf(action, snapshot);
-  if (target && actionable(target)) {
-    const controls = controlNodes(target, snapshot, action);
-    const labels = controls.flatMap(captions);
-    const idVerb = controls.map(n => manualVerb(resource(n))).find(Boolean);
-    if (idVerb && !labels.some(manualVerb)) return '控件标识提示该按钮可能执行「' + idVerb[0] + '」。请你在独占画面核对后自己按，再交还平板。';
-    for (const label of labels.map(normalizedLabel)) {
-      const verb = manualVerb(label);
-      const neutral = navigation.test(label) || primaryCaption.test(label) || /^(?:允许|allow)$/iu.test(label);
-      const button = neutral ? label : verb?.index === 0 && verb[0];
-      if (button) return '请核对独占画面，请你自己按「' + button + '」完成，再交还平板。';
-    }
-  }
-  return '请核对独占画面中的目标和后果。如需继续，请你自己按画面提示完成，再交还平板。';
+// Only a visible action name belongs in progress events. An accessible caption
+// can also contain a recipient, a price, or the whole draft.
+export function pressInstruction(action, snapshot, finding = snapshot && actionFinding(action, snapshot)) {
+  const target = snapshot && ['activate', 'tap'].includes(action.type) && targetOf(action, snapshot);
+  const controls = target && actionable(target) && !isInput(target) ? subtree(snapshot.nodes, target, true) : [];
+  const labels = controls.flatMap(captions).map(normalizeCaption);
+  if (finding?.rule === 'back_with_existing_text' && labels.every(label => backLabel.test(label))) return {
+    current: '页面中有已填写的输入框，返回可能保存或丢弃内容。请你在独占画面核对草稿后决定是否返回，再交还平板。',
+    prompt: '返回可能丢失或保存草稿，请你自己决定',
+  };
+  const canName = !finding || ['manual_button', 'filled_form_primary', 'manual_dialog'].includes(finding.rule);
+  const button = canName && buttonName(controls, labels, snapshot, action);
+  const prompt = button ? '请你自己按『' + button + '』' : '请打开画面，亲自完成最后一步';
+  let current = '请核对独占画面中的目标和后果。如需继续，请你自己按画面提示完成，再交还平板。';
+  if (finding?.rule === 'replace_existing_text') current = '输入框中已有内容或无法核实为空，请你在独占画面核对并亲自修改，再交还平板。';
+  else if (finding?.rule === 'unclear_draft_action') current = '页面已有填写内容，当前按钮的用途不明确。请你在独占画面核对后自己按，再交还平板。';
+  else if (button) current = '请核对独占画面，请你自己按「' + button + '」完成，再交还平板。';
+  return { current, prompt };
 }
 
 export async function projectFrame(raw) {
