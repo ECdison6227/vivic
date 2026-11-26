@@ -37,56 +37,6 @@ it("updates the idle clock and greeting together at 11:00 without a display even
   }
 });
 
-it("marks ambient persistent cards with data-overflow only when card content actually exceeds height", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  let resizeCallback: (() => void) | undefined;
-  vi.stubGlobal("ResizeObserver", class {
-    constructor(cb: () => void) { resizeCallback = cb; }
-    observe() {}
-    disconnect() {}
-  });
-  const node: ScreenNode = {
-    x: 0, y: 0, width: 600, height: 320,
-    record: {
-      id: "core-1",
-      type: "CoreCard",
-      variant: "standard",
-      sources: [],
-      layout: { x: 0, y: 0, width: 600, height: 320, pinned: true },
-      displayProps: {
-        title: "明天的安排",
-        kind: "pinned",
-        blocks: [{ type: "list", items: [{ title: "上午10点 数据结构课" }, { title: "晚上8点 健身" }] }],
-      },
-      sourceData: { coreId: "core-1", version: 1 },
-      metadata: { createdAt: "2026-11-24T00:00:00.000Z", updatedAt: "2026-11-24T00:00:00.000Z", aliases: ["明天的安排"] },
-    },
-  };
-  const parent = document.body.appendChild(document.createElement("div"));
-  const root = createRoot(parent);
-  try {
-    await act(async () => root.render(
-      <ScreenCanvas layer="persistent" nodes={[node]} open={vi.fn()} simple left={0} width={600} />,
-    ));
-    const tile = parent.querySelector<HTMLElement>(".screen-tile")!;
-    const card = parent.querySelector<HTMLElement>(".vivic-core-card")!;
-    expect(tile.dataset.overflow).toBeUndefined();
-
-    Object.defineProperty(card, "clientHeight", { configurable: true, value: 260 });
-    Object.defineProperty(card, "scrollHeight", { configurable: true, value: 260 });
-    await act(async () => { resizeCallback?.(); });
-    expect(tile.dataset.overflow).toBeUndefined();
-
-    Object.defineProperty(card, "scrollHeight", { configurable: true, value: 420 });
-    await act(async () => { resizeCallback?.(); });
-    expect(tile.dataset.overflow).toBe("true");
-  } finally {
-    await act(async () => root.unmount());
-    parent.remove();
-    vi.unstubAllGlobals();
-  }
-});
-
 it("updates scroll edge fade direction as an expanded reading card scrolls from top to bottom", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const resizeCallbacks: Array<(entries: unknown[]) => void> = [];

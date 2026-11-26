@@ -40,8 +40,7 @@
   --surface-radius: 56px;
   --surface-pad-y: 34px;
   --surface-pad-x: 34px;
-  --surface-inset: max(var(--surface-pad-y), var(--surface-pad-x));
-  --surface-inner-radius: max(0px, calc(var(--surface-radius) - var(--surface-inset)));
+  --surface-inner-radius: calc(var(--surface-radius) - var(--surface-pad-x));
   width: 500px; height: 500px; border-radius: var(--surface-radius); padding: var(--surface-pad-y) var(--surface-pad-x); display: grid; place-items: center;
   background: #fff; color: #1d1d1f;
   box-shadow: 0 40px 120px rgba(8, 12, 28, .48), 0 0 0 1px rgba(255, 255, 255, .5), 0 0 96px rgba(160, 200, 255, .2);

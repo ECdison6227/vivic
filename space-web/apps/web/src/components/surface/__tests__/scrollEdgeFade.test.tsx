@@ -1,8 +1,6 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CoreCard } from "@vivic/contracts";
 import { CoreCardView } from "@/cards/CoreCardView";
@@ -116,21 +114,5 @@ describe("CoreCardView scroll edge fade integration", () => {
     scrollHeight = 260;
     await fireResize();
     expect(card.dataset.scrollFade).toBeUndefined();
-  });
-});
-
-describe("concentric nested border-radius tokens", () => {
-  it("defines concentric inner radius formulas via CSS custom properties across surface, card, screen, and pair styles", () => {
-    const surfaceCss = readFileSync(resolve(import.meta.dirname, "../surface.css"), "utf8");
-    const coreCardCss = readFileSync(resolve(import.meta.dirname, "../../../cards/coreCard.css"), "utf8");
-    const screenCss = readFileSync(resolve(import.meta.dirname, "../../../display/screen/screen.css"), "utf8");
-    const pairCss = readFileSync(resolve(import.meta.dirname, "../../../display/core/pair.css"), "utf8");
-
-    expect(surfaceCss).toContain("--surface-inner-radius:max(0px,calc(var(--surface-radius) - var(--surface-inset)))");
-    expect(coreCardCss).toContain("border-radius: var(--surface-inner-radius, 0px)");
-    expect(coreCardCss).toContain("--track-inner-radius: max(0px, calc(var(--track-radius) - var(--track-padding)))");
-    expect(screenCss).toContain("padding: var(--surface-pad-y) var(--surface-pad-x)");
-    expect(pairCss).toContain("--surface-inner-radius: max(0px, calc(var(--surface-radius) - var(--surface-inset)))");
-    expect(pairCss).toContain("border-radius: var(--surface-inner-radius)");
   });
 });

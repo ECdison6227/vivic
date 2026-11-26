@@ -6,16 +6,30 @@
   font-size: 13px; line-height: 1.45;
 }
 .vivic-core-card[data-scroll-fade="top"] {
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 min(var(--scroll-fade-size), 28%), #000 100%);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 min(var(--scroll-fade-size), 28%), #000 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--scroll-fade-size), #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--scroll-fade-size), #000 100%);
 }
 .vivic-core-card[data-scroll-fade="bottom"] {
-  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - min(var(--scroll-fade-size), 28%)), transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - min(var(--scroll-fade-size), 28%)), transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - var(--scroll-fade-size)), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - var(--scroll-fade-size)), transparent 100%);
 }
 .vivic-core-card[data-scroll-fade="both"] {
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 min(var(--scroll-fade-size), 28%), #000 calc(100% - min(var(--scroll-fade-size), 28%)), transparent 100%);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 min(var(--scroll-fade-size), 28%), #000 calc(100% - min(var(--scroll-fade-size), 28%)), transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--scroll-fade-size), #000 calc(100% - var(--scroll-fade-size)), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--scroll-fade-size), #000 calc(100% - var(--scroll-fade-size)), transparent 100%);
+}
+@supports (width: min(1px, 2px)) {
+  .vivic-core-card[data-scroll-fade="top"] {
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 min(var(--scroll-fade-size), 28%), #000 100%);
+    mask-image: linear-gradient(to bottom, transparent 0, #000 min(var(--scroll-fade-size), 28%), #000 100%);
+  }
+  .vivic-core-card[data-scroll-fade="bottom"] {
+    -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - min(var(--scroll-fade-size), 28%)), transparent 100%);
+    mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - min(var(--scroll-fade-size), 28%)), transparent 100%);
+  }
+  .vivic-core-card[data-scroll-fade="both"] {
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 min(var(--scroll-fade-size), 28%), #000 calc(100% - min(var(--scroll-fade-size), 28%)), transparent 100%);
+    mask-image: linear-gradient(to bottom, transparent 0, #000 min(var(--scroll-fade-size), 28%), #000 calc(100% - min(var(--scroll-fade-size), 28%)), transparent 100%);
+  }
 }
 /* Monochrome surface style: tones no longer tint anything; urgency reads from the words. */
 .vivic-core-card [data-tone] { --tone: currentColor; }
@@ -43,9 +57,12 @@
 .vivic-core-track {
   --track-radius: 999px;
   --track-padding: 0px;
-  --track-inner-radius: max(0px, calc(var(--track-radius) - var(--track-padding)));
+  --track-inner-radius: calc(var(--track-radius) - var(--track-padding));
   height: 6px; padding: var(--track-padding); border-radius: var(--track-radius);
   background: color-mix(in srgb, currentColor 10%, transparent); overflow: hidden;
+}
+@supports (width: max(1px, 2px)) {
+  .vivic-core-track { --track-inner-radius: max(0px, calc(var(--track-radius) - var(--track-padding))); }
 }
 .vivic-core-fill { height: 100%; border-radius: var(--track-inner-radius); background: var(--tone, currentColor); transition: width .4s cubic-bezier(.2, .8, .2, 1); }
 .vivic-core-stages { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }

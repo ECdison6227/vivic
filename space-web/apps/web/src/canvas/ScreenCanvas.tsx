@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { ReactFlow, type Node, type NodeProps } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { CoreCardView } from "@/cards/CoreCardView";
@@ -10,38 +10,12 @@ function Tile({ node, focused, tabbable, expanded, open }: TileData) {
   const { record, width, height } = node;
   const id = record.sourceData.coreId;
   const element = useRef<HTMLElement>(null);
-  const [overflowing, setOverflowing] = useState(false);
   useEffect(() => {
     if (focused) element.current?.focus({ preventScroll: true });
   }, [focused, expanded]);
-  useLayoutEffect(() => {
-    if (expanded) {
-      setOverflowing(false);
-      return;
-    }
-    const tile = element.current;
-    const card = tile?.querySelector<HTMLElement>(".vivic-core-card");
-    if (!tile || !card) {
-      setOverflowing(false);
-      return;
-    }
-    let active = true;
-    const measure = () => {
-      if (!active) return;
-      setOverflowing(card.scrollHeight - card.clientHeight > 1);
-    };
-    measure();
-    void document.fonts?.ready?.then(measure);
-    if (typeof ResizeObserver !== "function") return () => { active = false; };
-    const observer = new ResizeObserver(measure);
-    observer.observe(tile);
-    observer.observe(card);
-    return () => { active = false; observer.disconnect(); };
-  }, [record, width, height, expanded]);
   return <div className="screen-cell" style={{ width, height }}>
     <CanvasCardSurface ref={element} record={record} style={{ width, maxHeight: height, height: expanded ? height : undefined }}
       className="screen-tile" data-focused={focused || undefined} data-screen-id={id}
-      data-overflow={overflowing ? "true" : undefined}
       data-screen-expanded={expanded || undefined} role={expanded ? "article" : "button"} tabIndex={tabbable ? 0 : -1}
       aria-label={record.displayProps.title} onClick={event => {
         if (expanded || (event.target instanceof Element && event.target.closest("a[href], [data-readonly-checklist] .vivic-core-list li"))) return;

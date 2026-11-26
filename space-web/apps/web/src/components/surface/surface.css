@@ -374,7 +374,8 @@
 .vh-surface button{transition:color var(--vh-mode-duration) var(--vh-mode-ease),background-color var(--vh-mode-duration) var(--vh-mode-ease),scale 120ms ease-out}
 .vh-surface button:active:not(:disabled){scale:.97}
 .vh-surface [data-glyph]{display:inline-block;flex-shrink:0;vertical-align:middle}
-.ui-surface{position:relative;isolation:isolate;--surface-fill:var(--vh-fill);--surface-stroke:var(--vh-stroke);--surface-radius:24px;--surface-pad-y:0px;--surface-pad-x:0px;--surface-inset:max(var(--surface-pad-y),var(--surface-pad-x));--surface-inner-radius:max(0px,calc(var(--surface-radius) - var(--surface-inset)));border-radius:var(--surface-radius);background:transparent}
+.ui-surface{position:relative;isolation:isolate;--surface-fill:var(--vh-fill);--surface-stroke:var(--vh-stroke);--surface-radius:24px;--surface-pad-y:0px;--surface-pad-x:0px;--surface-inset:var(--surface-pad-x);--surface-inner-radius:calc(var(--surface-radius) - var(--surface-inset));border-radius:var(--surface-radius);background:transparent}
+@supports (width:max(1px,2px)){.ui-surface{--surface-inset:max(var(--surface-pad-y),var(--surface-pad-x));--surface-inner-radius:max(0px,calc(var(--surface-radius) - var(--surface-inset)))}}
 .ui-surface>.ui-surface-fill,.ui-surface>.ui-surface-stroke{position:absolute;inset:0;z-index:-1;pointer-events:none;border-radius:inherit;transition:background-color var(--vh-mode-duration) var(--vh-mode-ease)}
 .ui-surface>.ui-surface-fill{background:var(--surface-fill);backdrop-filter:var(--surface-blur,none);-webkit-backdrop-filter:var(--surface-blur,none)}
 .ui-surface>.ui-surface-stroke{background:var(--surface-stroke)}
