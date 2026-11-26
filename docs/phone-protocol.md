@@ -17,7 +17,7 @@
 
 在原任务展示服务端返回的完整 `activation.notice`。`activation.canConfirm` 表示当前连接是否具备确认权限。仅在 `status:"required"` 且 `canConfirm:true` 时提供启用按钮，其余等待启用的连接可提示请管理员确认。定向进度按各接收连接返回该值，助手工具没有真人连接，返回 `false`。用户点「我已了解风险，启用虚拟平板」才调用 `vivic.phone.confirmActivation`，传原 `sessionKey`、`taskId`、展示的 `version` 和 `accepted:true`。确认者须使用已认证的真人 operator 连接，具备 `operator.admin` 和原会话写权限。客户端无需提交所有者编号，服务端使用对话与连接的认证身份。首次受理时优先绑定发起人的个人身份，其次是确认者的个人身份，两端均无个人身份时绑定 `gateway-owner`。
 
-单人网关中的安卓 App 通过操作者连接发起 `webchat` 私聊。网关在本轮授予 `senderIsOwner:true`，或发送者的已验证个人编号与平板绑定匹配时，任务目录提供 `vivic_phone_task`，可以创建任务并使用 `vivic_tablet`。在共享身份的默认配置下，安卓连接须获得 `operator.admin` 才会有所有者标记。设置码配对取得的 `operator.write` 足以聊天。App 的通用客户端编号 `openclaw-android`、节点会话名和历史消息署名 `gateway-owner` 均不能证明本轮的所有者身份。群组和频道会话不能直接发起平板任务。
+单人网关中的安卓 App 通过操作者连接发起 `webchat` 私聊。网关在本轮授予 `senderIsOwner:true`，或发送者的已验证个人编号与平板绑定匹配时，任务目录提供 `vivic_phone_task`，可以创建任务并使用 `vivic_tablet`。在共享身份的默认配置下，安卓连接须获得 `operator.admin` 才会有所有者标记。设置码配对取得的 `operator.write` 足以聊天。App 的通用客户端编号 `openclaw-android`、节点会话名和历史消息署名 `gateway-owner` 均不能证明本轮的所有者身份。群聊和频道轮次均隐藏 `vivic_phone_task`、`vivic_tablet`，服务端拒绝查询任务、读取画面和操作平板。即使 `groupScope: "main"` 让群聊与私聊共用同一主会话，此限制也适用。自定义 `session.mainKey` 中的 `:group:` 或 `:channel:` 不影响私聊授权。插件按宿主在 `reply_dispatch` 提供的本轮 `ctx.ChatType` 判定。若宿主未提供可核实的私聊来源，普通轮次无法使用平板工具。
 
 网关面板接受已验证的个人绑定、管理员连接，或以网关共享令牌或密码认证的 `gateway-owner` 操作者连接。查询、订阅、看屏和接管还须原会话授权。已有版本 3 的个人绑定继续有效。更早版本没有绑定记录的数据保留在原目录，重新启用会创建空白平板。
 

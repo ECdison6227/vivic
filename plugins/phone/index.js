@@ -2,8 +2,9 @@ import { join } from 'node:path';
 import { definePluginEntry, buildJsonPluginConfigSchema } from 'openclaw/plugin-sdk/plugin-entry';
 import { resolveGatewayPort } from 'openclaw/plugin-sdk/gateway-config-runtime';
 import manifest from './openclaw.plugin.json' with { type: 'json' };
-import { isGroupSession, isWakeRunId, Phone, PhoneError, reasons } from './lib/control.js';
+import { isWakeRunId, Phone, PhoneError, reasons } from './lib/control.js';
 import { gatewayOwner, TabletActivation, toolIdentity } from './lib/activation.js';
+import { recordTurnChat, toolChatType } from './lib/chat.js';
 import { AndroidDevice } from './lib/device.js';
 import { backgroundRpc } from './lib/background.js';
 import { registerGateway } from './lib/gateway.js';
@@ -30,7 +31,7 @@ const parameters = { type: 'object', additionalProperties: false, required: ['ac
 } };
 
 export function phoneTaskTool(ctx, call, phone) {
-  if (!ctx.sessionKey || !ctx.sessionId || ctx.sandboxed || isGroupSession(ctx.sessionKey)) return null;
+  if (!ctx.sessionKey || !ctx.sessionId || ctx.sandboxed || ctx.chatType !== 'direct') return null;
   const identity = toolIdentity(ctx);
   if (phone) {
     if (!phone.directOwner(identity) && !phone.isWake(identity)) return null;
@@ -80,6 +81,8 @@ export default definePluginEntry({
     const socket = () => join(root(), 'control.sock');
     const call = (b, signal) => localCall(socket(), b, signal);
     let phone, closeSocket;
+    const turnContext = ctx => ({ ...ctx, chatType: toolChatType(ctx, api.runContext) });
+    api.on('reply_dispatch', event => { recordTurnChat(event, api.runContext); });
     api.on('before_tool_call', (event, ctx) => beforeTool(event, ctx, binding));
     api.on('agent_end', async (event, ctx) => {
       const runId = ctx.runId ?? event.runId;
@@ -89,7 +92,7 @@ export default definePluginEntry({
     const policy = tabletNodePolicy(binding,
       params => phone ? phone.permits.consume(params) : call({ method: 'consumeNodePermit', params }, AbortSignal.timeout(1500)));
     for (const command of policy.commands) api.registerNodeInvokePolicy({ commands: [command], handle: policy.handle });
-    api.registerTool(ctx => tabletTool(ctx, call), { name: 'vivic_tablet' });
+    api.registerTool(ctx => tabletTool(turnContext(ctx), call), { name: 'vivic_tablet' });
     const gateway = registerGateway(api, () => phone);
     api.on('session_end', event => {
       const t = phone?.task;
@@ -135,6 +138,6 @@ export default definePluginEntry({
         await closing;
       },
     });
-    api.registerTool(ctx => phoneTaskTool(ctx, call, phone), { name: 'vivic_phone_task' });
+    api.registerTool(ctx => phoneTaskTool(turnContext(ctx), call, phone), { name: 'vivic_phone_task' });
   },
 });

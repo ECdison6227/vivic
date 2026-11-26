@@ -40,7 +40,6 @@ export function newWakeRunId() { return wakePrefix + randomUUID(); }
 
 // A wake prefix can identify a candidate for the service to verify, never a grant.
 export function isWakeRunId(runId) { return runId?.startsWith(wakePrefix) === true; }
-export function isGroupSession(sessionKey) { return /:(?:group|channel):/i.test(sessionKey); }
 const outcomes = new Set(['completed','accepted_but_unverified','target_stale','target_not_found','action_not_supported',
   'action_rejected','gesture_cancelled','package_changed','service_disabled','secure_content','timed_out_outcome_unknown']);
 const keyNames = { back: 'back', home: 'home', enter: 'enter', return: 'enter', recent: 'recent', recents: 'recent', app_switch: 'recent' };
@@ -160,12 +159,12 @@ export class Phone {
   directOwner(ctx) {
     // Even after restart, a delegated run cannot promote inherited sender fields to owner authority.
     // This prefix only denies direct access. isWake checks the entire random key and retained grant.
-    if (isWakeRunId(ctx.runId) || isGroupSession(ctx.sessionKey)) return;
+    if (isWakeRunId(ctx.runId) || ctx.chatType !== 'direct') return;
     return resolveOwner(this.activation.ownerId, ctx);
   }
   isWake(ctx) {
     const t = this.task, wake = this.wake;
-    if (!wake || !this.hasOpenTask || ctx.sessionKey !== t.sessionKey || ctx.sessionId !== t.sessionId ||
+    if (ctx.chatType !== 'direct' || !wake || !this.hasOpenTask || ctx.sessionKey !== t.sessionKey || ctx.sessionId !== t.sessionId ||
         ctx.runId !== wake.notice.key) return false;
     try { wake.grant.check(); return true; }
     catch { this.revokeWake(); return false; }

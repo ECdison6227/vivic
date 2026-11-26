@@ -17,7 +17,9 @@ import '../../voice/scripts/local-sdk.mjs';
 
 const { registerGateway } = await import('../lib/gateway.js');
 const { default: entry, phoneTaskTool } = await import('../index.js');
-const ctx = { sessionKey: 'agent:main:main', sessionId: randomUUID(), runId: randomUUID(),
+const { toolChatType } = await import('../lib/chat.js');
+const { resolveAgentRoute } = await import('openclaw/plugin-sdk/routing');
+const ctx = { chatType: 'direct', sessionKey: 'agent:main:main', sessionId: randomUUID(), runId: randomUUID(),
   messageChannel: 'webchat', requesterSenderId: 'owner-a', senderIsOwner: true, requester: { senderIsOwner: true } };
 const dedicated = 'a'.repeat(64), other = 'b'.repeat(64);
 const readyNode = { nodeId: dedicated, connected: true, paired: true, approvalState: 'approved', platform: 'android',
@@ -814,6 +816,11 @@ test('后台唤醒只批准本任务签发的运行，写权限轮次可查任�
   const wake = { ...ctx, runId: idempotencyKey, requesterSenderId: undefined, senderIsOwner: false, requester: { senderIsOwner: false } };
   assert.equal(f.phone.taskAction(wake, { action: 'status' }).taskId, f.taskId);
   const direct = (p, c = wake) => f.before(p, randomUUID(), c);
+  for (const chatType of ['group', 'channel']) {
+    const shared = { ...wake, chatType, senderIsOwner: true };
+    assert.throws(() => f.phone.taskAction(shared, { action: 'status' }), { code: 'FORBIDDEN' });
+    assert.equal((await direct({ action: 'observe' }, shared)).block, true);
+  }
   for (const id of [{ ...wake, sessionKey: 'agent:other:main' }, { ...wake, sessionId: 'replacement' },
     { ...wake, runId: ctx.runId }, { ...wake, runId: randomUUID(), requester: undefined }]) {
     assert.equal((await direct({ action: 'observe' }, id)).block, true);
@@ -983,7 +990,7 @@ test('插件注册顶层工具、网关节点策略和防绕行钩子', async ()
   let taskParameters;
   entry.register({ registerTool(factory, options) {
     tools.push(options.name);
-    if (options.name === 'vivic_phone_task') taskParameters = factory(ctx).parameters.properties;
+    if (options.name === 'vivic_phone_task') taskParameters = factory({ ...ctx, oneShotCliRun: true }).parameters.properties;
   }, registerNodeInvokePolicy(policy) { commands.push(...policy.commands); }, on(n) { hooks.push(n); }, registerGatewayMethod(n) { methods.push(n); },
     registerHttpRoute() {}, registerService() {} });
   const supported = ['status', 'statusAccess', 'confirmActivation', 'allowNode', 'frame', 'takeover', 'release', 'completeIntervention', 'stop', 'cancel'];
@@ -2031,7 +2038,7 @@ test('输入框在观察后被应用填入时，派发前重新观察并转独�
   }
 });
 
-const cliOwner = { ...ctx, messageChannel: undefined, requesterSenderId: undefined, requester: undefined };
+const cliOwner = { ...ctx, oneShotCliRun: true, messageChannel: undefined, requesterSenderId: undefined, requester: undefined };
 const activationConsent = { accepted: true, version: activationVersion };
 const beginTask = { action: 'begin', intent: '查看平板', plan: ['观察'] };
 function tokenClient(g) {
@@ -2041,8 +2048,12 @@ function tokenClient(g) {
 }
 
 test('安卓节点对话按本轮所有者授权发现任务工具，共用客户端编号不能继承平板', async t => {
-  const app = { ...cliOwner, sessionKey: 'agent:main:node-0123456789ab', messageChannel: 'webchat',
+  const app = { ...ctx, sessionKey: 'agent:main:node-0123456789ab', messageChannel: 'webchat',
     requesterSenderId: 'openclaw-android', senderIsOwner: true };
+  const catalog = turnCatalog();
+  catalog.receive(app, 'direct');
+  assert.ok(catalog.tools.vivic_phone_task(app));
+  assert.ok(catalog.tools.vivic_tablet(app));
   const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const f = await fixture(t, new TabletActivation(dir), app);
@@ -2066,7 +2077,7 @@ test('安卓节点对话按本轮所有者授权发现任务工具，共用客�
   assert.equal((await tabletTool(app, call).execute('app-observe', { action: 'observe' })).details.snapshotId, about.snapshotId);
   const guest = { ...app, senderIsOwner: false };
   for (const caller of [guest, { ...guest, sessionKey: 'agent:main:node-9876543210ab' },
-    { ...guest, requesterSenderId: gatewayOwner }, { ...app, sessionKey: 'agent:main:telegram:group:123' }]) {
+    { ...guest, requesterSenderId: gatewayOwner }]) {
     assert.equal(phoneTaskTool(caller, call, f.phone), null);
     assert.equal(phoneTaskTool(caller, call), null);
     await assert.rejects(tabletTool(caller, call).execute('app-observe', { action: 'observe' }), { code: 'FORBIDDEN' });
@@ -2074,6 +2085,95 @@ test('安卓节点对话按本轮所有者授权发现任务工具，共用客�
   // Older receipts may already contain the hash of the client product name.
   f.phone.activation.ownerId = ownerKey(app.requesterSenderId);
   assert.equal(phoneTaskTool(guest, call, f.phone), null);
+});
+
+// Feed the registered ingress hook and tool factories the distinct shapes used by OpenClaw.
+function turnCatalog() {
+  const hooks = {}, tools = {}, values = new Map();
+  const runs = {
+    setRunContext({ runId, namespace, value }) { values.set(JSON.stringify([runId, namespace]), value); return true; },
+    getRunContext({ runId, namespace }) { return values.get(JSON.stringify([runId, namespace])); },
+  };
+  entry.register({ runContext: runs, on(name, handler) { hooks[name] = handler; },
+    registerTool(factory, { name }) { tools[name] = factory; },
+    registerService() {}, registerGatewayMethod() {}, registerNodeInvokePolicy() {}, registerHttpRoute() {} });
+  function receive(caller, type, runAllocated = true) {
+    const msg = { SessionKey: caller.sessionKey, Provider: caller.messageChannel, ChatType: type,
+      ChatId: caller.nativeChannelId, OriginatingTo: caller.deliveryContext?.to, AccountId: caller.agentAccountId,
+      GatewayRunToolBindings: caller.toolBindings };
+    hooks.reply_dispatch({ runId: runAllocated ? caller.runId : undefined, sessionKey: caller.sessionKey, ctx: msg });
+    caller.toolBindings = msg.GatewayRunToolBindings;
+  }
+  return { receive, tools, runs };
+}
+
+test('群聊和频道合并到主会话时两个工具均隐藏，服务拒绝读取私聊任务与画面', async t => {
+  const cfg = { session: { groupScope: 'main' } };
+  const route = (kind, id) => resolveAgentRoute({ cfg, channel: 'telegram', peer: { kind, id } }).sessionKey;
+  const { chatType, ...owner } = ctx;
+  const dm = { ...owner, sessionKey: route('direct', '24'), messageChannel: 'telegram', nativeChannelId: '24',
+    agentAccountId: 'default', deliveryContext: { channel: 'telegram', to: 'telegram:24' }, toolBindings: { browser: { tab: 1 } } };
+  const catalog = turnCatalog();
+  catalog.receive(dm, 'direct', false);
+  assert.deepEqual(structuredClone(dm.toolBindings), { browser: { tab: 1 } });
+  const identity = toolIdentity({ ...dm, chatType: toolChatType(dm, catalog.runs) });
+  const f = await fixture(t, { confirmed: true }, identity);
+  const call = body => handleLocal(f.phone, body, () => {});
+  assert.equal(identity.sessionKey, f.phone.task.sessionKey);
+  let observations = 0;
+  f.phone.rpc = async () => { observations++; return { ok: true, payload: { payload: snapshot('私聊画面') } }; };
+  for (const kind of ['group', 'channel']) {
+    const caller = { ...dm, sessionKey: route(kind, '-10042'), nativeChannelId: '-10042', runId: randomUUID(),
+      deliveryContext: { channel: 'telegram', to: 'telegram:-10042' }, toolBindings: undefined, chatType: 'direct' };
+    assert.equal(caller.sessionKey, dm.sessionKey);
+    catalog.receive(caller, kind, kind === 'channel');
+    // A simultaneous private dispatch must never overwrite this run's group/channel fact.
+    catalog.receive({ ...dm, runId: randomUUID(), toolBindings: undefined }, 'direct');
+    for (const factory of Object.values(catalog.tools)) {
+      assert.equal(factory(caller), null);
+      assert.ok(factory(dm));
+    }
+    const type = toolChatType(caller, catalog.runs);
+    assert.equal(type, kind);
+    const blocked = toolIdentity({ ...caller, chatType: type });
+    assert.equal(phoneTaskTool(blocked, call, f.phone), null);
+    for (const params of [{ action: 'status' }, { action: 'status', taskId: f.taskId }, beginTask])
+      assert.throws(() => call({ method: 'task', ctx: blocked, params }), { code: 'FORBIDDEN' });
+    for (const action of ['observe', 'act'])
+      await assert.rejects(call({ method: 'tablet', ctx: { ...blocked, toolCallId: 'tablet' }, params: { action } }), { code: 'FORBIDDEN' });
+    assert.equal(observations, 0);
+  }
+  for (const factory of Object.values(catalog.tools)) {
+    assert.equal(factory({ ...dm, runId: randomUUID() }), null);
+    assert.equal(factory({ ...dm, toolBindings: structuredClone(dm.toolBindings), chatType: 'direct' }), null);
+  }
+  const conflicting = { ...dm, runId: randomUUID(), toolBindings: undefined };
+  catalog.receive(conflicting, 'group');
+  catalog.receive(conflicting, 'direct');
+  assert.equal(catalog.tools.vivic_phone_task(conflicting), null);
+  assert.equal(catalog.tools.vivic_tablet(conflicting), null);
+  assert.equal(call({ method: 'task', ctx: identity, params: { action: 'status' } }).taskId, f.taskId);
+  assert.equal((await call({ method: 'tablet', ctx: { ...identity, toolCallId: 'dm' }, params: { action: 'observe' } })).details.nodes[0].text, '私聊画面');
+});
+
+test('自定义主会话名含 :group: 时私聊所有者能发现、创建、查询任务并读取画面', async t => {
+  const cfg = { session: { mainKey: 'work:group:notes' } };
+  const { chatType, ...owner } = ctx;
+  const sessionKey = resolveAgentRoute({ cfg, channel: 'webchat', peer: { kind: 'direct', id: 'owner-a' } }).sessionKey;
+  assert.equal(sessionKey, 'agent:main:work:group:notes');
+  const caller = { ...owner, sessionKey };
+  const catalog = turnCatalog();
+  catalog.receive(caller, 'direct');
+  assert.ok(catalog.tools.vivic_phone_task(caller));
+  assert.ok(catalog.tools.vivic_tablet(caller));
+  const identity = { ...caller, chatType: toolChatType(caller, catalog.runs) };
+  const f = await fixture(t, { confirmed: true }, identity);
+  const call = body => handleLocal(f.phone, body, () => {});
+  const status = await phoneTaskTool(identity, call, f.phone).execute('task', { action: 'status' });
+  assert.equal(status.details.taskId, f.taskId);
+  const page = snapshot();
+  f.phone.rpc = async () => ({ ok: true, payload: { payload: page } });
+  assert.equal((await tabletTool(identity, call).execute('tablet', { action: 'observe' })).details.snapshotId, page.snapshotId);
 });
 
 test('有限权限设备即使署名 gateway-owner 也不能发现、订阅或接管原任务', async t => {
@@ -2131,7 +2231,7 @@ test('命令行发起、共享令牌确认，安卓与 webchat 所有者可继�
   assert.ok(g.pushes.some(push => push.payload.kind === 'ready' && push.ids.includes(g.client.connId)));
   const snap = snapshot();
   f.phone.rpc = async () => ({ ok: true, payload: { payload: snap } });
-  for (const source of [cliOwner, { ...cliOwner, messageChannel: 'android' }, ctx]) {
+  for (const source of [cliOwner, { ...ctx, requesterSenderId: 'openclaw-android' }, ctx]) {
     const caller = { ...source, runId: randomUUID() };
     assert.equal(f.phone.taskAction(toolIdentity(caller), { action: 'status' }).taskId, f.taskId);
     const tool = tabletTool(caller, body => handleLocal(f.phone, body, () => {}));

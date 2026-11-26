@@ -25,7 +25,7 @@ const gatewayClientIds = new Set([
 
 export function toolIdentity(ctx) {
   const transportSender = (!ctx.messageChannel || ctx.messageChannel === 'webchat') && gatewayClientIds.has(ctx.requesterSenderId);
-  return { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId, senderIsOwner: ctx.senderIsOwner === true,
+  return { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId, chatType: ctx.chatType, senderIsOwner: ctx.senderIsOwner === true,
     messageChannel: ctx.messageChannel ?? null, agentAccountId: ctx.agentAccountId, requesterSenderId: transportSender ? undefined : ctx.requesterSenderId };
 }
 

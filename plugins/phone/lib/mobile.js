@@ -34,7 +34,7 @@ export function beforeTool(event, ctx, readBinding) {
 }
 const string = { type: 'string' }, integer = { type: 'integer' };
 export function tabletTool(ctx, call) {
-  if (!ctx.sessionKey || !ctx.sessionId || ctx.sandboxed) return null;
+  if (!ctx.sessionKey || !ctx.sessionId || ctx.sandboxed || ctx.chatType !== 'direct') return null;
   const identity = toolIdentity(ctx);
   return {
     name: 'vivic_tablet', label: '操作虚拟平板', catalogMode: 'direct-only', executionMode: 'sequential',
