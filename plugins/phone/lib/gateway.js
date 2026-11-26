@@ -57,13 +57,14 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     const watch = {
       push(t, event, status) {
         if (t.sessionId !== target.sessionId || t.sessionKey !== target.sessionKey) return;
-        auth.assertCurrent();
-        requirePhone(!connection.aborted && !auth.signal.aborted);
+        requirePhone(!connection.aborted && !auth.signal.aborted, '订阅连接或授权已失效', 'FORBIDDEN');
         requirePhone(resolveOwner(t.ownerId, gatewaySender(client)), '当前账户无权访问原任务', 'FORBIDDEN');
+        auth.assertCurrent();
         context.broadcastToConnIds('vivic.phone.progress', { ...event, ...forViewer(status, client),
           ...(t.finalFrame && { finalSnapshot: t.finalFrame }) }, new Set([conn]));
       },
       close() {
+        if (watchers.get(conn) !== watch) return;
         watchers.delete(conn);
         auth.signal.removeEventListener('abort', watch.close);
         connection.removeEventListener('abort', watch.close);
@@ -372,7 +373,8 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     progress(phone, event) {
       const t = phone.task, status = phone.status(t);
       for (const watch of watchers.values()) {
-        try { watch.push(t, event, status); } catch { watch.close(); }
+        try { watch.push(t, event, status); }
+        catch (e) { if (statusError(e).code === 'FORBIDDEN') watch.close(); }
       }
     },
     close() {

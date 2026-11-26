@@ -229,6 +229,37 @@ test('私有路径相对网关根，过期令牌、旧帧编号及像素变化�
   assert.equal(expired.message, expired.error);
 });
 
+test('订阅遇到权限刷新时跳过推送，恢复后继续；撤权或断线释放订阅', async t => {
+  for (const stop of ['forbidden', 'revoked', 'disconnected']) {
+    const f = await fixture(t), g = gatewayFixture(f);
+    let failure, releases = 0;
+    g.auth.retain = () => ({
+      signal: g.authority.signal,
+      assertCurrent() { if (failure) throw failure; },
+      release() { releases++; },
+    });
+    await g.rpc('status', { subscribe: true });
+    f.phone.event('progress');
+    const first = g.pushes[0].payload.revision;
+    failure = Object.assign(new Error(), { error: { code: 'UNAVAILABLE', retryable: true,
+      details: { code: 'SESSION_ACCESS_REFRESHING' } } });
+    f.phone.event('progress');
+    assert.equal(g.pushes.length, 1);
+    assert.equal(releases, 0);
+    failure = undefined;
+    f.phone.event('progress');
+    assert.deepEqual(g.pushes.map(p => p.payload.revision), [first, first + 2]);
+    if (stop === 'forbidden') failure = Object.assign(new Error(), { error: { code: 'FORBIDDEN' } });
+    else if (stop === 'revoked') g.authority.abort();
+    else g.clientLife.abort();
+    f.phone.event('progress');
+    assert.equal(releases, 1);
+    failure = undefined;
+    f.phone.event('progress');
+    assert.equal(g.pushes.length, 2);
+  }
+});
+
 test('真实网关处理器独占输入、显式恢复与叫停只作用于原对话的运行', async t => {
   const f = await fixture(t), g = gatewayFixture(f);
   const waiting = f.task({ action: 'request_user', reason: 'password', app: '示例应用' });
@@ -389,7 +420,7 @@ test('观察和 act 自动返回的新快照均在进入模型前检查，敏感
 
 test('付款、发送和未知目标在派发前直接交给用户，等待期间无法重试或取帧', async t => {
   for (const [button, action, instruction] of [
-    ['支付 100 元', { type: 'activate', ref: 'n1' }, '自己按「支付」'],
+    ['支付 100 元', { type: 'activate', ref: 'n1' }, '自己按画面提示'],
     ['发送邮件', { type: 'tap', x: 10, y: 10 }, '自己按「发送邮件」'],
     ['提交订单', { type: 'activate', ref: 'n1' }, '自己按「提交订单」'],
     ['注销', { type: 'activate', ref: 'n1' }, '自己按「注销」'],
@@ -412,8 +443,8 @@ test('付款、发送和未知目标在派发前直接交给用户，等待期�
     assert.equal(notice.owner, 'waiting_user');
     assert.equal(notice.intervention.reason, 'review');
     assert.ok(notice.current.includes(instruction));
-    if (button === '未知操作') assert.equal(notice.intervention.prompt, '请打开画面，亲自完成最后一步');
-    else assert.equal(notice.intervention.prompt, '请你自己按『' + button.split(' ')[0] + '』');
+    if (instruction === '自己按画面提示') assert.equal(notice.intervention.prompt, '请打开画面，亲自完成最后一步');
+    else assert.equal(notice.intervention.prompt, '请你自己按『' + button + '』');
     assert.doesNotMatch(JSON.stringify(notice), /100 元|抄送|其他人|frame-data/);
     assert.equal(f.phone.observation, undefined);
     assert.equal(f.phone.frame, undefined);
@@ -423,6 +454,30 @@ test('付款、发送和未知目标在派发前直接交给用户，等待期�
     assert.deepEqual(commands, ['mobile.ui.observe']);
     assert.deepEqual(g.backgroundCalls, []);
     assert.deepEqual(f.log, []);
+  }
+});
+
+test('邮件确认框同时有取消发送和发送时，自动和主动交接只提示所选按钮', async t => {
+  for (const ref of ['cancel', 'send']) {
+    for (const explicit of [true, false]) {
+      const f = await fixture(t), g = gatewayFixture(f);
+      const s = snapshot('取消发送', 'example.mail');
+      s.windowTitle = '确认发送';
+      s.nodes[0].ref = 'cancel';
+      s.nodes[0].viewId = 'example.mail:id/cancel_send';
+      s.nodes.push({ ...s.nodes[0], ref: 'send', text: '发送', viewId: 'example.mail:id/send', bounds: [0,110,100,150] });
+      await f.observe(s);
+      await g.rpc('status', { subscribe: true });
+      if (explicit) f.task({ action: 'request_user', reason: 'review', app: s.package, snapshotId: s.snapshotId, ref });
+      else await assert.rejects(f.operate({ action: 'act', confirmed: true, snapshotId: s.snapshotId,
+        mobileAction: { type: 'tap', x: 5, y: ref === 'cancel' ? 5 : 115 } }), { code: 'ACTION_REQUIRED' });
+      const progress = g.pushes.at(-1).payload;
+      assert.equal(progress.kind, 'action_required');
+      for (const state of [await g.rpc('status'), progress]) {
+        assert.equal(state.intervention.prompt, ref === 'send' ? '请你自己按『发送』' : '请打开画面，亲自完成最后一步');
+        if (ref === 'cancel') assert.doesNotMatch(state.current, /发送|\bsend\b/i);
+      }
+    }
   }
 });
 
@@ -1162,7 +1217,7 @@ test('开发快照保留当前原始节点树、请求和实际按钮，普通�
   assert.doesNotMatch(JSON.stringify(seen), /collectorOnly/);
   assert.deepEqual(await readdir(root), []);
   const blocked = await f.before({action:'act',snapshotId:s.snapshotId,confirmed:true,mobileAction:{type:'activate',ref:'n93'}});
-  assert.match(blocked.blockReason, /自己按「删除」/);
+  assert.match(blocked.blockReason, /自己按画面提示完成/);
   const [file] = await readdir(dir);
   assert.match(file, /^\d{4}-\d\d-\d\dT.*\.json$/);
   const path = join(dir,file), record = JSON.parse(await readFile(path,'utf8'));
@@ -1296,9 +1351,10 @@ test('笔记详情页的无文字删除图标在元素激活和坐标点击派�
     s.nodes.push({ ref:'title', role:'text', text:'笔记详情', flags:{}, bounds:[0,120,200,160] });
     await f.observe(s);
     f.phone.rpc = assert.fail;
-    await assert.rejects(f.operate({ action:'act',snapshotId:s.snapshotId,confirmed:true,mobileAction:action }), /delete.*自己按/);
+    await assert.rejects(f.operate({ action:'act',snapshotId:s.snapshotId,confirmed:true,mobileAction:action }), /自己按画面提示完成/);
     assert.equal(f.phone.task.owner,'waiting_user');
     assert.equal(f.phone.task.intervention.reason,'review');
+    assert.equal(f.phone.task.intervention.prompt,'请打开画面，亲自完成最后一步');
   }
 });
 

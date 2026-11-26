@@ -79,13 +79,22 @@ const label = (text, ref, parentRef) => node(text, { ref, parentRef, role: 'text
 const field = (text, extra = {}) => node(text, { ref: 'field', role: 'text_field', bounds: [0,90,80,150],
   flags: { enabled: true, editable: true }, actions: ['set_text'], ...extra });
 
-test('介入提示只引用已知操作词，收件人、表单内容和不明按钮使用通用提示', () => {
+test('介入提示只引用规范化后完整一致的白名单按钮文案', () => {
   const button = (s, action = activate) => pressInstruction(action, s, actionFinding(action, s)).prompt;
-  assert.equal(button(page(node('确认付款 ¥ 123.45'))), '请你自己按『确认付款』');
-  assert.equal(button(page(node(null, { contentDescription: 'Pay Alice' })), tap), '请你自己按『Pay』');
+  for (const name of ['发送', '确认发送', '付款', '确认付款', '立即支付', '支付', '提交', '确认提交', '删除', '确认删除',
+    '下单', '提交订单', '确认', 'Send', 'Pay', 'Submit', 'Delete', 'Confirm'])
+    assert.equal(button(page(node(name))), '请你自己按『' + name + '』');
+  assert.equal(button(page(node(null, { contentDescription: '  Ｐａｙ   Ｎｏｗ  ' })), tap), '请你自己按『Pay Now』');
+  const clippedLabel = { ...label('发送', 'caption', 'button'), bounds: [0, 0, 0, 0] };
+  assert.equal(button(page(node(null, { viewId: 'mail:id/send' }), clippedLabel), tap), '请打开画面，亲自完成最后一步');
   assert.equal(button(page(node(''), label('继续', 'title', 'button'), field('保密草稿'))), '请你自己按『继续』');
-  assert.equal(button(page(node('向测试收款人付款'), field('测试收款人'))), '请你自己按『付款』');
   for (const s of [
+    page(node('确认付款 ¥ 123.45')), page(node('向测试收款人付款'), field('测试收款人')),
+    page(node('Pay Alice', { contentDescription: 'Pay' })), page(node('发送', { contentDescription: '取消发送' })),
+    page(node(''), label('取消', 'prefix', 'button'), label('发送', 'verb', 'button')),
+    page(node('发送'), label('否', 'note', 'button')), page(node('取消发送'), field('取消')),
+    page(node('不要付款')), page(node('是否确认')), page(node('撤销提交')), page(node('Send later')), page(node('Delete!')),
+    page(node('不返回', { viewId: 'notes:id/back' }), field('草稿')),
     page(node('', { viewId: 'app:id/btnDelete' })), page(node('临时密码：SecretPass')),
     page(node('草稿内容'), field('草稿内容')), page(node(''), field('确认付款', { parentRef: 'button' })),
     page(node('动态码 ABCD')), page(node(''), label('隐藏', 'caption', 'unrelated')),
@@ -145,7 +154,7 @@ test('判断当前按钮及其文字子节点，普通页面其他操作不影�
     }
   }
   assert.equal(actionFinding(activate, page(node('展开'), node('删除', { parentRef: 'button', ref:'delete' }))), undefined);
-  assert.match(pressInstruction(activate, page(node('Pay Alice'))).current, /自己按「Pay」/);
+  assert.doesNotMatch(pressInstruction(activate, page(node('Pay Alice'))).current, /Pay|Alice/);
   assert.match(pressInstruction(activate, page(node('', { contentDescription: '确认支付' }))).current, /自己按「确认支付」/);
 });
 
@@ -155,7 +164,7 @@ test('独立控件或所属图标的危险资源名触发人工，包名和其�
     for (const s of [page(node(null,{ viewId:'notes.app:id/' + id })), page(node(null),icon(id))]) {
       for (const action of [tap,activate]) {
         assert.equal(actionFinding(action,s)?.rule,'manual_button',id);
-        assert.match(pressInstruction(action,s).current,/控件标识.*自己按/);
+        assert.match(pressInstruction(action,s).current, /自己按画面提示完成/);
       }
     }
   }
