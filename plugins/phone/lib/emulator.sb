@@ -1,0 +1,9 @@
+(version 1)
+(allow default)
+; Apply to the emulator and its children. Host adb connects inbound to the
+; emulator. Guest NAT opens outbound connections, including the 10.0.2.2 alias.
+(deny file-write* (subpath (param "ADB_DIR")))
+(deny network-outbound
+  (subpath (param "ADB_DIR"))
+  (remote ip "localhost:*")
+  (remote tcp "*:5660" "*:5661" "*:8556" "*:5037"))
