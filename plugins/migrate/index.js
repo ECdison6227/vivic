@@ -11,7 +11,7 @@ export default definePluginEntry({
       buildProvider(async (ctx) => {
         const { resolvePlannedMigrationTargets } = await import('openclaw/plugin-sdk/migration-runtime');
         const { resolveDefaultAgentId } = await import('openclaw/plugin-sdk/agent-runtime');
-        return { ...resolvePlannedMigrationTargets(ctx), defaultAgentId: resolveDefaultAgentId(ctx.config) };
+        return { ...resolvePlannedMigrationTargets(ctx), agentId: ctx.targetAgentId ?? resolveDefaultAgentId(ctx.config) };
       }, api.runtime),
     );
   },

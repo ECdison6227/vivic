@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { digest, fail } from './files.js';
 import { validZone } from './workspace.js';
 
@@ -16,7 +17,7 @@ async function spaceModule(file) {
     const require = createRequire(import.meta.url);
     let url;
     try {
-      url = pathToFileURL(require.resolve('@vivic/openclaw-space/lib/' + file));
+      url = new URL('lib/' + file, pathToFileURL(require.resolve('@vivic/openclaw-space/package.json')));
     } catch (error) {
       if (error.code !== 'MODULE_NOT_FOUND') throw error;
       url = new URL('../../space/lib/' + file, import.meta.url);
@@ -213,8 +214,7 @@ function recordRepairedCardTimes(row, checkCardTimes, unmapped) {
   }
 }
 
-async function extractMarkdownTodos(rawData, displayProps, blocks, unmapped) {
-  const { splitChecklistSource } = await spaceModule('todo-markdown.js');
+function extractMarkdownTodos(rawData, displayProps, blocks, unmapped, splitChecklistSource) {
   function split(source, field) {
     if (typeof source !== 'string') return;
     try {
@@ -251,21 +251,61 @@ async function extractMarkdownTodos(rawData, displayProps, blocks, unmapped) {
   return { items, blocks: extra };
 }
 
-async function normalizeTodoCard(row, zone, space, unmapped) {
+function mergeTodoLists(details, lists, unmapped) {
+  const items = structuredClone(details);
+  const byId = new Map();
+  for (const item of items) {
+    if (typeof item?.id === 'string' && VALID_ID.test(item.id))
+      byId.set(item.id, byId.has(item.id) ? null : item);
+  }
+  for (const { block, field } of lists) {
+    if (!Array.isArray(block.items)) {
+      if (block.items !== undefined) unmapped.push({ field: field + '.items', value: block.items });
+      continue;
+    }
+    const seen = new Set(), duplicates = new Set();
+    for (const item of block.items) {
+      if (seen.has(item?.id)) duplicates.add(item?.id);
+      seen.add(item?.id);
+    }
+    for (const [index, item] of block.items.entries()) {
+      const prefix = field + '.items[' + index + ']';
+      const target = byId.get(item?.id);
+      if (!target || duplicates.has(item.id)) {
+        unmapped.push({ field: prefix, value: item });
+        continue;
+      }
+      for (const [key, value] of Object.entries(item)) {
+        if (key === 'id') continue;
+        if (OPTIONAL_TODO_DISPLAY_KEYS.includes(key) && target[key] === undefined) target[key] = value;
+        else if (key === 'done' && !['done', 'checked', 'completed', 'status'].some((k) => k in target)
+          && ['boolean', 'number'].includes(typeof value)) target.done = value;
+        else if (key === 'title' && !(target.text ?? target.title ?? target.label)) target.title = value;
+        else {
+          const existing = key === 'title' ? target.text ?? target.title ?? target.label : target[key];
+          if (key === 'done' && ['boolean', 'number'].includes(typeof value) && Boolean(value) === coerceDone(target)) continue;
+          if (!LIST_ITEM_KEYS.has(key) || !isDeepStrictEqual(value, existing))
+            unmapped.push({ field: prefix + '.' + key, value });
+        }
+      }
+    }
+  }
+  return items;
+}
+
+function normalizeTodoCard(row, zone, space, unmapped) {
   const { cardBlocks, checkRich, todoBlocks, repairStoredDates, checkCardTimes, isTimestamp } = space;
   const rawBlocks = Array.isArray(row.blocks) ? row.blocks : [];
   const unorderedLists = [];
   let otherBlocks = [];
-  for (const block of rawBlocks) {
-    if (block && typeof block === 'object' && block.type === 'list' && !block.ordered) unorderedLists.push(block);
+  for (const [index, block] of rawBlocks.entries()) {
+    if (block?.type === 'list' && !block.ordered) unorderedLists.push({ block, field: 'blocks[' + index + ']' });
     else otherBlocks.push(block);
   }
-  for (const [index, listBlock] of unorderedLists.entries()) {
-    if (listBlock.title !== undefined) unmapped.push({ field: `blocks[${index}].title`, value: listBlock.title });
-    if (listBlock.id !== undefined) unmapped.push({ field: `blocks[${index}].id`, value: listBlock.id });
-    if (listBlock.empty !== undefined && listBlock.empty !== '暂无待办') {
-      unmapped.push({ field: `blocks[${index}].empty`, value: listBlock.empty });
-    }
+  for (const { block, field } of unorderedLists) {
+    for (const [key, value] of Object.entries(block))
+      if (!['items', 'type', 'ordered'].includes(key) && !(key === 'empty' && value === '暂无待办'))
+        unmapped.push({ field: field + '.' + key, value });
   }
 
   const rawData = row.data;
@@ -282,14 +322,19 @@ async function normalizeTodoCard(row, zone, space, unmapped) {
     rawItems = rawData.items;
     sourceKind = 'dataItems';
   } else if (unorderedLists.length) {
-    rawItems = unorderedLists.flatMap((b) => (Array.isArray(b.items) ? b.items : []));
+    rawItems = unorderedLists.flatMap(({ block }) => (Array.isArray(block.items) ? block.items : []));
     sourceKind = 'blocksList';
   } else {
-    const markdown = await extractMarkdownTodos(rawData, displayProps, otherBlocks, unmapped);
+    const markdown = extractMarkdownTodos(rawData, displayProps, otherBlocks, unmapped, space.splitChecklistSource);
     rawItems = markdown.items;
     otherBlocks = markdown.blocks;
   }
 
+  if (sourceKind === 'displayProps' || sourceKind === 'dataItems') {
+    const nestedLists = (Array.isArray(displayProps?.blocks) ? displayProps.blocks : []).flatMap((block, i) =>
+      block?.type === 'list' && !block.ordered ? [{ block, field: `data.record.displayProps.blocks[${i}]` }] : []);
+    rawItems = mergeTodoLists(rawItems, [...unorderedLists, ...nestedLists], unmapped);
+  }
   const usedIds = new Set();
   const items = [];
   for (const [index, raw] of rawItems.entries()) {
@@ -426,7 +471,7 @@ function normalizeStandardCard(row, zone, space, unmapped) {
   cardBlocks(row.blocks, row.kind, { type: row.type, refresh: null, data: row.data });
 }
 
-async function normalizeCard(row, zone, space) {
+function normalizeCard(row, zone, space) {
   const { isTimestamp } = space;
   const unmapped = [];
   const fallback = [row.updatedAt, row.createdAt].find(isTimestamp) ?? FALLBACK_TIME;
@@ -466,7 +511,7 @@ async function normalizeCard(row, zone, space) {
     }
   }
 
-  if (row.type === 'TodoCard') await normalizeTodoCard(row, zone, space, unmapped);
+  if (row.type === 'TodoCard') normalizeTodoCard(row, zone, space, unmapped);
   else normalizeStandardCard(row, zone, space, unmapped);
 
   if (unmapped.length) row.vivicloud.unmapped = cleanJson(unmapped);
@@ -500,10 +545,7 @@ export async function writeCards(rows, ctx) {
   return changed;
 }
 
-export async function spaceJob(add, { data, config }, ctx, now) {
-  const [{ cardBlocks, checkRich, todoBlocks, repairStoredDates, blockDate }, { checkCardTimes, isTimestamp }] =
-    await Promise.all([spaceModule('blocks.js'), spaceModule('timestamps.js')]);
-  const space = { cardBlocks, checkRich, todoBlocks, repairStoredDates, checkCardTimes, isTimestamp, blockDate };
+export async function spaceJob(add, { data, config }, ctx, now, load = spaceModule) {
   const zone = validZone(config?.timezone) ? config.timezone : undefined;
 
   const meta = new Map(data.card_meta.map((row) => [row.id, row]));
@@ -580,7 +622,6 @@ export async function spaceJob(add, { data, config }, ctx, now) {
       origin: { app: t.caller ? 'client' : 'core', ref: t.caller_ref ?? t.id },
     });
   }
-  for (const row of rows) await normalizeCard(row, zone, space);
 
   const projectIds = new Set([
     ...data.cards.filter((r) => !visible(r)).map((r) => r.id),
@@ -589,8 +630,7 @@ export async function spaceJob(add, { data, config }, ctx, now) {
   ]);
   const ids = new Set(rows.map((r) => r.id));
   const unmatched = data.card_meta.filter((m) => !ids.has(m.id) && !projectIds.has(m.id)).length;
-  const invalidDates = rows.flatMap((r) => r.vivicloud.unmapped ?? []).filter((u) => u.reason === '倒计时日期无法转换').length;
-  const message =
+  let message =
     '卡片 ' +
     data.cards.length +
     ' 张、面板 ' +
@@ -601,7 +641,31 @@ export async function spaceJob(add, { data, config }, ctx, now) {
     data.card_meta.length +
     ' 条' +
     (projectIds.size ? `，其中 ${projectIds.size} 张项目卡片（含面板、任务结果卡及回收站项目）和对应设置仅备份，大屏无法保留项目访问范围` : '') +
-    (invalidDates ? `，${invalidDates} 个倒计时日期无法转换，原截止日保留为文字并记入卡片搬家记录` : '') +
     (unmatched ? '，其中 ' + unmatched + ' 条没有对应卡片，仅备份' : '');
+  if (!rows.length) {
+    add('cards', 'workspace', message, [], 0);
+    return;
+  }
+  const space = {};
+  const required = {
+    'blocks.js': ['cardBlocks', 'checkRich', 'todoBlocks', 'repairStoredDates', 'blockDate'],
+    'timestamps.js': ['checkCardTimes', 'isTimestamp'],
+    'todo-markdown.js': ['splitChecklistSource'],
+    'storage.js': ['pluginStores'],
+    'cards.js': ['openCards'],
+  };
+  for (const [file, names] of Object.entries(required)) {
+    const api = await load(file).catch(() => ({}));
+    const missing = names.filter((name) => typeof api[name] !== 'function');
+    if (missing.length) {
+      const reason = message + '。卡片仅备份，请安装 Vivic Space 0.1.1 或兼容新版再迁移。缺少接口：' + missing.join('、');
+      add('cards', 'workspace', reason, [], 0, undefined, { status: 'error', reason });
+      return;
+    }
+    for (const name of names) space[name] = api[name];
+  }
+  for (const row of rows) normalizeCard(row, zone, space);
+  const invalidDates = rows.flatMap((r) => r.vivicloud.unmapped ?? []).filter((u) => u.reason === '倒计时日期无法转换').length;
+  if (invalidDates) message += `，${invalidDates} 个倒计时日期无法转换，原截止日保留为文字并记入卡片搬家记录`;
   add('cards', 'workspace', message, rows, rows.length, () => writeCards(rows, ctx));
 }

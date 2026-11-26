@@ -52,19 +52,47 @@ function authorizedEndpoint(model) {
   }
 }
 
-function chooseModel(draft, ctx, slot, ref, agentSdk) {
+function primary(setting) {
+  return typeof setting === 'string' ? setting : setting?.primary;
+}
+
+// The host inherits the primary and the fallback list independently.
+function modelSetting(config, agentId, key, explicit) {
+  const entries = config.agents?.entries;
+  const sameAgent = (id) => id.toLowerCase() === agentId?.toLowerCase();
+  const agentKey = Object.keys(entries ?? {}).find(sameAgent);
+  const entry = agentKey !== undefined ? entries[agentKey] : config.agents?.list?.find((e) => sameAgent(e.id));
+  const agentOwned = explicit || entry?.[key] !== undefined;
+  return {
+    agentOwned,
+    owner: agentOwned ? entry : config.agents?.defaults,
+    current: primary(entry?.[key]) ?? primary(config.agents?.defaults?.[key]),
+  };
+}
+
+function modelOwner(draft, id, setting) {
+  if (setting.owner) return setting.owner;
+  draft.agents ??= {};
+  if (!setting.agentOwned) return (draft.agents.defaults ??= {});
+  const owner = {};
+  draft.agents.entries = { ...draft.agents.entries, [id]: owner };
+  return owner;
+}
+
+function chooseModel(draft, ctx, slot, ref, agentSdk, plannedAgentId) {
   const { resolveDefaultAgentId, resolveAgentEffectiveModelPrimary, setAgentEffectiveModelPrimary } =
     agentSdk;
-  const id = ctx.targetAgentId ?? resolveDefaultAgentId(draft);
+  const id = ctx.targetAgentId ?? plannedAgentId ?? resolveDefaultAgentId(draft);
   if (slot === 'chat') {
     const current = resolveAgentEffectiveModelPrimary(draft, id);
     if (current && current !== ref && !ctx.overwrite)
       fail('新系统已选择其他对话模型。请核对后选择是否覆盖。');
     setAgentEffectiveModelPrimary(draft, id, ref, { forceAgent: Boolean(ctx.targetAgentId) });
   } else {
-    draft.agents ??= {};
-    draft.agents.defaults ??= {};
-    const owner = ctx.targetAgentId ? ((draft.agents.entries ??= {})[id] ??= {}) : draft.agents.defaults;
+    const setting = modelSetting(draft, id, 'utilityModel', Boolean(ctx.targetAgentId));
+    if (setting.current !== undefined && setting.current !== ref && !ctx.overwrite)
+      fail('新系统已选择其他后台模型。请核对后选择是否覆盖。');
+    const owner = modelOwner(draft, id, setting);
     if (typeof owner.utilityModel === 'object' && owner.utilityModel !== null)
       assign(owner.utilityModel, 'primary', ref, ctx.overwrite);
     else assign(owner, 'utilityModel', ref, ctx.overwrite);
@@ -108,7 +136,7 @@ async function storeSecret(ctx, targets, provider, key, expected, slot, ref) {
       draft,
       applyAuthProfileConfig(draft, { profileId, provider, mode: 'api_key', preferProfileFirst: false }),
     );
-    chooseModel(draft, ctx, slot, ref, agentSdk);
+    chooseModel(draft, ctx, slot, ref, agentSdk, targets.agentId);
   });
   return true;
 }
@@ -197,9 +225,10 @@ export function configJobs(add, { config }, ctx, targets) {
       continue;
     }
     const key = slot === 'chat' ? 'model' : 'utilityModel';
-    const owner = ctx.config.agents?.entries?.[ctx.targetAgentId ?? targets.defaultAgentId];
-    const selected = owner?.[key] ?? defaults?.[key];
-    const selection = [typeof selected === 'object' ? selected?.primary : selected, ref];
+    const id = ctx.targetAgentId ?? targets.agentId;
+    const setting = modelSetting(ctx.config, id, key, Boolean(ctx.targetAgentId));
+    const selection = [setting.current, ref];
+    const runtimeChoice = [setting.owner?.models?.[ref]?.agentRuntime, { id: 'codex' }];
     const hasKey = typeof model.apiKey === 'string' && Boolean(model.apiKey.trim());
     const route = ctx.config.models?.providers?.[provider];
     add(
@@ -218,19 +247,18 @@ export function configJobs(add, { config }, ctx, targets) {
             assign((draft.models.providers ??= {}), provider, definition, ctx.overwrite);
           }
           if (model.provider === 'codex-cli') {
-            draft.agents ??= {};
-            const defaults = (draft.agents.defaults ??= {});
-            const owner = ctx.targetAgentId
-              ? ((draft.agents.entries ??= {})[ctx.targetAgentId] ??= {})
-              : defaults;
+            const owner = modelOwner(draft, id, modelSetting(draft, id, key, Boolean(ctx.targetAgentId)));
             const entry = ((owner.models ??= {})[ref] ??= {});
             assign(entry, 'agentRuntime', { id: 'codex' }, ctx.overwrite);
           }
-          if (!definition) chooseModel(draft, ctx, slot, ref, agentSdk);
+          if (!definition) chooseModel(draft, ctx, slot, ref, agentSdk, id);
         });
         return true;
       },
-      definition ? conflict(ctx, [route, definition]) : conflict(ctx, selection),
+      definition ? conflict(ctx, [route, definition]) : {
+        details: { modelChange: selection[0] !== ref || !isDeepStrictEqual(...runtimeChoice) },
+        ...conflict(ctx, selection, runtimeChoice),
+      },
     );
     if (definition && hasKey)
       add(
@@ -242,6 +270,7 @@ export function configJobs(add, { config }, ctx, targets) {
         () => storeSecret(ctx, targets, provider, model.apiKey, definition, slot, ref),
         {
           sensitive: true,
+          details: { modelChange: selection[0] !== ref },
           ...conflict(ctx, selection),
           ...(!ctx.includeSecrets && { status: 'skipped', reason: '模型密钥需要单独确认。' }),
         },

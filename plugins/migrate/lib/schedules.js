@@ -70,15 +70,77 @@ async function writeJobs(jobs, reviewed, ctx) {
   return changed;
 }
 
-export async function scheduleJobs(add, source, ctx, now) {
+const jobId = (row) => 'vivicloud-' + digest(row.id).slice(0, 32);
+
+function skipReason(row, zone, now) {
+  if (row.project_id != null) return 'project';
+  if (!row.cron && (!row.run_at || row.run_at <= now || row.last_run_at >= row.run_at)) return 'expired';
+  if (!row.enabled) return 'disabled';
+  if (row.cron && !validZone(zone)) return 'noZone';
+}
+
+function scheduledJob(row, zone, now, agentId, originScope) {
+  const kind = row.kind;
+  return {
+    id: jobId(row),
+    agentId,
+    name: row.title,
+    description: JSON.stringify({
+      source: 'vivicloud',
+      scope: originScope,
+      id: row.id,
+      urgent: Boolean(row.urgent),
+      timezone: zone ?? null,
+    }),
+    enabled: true,
+    createdAtMs: row.created_at,
+    updatedAtMs: row.updated_at,
+    schedule: row.cron
+      ? { kind: 'cron', expr: row.cron, tz: zone, staggerMs: 0 }
+      : { kind: 'at', at: new Date(row.run_at).toISOString() },
+    deleteAfterRun: !row.cron,
+    sessionTarget: kind === 'task' ? 'isolated' : 'main',
+    delivery: { mode: 'none' },
+    failureAlert: false,
+    wakeMode: 'now',
+    payload: { kind: 'agentTurn', message: row.prompt, ...(kind === 'remind' && { toolsAllow: [] }) },
+    state: row.next_run_at > now ? { nextRunAtMs: row.next_run_at } : {},
+  };
+}
+
+// R1 recorded only a digest of the ordered batch. A sealed source snapshot
+// can identify its members if reconstructing the old definitions verifies it.
+export function restoreScheduleReceipt(done, rows, config, now, agentId, scope) {
+  for (const kind of ['remind', 'task']) {
+    if (!done['schedules-' + kind] || done.schedules?.[kind]) continue;
+    const jobs = [], records = [];
+    for (const row of rows.filter((r) => r.kind === kind)) {
+      const zone = row.timezone || config.timezone;
+      if (skipReason(row, zone, now)) continue;
+      const job = scheduledJob(row, zone, now, agentId, undefined);
+      if (kind === 'remind') {
+        delete job.delivery;
+        delete job.failureAlert;
+        job.payload = { kind: 'systemEvent', text: row.prompt };
+      }
+      jobs.push(job);
+      records.push({ source: scope, id: row.id, legacyCreatedAtMs: job.createdAtMs });
+    }
+    if (digest(jobs) === done['schedules-' + kind]) (done.schedules ??= {})[kind] = records;
+  }
+}
+
+export async function scheduleJobs(add, source, ctx, now, done) {
   const { data, config } = source;
   const database = ctx.config.database;
   const canInspect = (database?.families?.state?.engine ?? database?.engine) !== 'postgres';
   const agentId = ctx.stateDir
     ? ctx.targetAgentId ?? (await import('openclaw/plugin-sdk/agent-runtime')).resolveDefaultAgentId(ctx.config)
     : undefined;
-  const jobId = (row) => 'vivicloud-' + digest(row.id).slice(0, 32);
-  const existing = canInspect ? await previewJobs(ctx, data.schedules.map(jobId)) : new Map();
+  const originScope = digest(ctx.source ?? source.root);
+  const prior = done.schedules ?? {};
+  const currentIds = new Set(data.schedules.map((r) => r.id));
+  const existing = canInspect ? await previewJobs(ctx, [...data.schedules, ...Object.values(prior).flat()].map(jobId)) : new Map();
   for (const [kind, label] of [
     ['remind', '提醒'],
     ['task', '定时任务'],
@@ -90,53 +152,15 @@ export async function scheduleJobs(add, source, ctx, now) {
         [], 0);
       continue;
     }
-    let expired = 0, disabled = 0, noZone = 0, project = 0;
+    const skipped = { project: 0, expired: 0, disabled: 0, noZone: 0 };
     const jobs = [];
     for (const row of rows) {
       const zone = row.timezone || config.timezone;
-      if (row.project_id != null) {
-        project++;
-        continue;
-      }
-      if (!row.cron && (!row.run_at || row.run_at <= now || row.last_run_at >= row.run_at)) {
-        expired++;
-        continue;
-      }
-      if (!row.enabled) {
-        disabled++;
-        continue;
-      }
-      if (row.cron && !validZone(zone)) {
-        noZone++;
-        continue;
-      }
-      jobs.push({
-        id: jobId(row),
-        agentId,
-        name: row.title,
-        description: JSON.stringify({
-          source: 'vivicloud',
-          id: row.id,
-          urgent: Boolean(row.urgent),
-          timezone: zone ?? null,
-        }),
-        enabled: true,
-        createdAtMs: row.created_at,
-        updatedAtMs: row.updated_at,
-        schedule: row.cron
-          ? { kind: 'cron', expr: row.cron, tz: zone, staggerMs: 0 }
-          : { kind: 'at', at: new Date(row.run_at).toISOString() },
-        deleteAfterRun: !row.cron,
-        sessionTarget: kind === 'task' ? 'isolated' : 'main',
-        ...(kind === 'task' && { delivery: { mode: 'none' }, failureAlert: false }),
-        wakeMode: 'now',
-        payload:
-          kind === 'task'
-            ? { kind: 'agentTurn', message: row.prompt }
-            : { kind: 'systemEvent', text: row.prompt },
-        state: row.next_run_at > now ? { nextRunAtMs: row.next_run_at } : {},
-      });
+      const reason = skipReason(row, zone, now);
+      if (reason) skipped[reason]++;
+      else jobs.push(scheduledJob(row, zone, now, agentId, originScope));
     }
+    const { project, expired, disabled, noZone } = skipped;
     const excluded = [];
     if (project) excluded.push(project + ' 个属于项目（含回收站），旧版不会触发，仅备份');
     if (expired) excluded.push(expired + ' 个已过期');
@@ -147,25 +171,43 @@ export async function scheduleJobs(add, source, ctx, now) {
     // in Vivic. Do not create it, or leave its earlier schedule running.
     const eligible = new Set(jobs.map((job) => job.id));
     const pauses = [];
-    for (const row of rows) {
+    const removed = (prior[kind] ?? []).filter((r) => r.source === originScope && !currentIds.has(r.id));
+    for (const row of [...rows, ...removed]) {
       const old = existing.get(jobId(row));
       if (!old || eligible.has(old.id)) continue;
       let origin;
       try { origin = JSON.parse(old.description); } catch { continue; }
-      if (origin?.source === 'vivicloud' && origin.id === row.id)
-        pauses.push({ ...definition(old), enabled: false, updatedAtMs: row.updated_at, state: {} });
+      const legacy = !origin?.scope && old.createdAtMs === (row.legacyCreatedAtMs ?? row.created_at);
+      if (old.agentId !== agentId || origin?.source !== 'vivicloud' || origin.id !== row.id ||
+          (origin.scope !== originScope && !legacy)) continue;
+      pauses.push({ ...definition(old), enabled: false,
+        description: origin.scope || !old.enabled ? old.description : JSON.stringify({ ...origin, scope: originScope }),
+        updatedAtMs: row.updated_at ?? old.updatedAtMs, state: {} });
     }
     const toPause = pauses.filter((job) => existing.get(job.id).enabled);
     pending.push(...toPause);
     const conflicts = pending.filter((job) => existing.has(job.id));
     const message = label + ' ' + rows.length + ' 个' +
       (excluded.length ? '，跳过：' + excluded.join('、') : '') + '，可迁 ' + jobs.length + ' 个' +
-      (kind === 'task' && jobs.length ? `。其中 ${jobs.length} 个没有明确收件人，禁用自动投递` : '') +
+      (kind === 'task' && jobs.length ? `。其中 ${jobs.length} 个没有明确收件人，禁用自动投递，外发前须确认收件人（旧编号：${jobs.map((job) => JSON.parse(job.description).id).join('、')}）` : '') +
+      (kind === 'remind' && jobs.length ? `。仅写入主会话，外发前须确认收件人（旧编号：${jobs.map((job) => JSON.parse(job.description).id).join('、')}）` : '') +
+      (removed.length ? `。旧版已删除（旧编号：${removed.map((r) => r.id).join('、')}）` : '') +
+      (done['schedules-' + kind] && !prior[kind] ? '。旧回执与可用备份无法核对，已从旧版删除的编号须手动核对' : '') +
       (conflicts.length ? `。${conflicts.length} 个同编号目标任务内容不同，需确认覆盖后更新（旧编号：${conflicts.map((job) => JSON.parse(job.description).id).join('、')}）` : '') +
       (toPause.length ? `，其中 ${toPause.length} 个以前已迁入，确认后停用` : '');
     const wanted = [...jobs, ...pauses];
-    add('schedules-' + kind, 'cron', message, wanted, pending.length, () => writeJobs(wanted, existing, ctx), {
-      details: { targetRevision: digest(wanted.map((job) => definition(existing.get(job.id)))) },
+    const owned = new Map((prior[kind] ?? []).map((r) => [r.id, r]));
+    const missingReceipt = jobs.some((job) => !owned.has(JSON.parse(job.description).id));
+    add('schedules-' + kind, 'cron', message, wanted, pending.length || missingReceipt, async () => {
+      const changed = await writeJobs(wanted, existing, ctx);
+      for (const job of jobs) {
+        const id = JSON.parse(job.description).id;
+        owned.set(id, { source: originScope, id });
+      }
+      (done.schedules ??= {})[kind] = [...owned.values()];
+      return changed;
+    }, {
+      details: { targetRevision: digest(wanted.map((job) => definition(existing.get(job.id)))), targetMatches: !pending.length },
       ...(conflicts.length ? { action: 'update', ...(!ctx.overwrite && { status: 'conflict', reason: message }) } : {}),
     });
   }

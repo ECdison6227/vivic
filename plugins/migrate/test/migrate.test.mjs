@@ -616,3 +616,125 @@ test('倒计时超范围时用文字保留原截止日，正常日期仍可倒�
   assert.deepEqual(card.vivicloud.unmapped.filter((u) => u.reason === '倒计时日期无法转换').map((u) => u.value), dates);
   assert.match((await provider.plan(ctx)).items.find((i) => i.id === 'cards').message, /3 个倒计时日期无法转换/);
 });
+
+for (const [name, scenario] of [
+  ['提醒仅写入主会话，外发收件人待确认且关闭全局告警', 'reminder-delivery'],
+  ['向导暂存阶段零写入，正式阶段备份并登记回执，重试可确认完成', 'wizard'],
+  ['多助手无默认标记时按显式目标写入工作区和提醒', 'explicit-agent'],
+  ['后台模型在目标助手的覆盖项检查冲突并保留共享默认值', 'utility'],
+  ['按回执列出旧版已删除的任务，确认后仅停用同来源任务', 'deleted-schedules'],
+  ['旧任务整批回执经备份核实后可确认停用已删除提醒', 'legacy-deleted'],
+]) {
+  test(name, async (t) => { await runHost(t, scenario); });
+}
+
+test('待办按编号合并清单说明和日期，歧义及冲突原值记入搬家记录', async (t) => {
+  const { ctx } = await setup(t);
+  const db = await fixture(ctx.source);
+  const details = [{ id: 'a', text: '完整正文', done: true, tag: '详情标签' }, { id: 'b', text: '另一项' }];
+  const extra = { id: 'missing', title: '没有详情' };
+  const list = { type: 'list', items: [
+    { id: 'b', title: '另一项', note: '乙', done: true },
+    { id: 'a', title: '截短', done: false, note: '甲', date: '2026-12-01', tag: '原标签', custom: 17 }, extra,
+  ] };
+  const duplicate = { type: 'list', items: [{ id: 'a', note: '歧义甲' }, { id: 'a', note: '歧义乙' }] };
+  for (const [id, data] of [
+    ['c_todo', { record: { displayProps: { items: details } } }], ['c_todo_blocks', { items: details }],
+  ]) db.prepare('UPDATE cards SET blocks=?, data=? WHERE id=?').run(
+    JSON.stringify([{ type: 'text', text: '说明' }, list, duplicate]), JSON.stringify(data), id);
+  db.close();
+  const { rows } = await convertedCards(ctx);
+  for (const id of ['c_todo', 'c_todo_blocks']) {
+    const card = rows.find((r) => r.id === id);
+    const [a, b] = card.data.record.displayProps.items;
+    assert.equal(a.text, '完整正文');
+    assert.equal(a.done, true);
+    assert.equal(a.note, '甲');
+    assert.equal(a.tag, '详情标签');
+    assert.equal(a.date.allDay, true);
+    assert.equal(b.note, '乙');
+    assert.equal(b.done, true);
+    assert.equal(card.data.record.displayProps.items.length, 2);
+    const originals = Object.fromEntries(card.vivicloud.unmapped.map((u) => [u.field, u.value]));
+    assert.equal(originals['blocks[1].items[1].title'], '截短');
+    assert.equal(originals['blocks[1].items[1].done'], false);
+    assert.equal(originals['blocks[1].items[1].tag'], '原标签');
+    assert.equal(originals['blocks[1].items[1].custom'], 17);
+    assert.deepEqual(originals['blocks[1].items[2]'], extra);
+    assert.deepEqual(originals['blocks[2].items[1]'], duplicate.items[1]);
+  }
+});
+
+for (const legacy of [false, true]) {
+  test(legacy ? '旧整批回执从匹配的备份恢复记忆摘要' : '永久记忆改为限时时按上次写入摘要移出检索，保留用户编辑', async (t) => {
+    const { ctx, provider, targets } = await setup(t);
+    const db = await fixture(ctx.source);
+    db.prepare("INSERT INTO memories SELECT 'edited',content,valid_until,kind,updated_at FROM memories WHERE id='permanent'").run();
+    db.close();
+    const apply = async () => provider.apply(ctx, selected(await provider.plan(ctx), 'memories'));
+    const first = await apply();
+    assert.equal(first.summary.errors, 0);
+    const receipts = ctx.stateDir + '/vivic-migrate/receipts';
+    const ledger = receipts + '/' + (await fs.readdir(receipts))[0];
+    const receipt = JSON.parse(await fs.readFile(ledger));
+    const dir = targets.workspaceDir + '/memory/imports/vivicloud';
+    assert(Object.values(receipt.memoryFiles).includes(await fileHash(dir + '/permanent.md')));
+    if (legacy) {
+      delete receipt.memoryFiles;
+      await fs.writeFile(ledger, JSON.stringify(receipt));
+    }
+    const changed = new DatabaseSync(ctx.source + '/vivicloud.db');
+    const until = Date.now() + 3600000;
+    try { changed.prepare("UPDATE memories SET valid_until=?, content='旧版后来修改' WHERE valid_until IS NULL").run(until); }
+    finally { changed.close(); }
+    await fs.writeFile(dir + '/edited.md', '用户编辑');
+    const preview = selected(await provider.plan(ctx), 'memories');
+    assert.match(preview.items[0].message, /须手动移出检索.*edited/);
+    const second = await apply();
+    assert.match(second.items[0].reason, /保留用户编辑.*edited/);
+    assert.equal(await fs.readFile(dir + '/edited.md', 'utf8'), '用户编辑');
+    await assert.rejects(fs.stat(dir + '/permanent.md'), { code: 'ENOENT' });
+    const backup = new DatabaseSync(second.metadata.sourceBackup + '/vivicloud.db', { readOnly: true });
+    try { assert.equal(backup.prepare("SELECT valid_until FROM memories WHERE id='permanent'").get().valid_until, until); }
+    finally { backup.close(); }
+  });
+}
+
+test('预览逐项检查大屏接口，缺转换函数时报告升级并保留卡片', async (t) => {
+  const { ctx } = await setup(t);
+  (await fixture(ctx.source)).close();
+  const inventoryData = await inventory(ctx.source);
+  for (const missing of ['blockDate', 'splitChecklistSource', 'openCards']) {
+    let reported = false;
+    const load = async (file) => {
+      const api = { ...await import('../../space/lib/' + file) };
+      delete api[missing];
+      return api;
+    };
+    await spaceJob((id, kind, message, rows, count, write, options) => {
+      reported = true;
+      assert.equal(id, 'cards');
+      assert.equal(options.status, 'error');
+      assert.match(message, /仅备份.*0\.1\.1/);
+      assert(message.includes(missing));
+      assert.equal(write, undefined);
+    }, inventoryData, ctx, Date.now(), load);
+    assert(reported, missing);
+  }
+});
+
+test('附件原件缺失时逐项列出，仅将原件齐全的登记和文件迁入', async (t) => {
+  const { ctx, provider, targets } = await setup(t);
+  const db = await fixture(ctx.source);
+  db.exec("INSERT INTO attachments VALUES ('lost','附件一','m'),('absent','附件二','m')");
+  db.close();
+  await fs.writeFile(ctx.source + '/attachments/lost.thumb', '仅存缩略图');
+  await fs.writeFile(ctx.source + '/attachments/lost.txt', '仅存提取文本');
+  const plan = selected(await provider.plan(ctx), 'attachments');
+  assert.match(plan.items[0].message, /1 条登记.*2 条原件缺失.*absent、lost/);
+  const result = await provider.apply(ctx, plan);
+  assert.equal(result.summary.errors, 0);
+  assert.deepEqual(await fs.readdir(targets.workspaceDir + '/attachments'), ['att', 'att.thumb']);
+  assert.deepEqual(JSON.parse(await fs.readFile(targets.workspaceDir + '/vivic-archive/attachments.json')).map((r) => r.id), ['att']);
+  assert.equal(await fs.readFile(result.metadata.sourceBackup + '/attachments/lost.thumb', 'utf8'), '仅存缩略图');
+});

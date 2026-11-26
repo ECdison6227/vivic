@@ -9,18 +9,20 @@ import {
   fail,
   json,
   MigrationError,
+  readDatabase,
   readJson,
   safePath,
   stat,
   walk,
 } from './files.js';
 import { inventory, sourcePath, tableNames } from './source.js';
-import { workspaceJobs } from './workspace.js';
-import { scheduleJobs } from './schedules.js';
+import { restoreMemoryReceipt, workspaceJobs } from './workspace.js';
+import { restoreScheduleReceipt, scheduleJobs } from './schedules.js';
 import { spaceJob } from './space.js';
 import { configJobs } from './config.js';
 
 const pair = '需要重新扫码配对手机';
+const wizardModelHint = '首次设置向导需要在暂存阶段验证新对话模型。要同时切换对话模型，请先完成设置，再运行 openclaw migrate vivicloud。';
 function summary(items) {
   const count = (status) => items.filter((item) => item.status === status).length;
   return {
@@ -33,7 +35,7 @@ function summary(items) {
     sensitive: items.filter((i) => i.sensitive).length,
   };
 }
-async function collect(source, ctx, targets) {
+async function collect(source, ctx, targets, done = {}) {
   const jobs = new Map();
   function add(id, kind, message, data, count, write, options = {}) {
     const item = {
@@ -42,14 +44,15 @@ async function collect(source, ctx, targets) {
       action: kind === 'manual' ? 'manual' : kind === 'archive' ? 'archive' : 'create',
       message,
       status: count ? 'planned' : 'skipped',
+      ...(write && { applyPhase: 'after-promotion' }),
       ...options,
       details: { ...options.details, revision: digest(data) },
     };
     jobs.set(id, { item, write });
   }
   const now = Date.now();
-  await workspaceJobs(add, source, targets, now);
-  await scheduleJobs(add, source, ctx, now);
+  await workspaceJobs(add, source, targets, now, done);
+  await scheduleJobs(add, source, ctx, now, done);
   await spaceJob(add, source, ctx, now);
   configJobs(add, source, ctx, targets);
   const ignored = Object.entries(source.ignored).map(
@@ -70,6 +73,29 @@ export async function sourcePlan(source) {
   const data = await inventory(sourcePath(source));
   return [...(await collect(data, { config: {} }, {})).values()].map((job) => job.item);
 }
+
+async function restoreLegacyReceipts(done, targets, source) {
+  const memories = done.memories && !done.memoryFiles;
+  const schedules = ['task', 'remind'].some((kind) => done['schedules-' + kind] && !done.schedules?.[kind]);
+  if ((!memories && !schedules) || !done.backup?.path) return;
+  const root = path.join(targets.stateDir, 'backups');
+  if (!contains(root, done.backup.path)) return;
+  const backup = await safePath(targets.stateDir, path.relative(targets.stateDir, done.backup.path));
+  const info = await stat(backup);
+  if (!info?.isDirectory()) return;
+  const file = await safePath(backup, 'vivicloud.db');
+  if (!(await stat(file))?.isFile()) return;
+  const config = schedules && await readJson(await safePath(backup, 'config.json'), {});
+  await readDatabase(file, (db) => {
+    const table = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
+    if (memories && table.get('memories'))
+      restoreMemoryReceipt(done, db.prepare('SELECT * FROM memories ORDER BY 1').all(), info.mtimeMs);
+    if (schedules && table.get('schedules'))
+      restoreScheduleReceipt(done, db.prepare('SELECT * FROM schedules ORDER BY 1').all(), config,
+        info.mtimeMs, targets.agentId, digest(source));
+  });
+}
+
 async function context(ctx, resolveTargets) {
   const source = await canonical(sourcePath(ctx.source));
   const targets = { ...(await resolveTargets(ctx)) };
@@ -81,6 +107,9 @@ async function context(ctx, resolveTargets) {
   const scope = digest([source, targets.workspaceDir, targets.agentDir]);
   const ledger = await safePath(targets.stateDir, 'vivic-migrate/receipts/' + scope + '.json');
   const done = await readJson(ledger, {});
+  // A missing or damaged R1 backup cannot authorize cleanup. Keep the old
+  // aggregate receipt and let the affected preview items explain the gap.
+  try { await restoreLegacyReceipts(done, targets, source); } catch {}
   return { source, targets, done, ledger };
 }
 
@@ -95,8 +124,9 @@ function completedItem(item, done, current) {
   // A source receipt cannot certify the contents of a mutable target schedule.
   if (item.kind === 'cron' && !(current?.status === 'skipped' && current.details.revision === item.details.revision))
     return item;
+  if ((current ?? item).details.modelChange || (current ?? item).details.needsRemoval) return item;
   if (['planned', 'conflict'].includes(item.status) && done[item.id] === item.details.revision)
-    return { ...item, status: 'skipped', reason: item.message + '。已经迁移，跳过。' };
+    return { ...item, status: 'skipped', deferredCompletion: true, reason: item.message + '。已经迁移，跳过。' };
   return item;
 }
 async function hasBackup(targets, done, revision) {
@@ -109,20 +139,27 @@ async function hasBackup(targets, done, revision) {
 
 async function plan(ctx, resolveTargets) {
   const { source, targets, done } = await context(ctx, resolveTargets);
-  const jobs = await collect(await inventory(source), ctx, targets);
+  const jobs = await collect(await inventory(source), { ...ctx, source }, targets, done);
   const revision = await backupRevision(source);
   const backupExists = await hasBackup(targets, done, revision);
   const items = [
     {
       id: 'backup',
       kind: 'archive',
+      source: path.join(source, 'vivicloud.db'),
       action: 'archive',
+      applyPhase: 'after-promotion',
       status: backupExists ? 'skipped' : 'planned',
       message: backupExists ? '这份旧资料已有完整备份' : '先完整备份旧资料，包括原有密钥和附件',
       details: { revision },
     },
   ];
   for (const { item } of jobs.values()) items.push(completedItem(item, done));
+  // The wizard verifies a newly selected chat model before promotion. Credentials
+  // and model selection must follow the mandatory durable source backup.
+  const chatSwitch = items.find((i) => ['config-chat', 'secret-chat'].includes(i.id) &&
+    i.status === 'planned' && i.details.modelChange);
+  if (chatSwitch) chatSwitch.applyPhase = 'before-promotion';
   const nextSteps = [pair];
   if (jobs.get('schedules-task')?.item.status === 'planned')
     nextSteps.push('若定时任务提示尚未选择模型账户，请在 OpenClaw 的自动化设置中为任务选择账户。');
@@ -132,9 +169,9 @@ async function plan(ctx, resolveTargets) {
     target: targets.workspaceDir,
     summary: summary(items),
     items,
-    warnings: [],
+    warnings: chatSwitch ? [wizardModelHint] : [],
     nextSteps,
-    metadata: { agentDir: targets.agentDir },
+    metadata: { agentDir: targets.agentDir, stateIdentity: digest(targets.stateDir) },
   };
 }
 
@@ -157,7 +194,8 @@ async function apply(ctx, reviewed, resolveTargets) {
     reviewed.providerId !== 'vivicloud' ||
     reviewed.source !== source ||
     reviewed.target !== targets.workspaceDir ||
-    reviewed.metadata?.agentDir !== targets.agentDir
+    reviewed.metadata?.agentDir !== targets.agentDir ||
+    (reviewed.metadata.stateIdentity && reviewed.metadata.stateIdentity !== digest(targets.stateDir))
   )
     fail('本次的来源或目标与确认时不同，请重新预览。');
   const saveReceipt = () => atomicFile(ledger, (tmp) => fs.writeFile(tmp, json(done), { mode: 0o600 }), true);
@@ -173,10 +211,11 @@ async function apply(ctx, reviewed, resolveTargets) {
       item.status === 'planned' &&
       (await hasBackup(targets, done, item.details.revision))
     )
-      items.push({ ...item, status: 'skipped', message: '这份旧资料已有完整备份' });
+      items.push({ ...item, status: 'skipped', deferredCompletion: true, message: '这份旧资料已有完整备份' });
     else {
-      if (item.kind === 'cron' && item.status === 'planned' && done[item.id] === item.details.revision)
-        currentJobs ??= await collect(await inventory(source), ctx, targets);
+      if ((item.kind === 'cron' || item.details?.modelChange || item.details?.needsRemoval) &&
+          item.status === 'planned' && done[item.id] === item.details.revision)
+        currentJobs ??= await collect(await inventory(source), { ...ctx, source }, targets, done);
       items.push(completedItem(item, done, currentJobs?.get(item.id)?.item));
     }
   }
@@ -193,7 +232,7 @@ async function apply(ctx, reviewed, resolveTargets) {
     }
     done.backup = { revision, path: sourceBackup };
     await saveReceipt();
-    const jobs = await collect(await inventory(sourceBackup), ctx, targets);
+    const jobs = await collect(await inventory(sourceBackup), { ...ctx, source }, targets, done);
     for (const item of items) {
       ctx.signal?.throwIfAborted();
       if (item.id === 'backup') {
@@ -205,18 +244,22 @@ async function apply(ctx, reviewed, resolveTargets) {
         continue;
       }
       const job = jobs.get(item.id);
+      // A previous activation may have committed the cron store immediately
+      // before losing its receipt. Reconcile only the exact reviewed definition.
+      const alreadyScheduled = item.kind === 'cron' && job?.item.details.targetMatches;
       if (!job || job.item.details.revision !== item.details?.revision ||
-          job.item.details.targetRevision !== item.details?.targetRevision || job.item.status !== 'planned') {
+          (!alreadyScheduled && (job.item.details.targetRevision !== item.details?.targetRevision || job.item.status !== 'planned'))) {
         results.push(errorItem(item, new MigrationError('这项资料或迁移条件在确认后有变动，请重新预览。')));
         continue;
       }
       try {
-        const changed = await job.write();
+        const changed = await job.write(saveReceipt);
         done[item.id] = item.details.revision;
         await saveReceipt();
         results.push({
           ...item,
           status: changed ? 'migrated' : 'skipped',
+          ...(!changed && { deferredCompletion: true }),
           message: item.message + (changed ? '。已完成。' : '。已经迁移，跳过。'),
         });
       } catch (error) {
@@ -259,6 +302,7 @@ export function buildProvider(resolveTargets, runtime) {
   return {
     id: 'vivicloud',
     label: '旧版 Vivic',
+    deferredApply: { retrySafe: true },
     description: '搬入记忆、提醒、大屏卡片和个人资料。',
     async detect(ctx) {
       const source = sourcePath(ctx.source);
@@ -283,6 +327,13 @@ export function buildProvider(resolveTargets, runtime) {
       const active = { ...ctx, runtime: ctx.runtime ?? runtime };
       const selection = reviewed ?? (await plan(active, resolveTargets));
       if (ctx.dryRun) return selection;
+      // The setup host projects the reviewed plan into staging and skips all
+      // after-promotion writes. This phase needs no plugin-owned artifacts.
+      if (ctx.configRuntime && selection.metadata?.stateIdentity &&
+          selection.metadata.stateIdentity !== digest(await canonical(ctx.stateDir))) {
+        if (selection.items.some((i) => i.status === 'planned')) fail(wizardModelHint);
+        return selection;
+      }
       if (active.runtime?.config && !active.configRuntime) {
         const { withCachedMigrationConfigRuntime } = await import('openclaw/plugin-sdk/migration-runtime');
         active.runtime = withCachedMigrationConfigRuntime(active.runtime, ctx.config);

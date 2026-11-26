@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
+import { digest } from '../lib/files.js';
 import { pluginStores } from '../../space/lib/storage.js';
 import { openCards } from '../../space/lib/cards.js';
 
@@ -41,6 +42,154 @@ await runWithLocalStateOwner({
     }
     const item = (plan, id) => plan.items.find((i) => i.id === id);
     const scenario = process.argv[3];
+    if (scenario === 'wizard') {
+      const ctx = { config: current(), stateDir, source: root + '/source', reportDir: stateDir + '/migration/test',
+        includeSecrets: false, overwrite: false };
+      const plan = await provider.plan(ctx);
+      assert.equal(provider.deferredApply.retrySafe, true);
+      assert(plan.items.filter((i) => i.status === 'planned').every((i) => i.applyPhase === 'after-promotion'));
+      const staged = { ...plan, target: root + '/stage/workspace', items: plan.items.map((i) =>
+        i.status === 'planned' ? { ...i, status: 'skipped', reason: 'deferred until durable onboarding promotion' } : i) };
+      const stagedCtx = { ...ctx, stateDir: root + '/stage/state', reportDir: root + '/stage/state/migration/test',
+        configRuntime: { current, mutateConfigFile() { assert.fail('staged config write'); } } };
+      await provider.apply(stagedCtx, staged);
+      const withChat = await provider.plan({ ...ctx, includeSecrets: true });
+      assert.match(withChat.warnings.join(' '), /暂存阶段验证新对话模型.*openclaw migrate vivicloud/);
+      const chatStage = { ...withChat, items: withChat.items.map((i) =>
+        i.applyPhase === 'after-promotion' && i.status === 'planned' ? { ...i, status: 'skipped' } : i) };
+      await assert.rejects(provider.apply(stagedCtx, chatStage), /openclaw migrate vivicloud/);
+      await assert.rejects(fs.stat(root + '/stage'), { code: 'ENOENT' });
+      await assert.rejects(fs.stat(stateDir + '/backups'), { code: 'ENOENT' });
+      const durable = { ...ctx, configRuntime: { current, mutateConfigFile } };
+      const applied = await provider.apply(durable, plan);
+      assert.equal(applied.summary.errors, 0, JSON.stringify(applied.items.filter((i) => i.status === 'error')));
+      assert((await fs.stat(applied.metadata.sourceBackup + '/vivicloud.db')).isFile());
+      assert.equal((await fs.readdir(stateDir + '/vivic-migrate/receipts')).length, 1);
+      assert.equal(JSON.parse(await fs.readFile(ctx.reportDir + '/report.json')).summary.errors, 0);
+      const replay = await provider.apply({ ...durable, config: current() }, plan);
+      assert.equal(replay.summary.errors, 0);
+      assert.equal(replay.summary.migrated, 0);
+      for (const item of plan.items.filter((i) => i.status === 'planned'))
+        assert.equal(replay.items.find((i) => i.id === item.id).deferredCompletion, true, item.id);
+      // A crash can land between the scheduler transaction and receipt rename.
+      const receipts = stateDir + '/vivic-migrate/receipts';
+      const file = receipts + '/' + (await fs.readdir(receipts))[0];
+      const done = JSON.parse(await fs.readFile(file));
+      delete done['schedules-remind'];
+      delete done.schedules.remind;
+      await fs.writeFile(file, JSON.stringify(done));
+      const recovered = await applyItems({ ...durable, config: current() }, plan, 'schedules-remind');
+      assert.equal(recovered.items[0].deferredCompletion, true);
+      assert.equal(JSON.parse(await fs.readFile(file)).schedules.remind[0].id, 'daily');
+      return;
+    }
+    if (scenario === 'explicit-agent') {
+      ctx.config.agents.entries = { alice: { workspace: root + '/alice' }, bob: { workspace: root + '/bob' } };
+      ctx.targetAgentId = 'bob';
+      const plan = await provider.plan(ctx);
+      assert.equal(plan.target, root + '/bob');
+      assert.equal(plan.metadata.agentDir, stateDir + '/agents/bob/agent');
+      assert.equal((await applyItems(ctx, plan, 'memories', 'schedules-remind')).summary.errors, 0);
+      assert((await fs.stat(root + '/bob/memory/imports/vivicloud/permanent.md')).isFile());
+      assert.equal((await loadCronStore(await resolveCronStorePathAsync())).jobs[0].agentId, 'bob');
+      await assert.rejects(fs.stat(root + '/alice'), { code: 'ENOENT' });
+      return;
+    }
+    if (scenario === 'utility') {
+      await mutateConfigFile({
+        base: 'runtime', afterWrite: { mode: 'auto' },
+        mutate(draft) {
+          draft.agents.defaults.utilityModel = 'other/shared';
+          draft.agents.entries = { main: { utilityModel: { primary: 'other/local', fallbacks: ['other/fallback'] } } };
+        },
+      });
+      ctx.config = current();
+      const id = 'config-background';
+      assert.equal(item(await provider.plan(ctx), id).status, 'conflict');
+      ctx.overwrite = true;
+      assert.equal((await applyItems(ctx, await provider.plan(ctx), id)).summary.errors, 0);
+      const { defaults, entries } = current().agents;
+      assert.equal(defaults.utilityModel, 'other/shared');
+      assert.deepEqual(entries.main.utilityModel, { primary: 'openai/gpt-6-astra', fallbacks: ['other/fallback'] });
+      assert.deepEqual(entries.main.models['openai/gpt-6-astra'].agentRuntime, { id: 'codex' });
+      assert.equal(defaults.models?.['openai/gpt-6-astra'], undefined);
+      const sourceConfig = JSON.parse(await fs.readFile(ctx.source + '/config.json'));
+      sourceConfig.models.background = sourceConfig.models.chat;
+      await fs.writeFile(ctx.source + '/config.json', JSON.stringify(sourceConfig));
+      await mutateConfigFile({
+        base: 'runtime', afterWrite: { mode: 'auto' },
+        mutate(draft) { draft.agents.entries.main.utilityModel = { fallbacks: ['other/fallback'] }; },
+      });
+      ctx.config = current();
+      ctx.overwrite = false;
+      assert.equal(item(await provider.plan(ctx), 'secret-background').status, 'conflict');
+      ctx.overwrite = true;
+      const withKey = await provider.plan(ctx);
+      assert.equal((await applyItems(ctx, withKey, id, 'secret-background')).summary.errors, 0);
+      assert.match(current().agents.entries.main.utilityModel.primary, /^vivic-background-.+\/test-chat$/);
+      assert.deepEqual(current().agents.entries.main.utilityModel.fallbacks, ['other/fallback']);
+      assert.equal(current().agents.defaults.utilityModel, 'other/shared');
+      return;
+    }
+    if (scenario === 'deleted-schedules' || scenario === 'legacy-deleted') {
+      const id = 'schedules-remind';
+      const imported = await applyItems(ctx, await provider.plan(ctx), id);
+      assert.equal(imported.summary.errors, 0);
+      const receipts = stateDir + '/vivic-migrate/receipts';
+      const receiptFile = receipts + '/' + (await fs.readdir(receipts))[0];
+      const receipt = JSON.parse(await fs.readFile(receiptFile));
+      assert.equal(receipt.schedules.remind[0].id, 'daily');
+      const key = await resolveCronStorePathAsync();
+      const store = await loadCronStore(key);
+      assert.equal(receipt.schedules.remind[0].source, JSON.parse(store.jobs[0].description).scope);
+      const db = new DatabaseSync(ctx.source + '/vivicloud.db');
+      if (scenario === 'legacy-deleted') {
+        const r = db.prepare("SELECT * FROM schedules WHERE id='daily'").get();
+        const legacy = {
+          id: store.jobs[0].id, agentId: 'main', name: r.title,
+          description: JSON.stringify({ source: 'vivicloud', id: 'daily', urgent: true, timezone: 'Pacific/Honolulu' }),
+          enabled: true, createdAtMs: r.created_at, updatedAtMs: r.updated_at,
+          schedule: { kind: 'cron', expr: r.cron, tz: 'Pacific/Honolulu', staggerMs: 0 },
+          deleteAfterRun: false, sessionTarget: 'main', wakeMode: 'now',
+          payload: { kind: 'systemEvent', text: r.prompt }, state: { nextRunAtMs: r.next_run_at },
+        };
+        store.jobs = [legacy];
+        await saveCronStore(key, store);
+        delete receipt.schedules;
+        receipt[id] = digest([legacy]);
+        await fs.writeFile(receiptFile, JSON.stringify(receipt));
+      }
+      try { db.exec("DELETE FROM schedules WHERE id='daily'"); } finally { db.close(); }
+      const review = await provider.plan(ctx);
+      assert.match(item(review, id).reason, /旧版已删除.*daily.*确认后停用/);
+      assert.equal((await applyItems(ctx, review, id)).summary.conflicts, 1);
+      assert.equal((await loadCronStore(key)).jobs[0].enabled, true);
+      ctx.overwrite = true;
+      const approved = await provider.plan(ctx);
+      store.jobs[0].name = '用户刚修改';
+      await saveCronStore(key, store);
+      assert.equal((await applyItems(ctx, approved, id)).summary.errors, 1);
+      assert.equal((await applyItems(ctx, await provider.plan(ctx), id)).summary.errors, 0);
+      assert.equal((await loadCronStore(key)).jobs[0].enabled, false);
+      assert.equal(item(await provider.plan(ctx), id).status, 'skipped');
+      store.jobs[0].description = JSON.stringify({ source: 'vivicloud', id: 'daily', scope: 'other' });
+      store.jobs[0].enabled = true;
+      await saveCronStore(key, store);
+      assert.equal(item(await provider.plan(ctx), id).status, 'skipped');
+      return;
+    }
+    if (scenario === 'reminder-delivery') {
+      ctx.config.cron = { failureAlert: { enabled: true, channel: 'slack', to: 'channel:team' } };
+      const plan = await provider.plan(ctx);
+      assert.match(item(plan, 'schedules-remind').message, /仅写入主会话.*确认收件人.*daily/);
+      assert.equal((await applyItems(ctx, plan, 'schedules-remind')).summary.errors, 0);
+      const [job] = (await loadCronStore(await resolveCronStorePathAsync())).jobs;
+      assert.equal(job.sessionTarget, 'main');
+      assert.deepEqual(job.payload, { kind: 'agentTurn', message: '提醒内容', toolsAllow: [] });
+      assert.deepEqual(job.delivery, { mode: 'none' });
+      assert.equal(job.failureAlert, false);
+      return;
+    }
     if (scenario === 'project-schedules' || scenario === 'delivery') {
       if (scenario === 'project-schedules') {
         const db = new DatabaseSync(ctx.source + '/vivicloud.db');
@@ -122,17 +271,17 @@ await runWithLocalStateOwner({
       updated.jobs[0].state.lastRunAtMs = Date.now();
       await saveCronStore(key, updated);
       assert.equal(item(await provider.plan(ctx), id).status, 'skipped');
-      updated.jobs[0].payload.text = '目标端修改';
+      updated.jobs[0].payload.message = '目标端修改';
       await saveCronStore(key, updated);
       assert.equal(item(await provider.plan(ctx), id).status, 'conflict');
       const approved = await provider.plan(overwrite);
-      updated.jobs[0].payload.text = '确认后再次修改';
+      updated.jobs[0].payload.message = '确认后再次修改';
       await saveCronStore(key, updated);
       assert.equal((await applyItems(overwrite, approved, id)).summary.errors, 1);
-      assert.equal((await loadCronStore(key)).jobs[0].payload.text, '确认后再次修改');
+      assert.equal((await loadCronStore(key)).jobs[0].payload.message, '确认后再次修改');
       const again = await provider.plan(overwrite);
       assert.equal((await applyItems(overwrite, again, id)).summary.errors, 0);
-      assert.equal((await loadCronStore(key)).jobs[0].payload.text, '提醒内容');
+      assert.equal((await loadCronStore(key)).jobs[0].payload.message, '提醒内容');
       assert.equal((await loadCronStore(key)).jobs[0].state.lastRunAtMs, updated.jobs[0].state.lastRunAtMs);
       const changedSource = new DatabaseSync(ctx.source + '/vivicloud.db');
       try { changedSource.exec("UPDATE schedules SET enabled=0 WHERE id='daily'"); }
@@ -167,7 +316,7 @@ await runWithLocalStateOwner({
         staggerMs: 0,
       });
       assert.equal(JSON.parse(reminder.description).urgent, true);
-      assert.equal(reminder.payload.text, '提醒内容');
+      assert.equal(reminder.payload.message, '提醒内容');
       assert.equal(store.jobs.find((job) => job.schedule.kind === 'at').payload.message, '任务内容');
       const stores = pluginStores({
         openKeyedStoreV2: (options) =>

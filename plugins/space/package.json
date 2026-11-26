@@ -1,6 +1,6 @@
 {
   "name": "@vivic/openclaw-space",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "在 Vivic Space 大屏上展示 OpenClaw 卡片和字幕",
   "files": ["index.js", "lib", "space", "scripts/selftest.mjs", "openclaw.plugin.json", "README.md"],

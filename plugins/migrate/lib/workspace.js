@@ -1,4 +1,5 @@
 import * as fs from 'node:fs/promises';
+import { hash } from 'node:crypto';
 import path from 'node:path';
 import { domainToASCII } from 'node:url';
 import { atomicFile, digest, fail, fileHash, json, putText, readJson, safePath, stat } from './files.js';
@@ -145,7 +146,21 @@ function skills(recipes, specialties) {
     });
 }
 
-export async function workspaceJobs(add, source, targets, now) {
+function memoryText(row) {
+  const { content, ...meta } = row;
+  return ['---', 'vivicloud: ' + JSON.stringify(meta), '---', '', content, ''].join('\n');
+}
+
+// Older receipts only attest to the whole memory batch. Recover individual
+// hashes from its sealed backup only when that batch digest also matches.
+export function restoreMemoryReceipt(done, rows, now) {
+  const expired = rows.filter((r) => r.valid_until != null && r.valid_until <= now);
+  if (digest([rows, expired.map((r) => r.id)]) !== done.memories) return;
+  done.memoryFiles = Object.fromEntries(rows.filter((r) => r.valid_until == null)
+    .map((r) => [digest(r.id), hash('sha256', memoryText(r))]));
+}
+
+export async function workspaceJobs(add, source, targets, now, done) {
   const { data, config, root, attachmentDirs } = source;
   const workspace = targets.workspaceDir,
     state = targets.stateDir;
@@ -154,45 +169,70 @@ export async function workspaceJobs(add, source, targets, now) {
   const limited = data.memories.length - permanent.length;
   const memoryPath = (row) => safePath(workspace, 'memory/imports/vivicloud/' + component(row.id) + '.md');
   let memoryWrites = permanent.length + expired.length;
-  if (!memoryWrites && workspace) {
-    // A pre-fix import may have left a timed memory in the searchable directory.
-    for (const row of data.memories) {
-      if (await stat(await memoryPath(row))) {
-        memoryWrites++;
-        break;
-      }
+  const editedTimed = [];
+  let needsRemoval = false;
+  if (workspace && (!memoryWrites || done.memories || done.memoryFiles)) {
+    for (const row of data.memories.filter((r) => r.valid_until != null)) {
+      // Old releases could leave timed memories in the searchable directory.
+      const previous = done.memoryFiles?.[digest(row.id)];
+      const file = await memoryPath(row);
+      if (!(await stat(file))) continue;
+      memoryWrites++;
+      needsRemoval = true;
+      if (await fileHash(file) !== (previous ?? hash('sha256', memoryText(row)))) editedTimed.push(row.id);
     }
   }
   add(
     'memories',
     'memory',
     `记忆 ${data.memories.length} 条，其中 ${expired.length} 条已过期，仅归档；` +
-      `${limited - expired.length} 条尚未到期的限时记忆仅备份。新系统不能自动失效，只有 ${permanent.length} 条永久记忆进入检索`,
+      `${limited - expired.length} 条尚未到期的限时记忆仅备份。新系统不能自动失效，只有 ${permanent.length} 条永久记忆进入检索` +
+      (limited && done.memories && !done.memoryFiles ? '。旧回执与可用备份无法核对，工作区中来源不明的文件须手动核对' : '') +
+      (editedTimed.length ? `。工作区内 ${editedTimed.length} 条限时记忆有用户编辑，须手动移出检索（旧编号：${editedTimed.join('、')}）` : ''),
     [data.memories, expired.map((row) => row.id)],
     memoryWrites,
-    async () => {
+    async (saveReceipt) => {
       let changed = false;
+      const edited = [];
+      done.memoryFiles ??= {};
       for (const row of data.memories) {
-        const { content, ...meta } = row;
         const file = await memoryPath(row);
-        const text = ['---', 'vivicloud: ' + JSON.stringify(meta), '---', '', content, ''].join('\n');
-        if (row.valid_until == null)
-          changed = (await putText(file, text)) || changed;
-        else {
-          if (row.valid_until <= now) {
-            const target = await safePath(state, 'vivic-migrate/archive/expired-memories/' + component(row.id) + '.json');
-            changed = (await putText(target, json(row))) || changed;
+        const text = memoryText(row);
+        const next = hash('sha256', text);
+        const key = digest(row.id);
+        const previous = done.memoryFiles?.[key];
+        const actual = (await stat(file)) && await fileHash(file);
+        const matches = row.valid_until != null && previous ? actual === previous : actual === next || actual === previous;
+        if (actual && !matches) {
+          edited.push(row.id);
+        } else if (row.valid_until == null) {
+          if (actual !== next) {
+            await atomicFile(file, (tmp) => fs.writeFile(tmp, text, { mode: 0o600 }), Boolean(actual));
+            changed = true;
           }
-          if (await stat(file)) {
-            if ((await fs.readFile(file, 'utf8')) !== text)
-              fail('限时记忆在新工作区被编辑过，请手动核对。');
+          if (previous !== next) {
+            done.memoryFiles[key] = next;
+            await saveReceipt();
+          }
+        } else {
+          if (actual) {
             await fs.unlink(file);
             changed = true;
           }
+          if (previous) {
+            delete done.memoryFiles[key];
+            await saveReceipt();
+          }
+        }
+        if (row.valid_until != null && row.valid_until <= now) {
+          const target = await safePath(state, 'vivic-migrate/archive/expired-memories/' + component(row.id) + '.json');
+          changed = (await putText(target, json(row))) || changed;
         }
       }
+      if (edited.length) fail('记忆文件与上次写入不同，已保留用户编辑，请手动核对（旧编号：' + edited.join('、') + '）。');
       return changed;
     },
+    { details: { needsRemoval } },
   );
   const learned = skills(data.recipes, data.specialties);
   add(
@@ -255,18 +295,25 @@ export async function workspaceJobs(add, source, targets, now) {
   const messageIds = new Set(messages.map((r) => r.id));
   const excludedAttachments = new Set(data.attachments.filter((r) =>
     r.project_id != null || (r.message_id != null && !messageIds.has(r.message_id))).map((r) => r.id));
-  const attachmentRows = data.attachments.filter((r) => !excludedAttachments.has(r.id));
-  const attachments = source.attachments.filter(({ rel }) => !excludedAttachments.has(rel.replace(/\.(thumb|txt)$/, '')));
+  const files = new Set(source.attachments.map(({ rel }) => rel));
+  const eligible = data.attachments.filter((r) => !excludedAttachments.has(r.id));
+  const missing = eligible.filter((r) => !files.has(r.id));
+  const attachmentRows = eligible.filter((r) => files.has(r.id));
+  const excludedFiles = new Set([...excludedAttachments, ...missing.map((r) => r.id)]
+    .flatMap((id) => [id, id + '.thumb', id + '.txt']));
+  const attachments = source.attachments.filter(({ rel }) => !excludedFiles.has(rel));
+  const directories = missing.length && !attachments.length && !attachmentRows.length ? [] : attachmentDirs;
   add(
     'attachments',
     'file',
     '附件 ' + attachmentRows.length + ' 条登记、' + attachments.length + ' 个文件' +
+      (missing.length ? `，${missing.length} 条原件缺失，登记及衍生文件仅备份（旧编号：${missing.map((r) => r.id).join('、')}）` : '') +
       (excludedAttachments.size ? `，另有 ${excludedAttachments.size} 条项目或未迁消息的附件仅备份` : ''),
-    [attachments, attachmentDirs, attachmentRows],
-    attachmentDirs.length + attachments.length + attachmentRows.length,
+    [attachments, directories, attachmentRows, missing.map((r) => r.id)],
+    directories.length + attachments.length + attachmentRows.length,
     async () => {
       let changed = false;
-      for (const rel of attachmentDirs) {
+      for (const rel of directories) {
         const dir = await safePath(workspace, path.join('attachments', rel));
         if (!(await stat(dir))) {
           await fs.mkdir(dir, { recursive: true, mode: 0o700 });
