@@ -73,14 +73,14 @@
 | `owner` | `agent`、`user`、`waiting_user`。终态以 `phase` 为准。 |
 | `phase` | `idle` 表示这个会话没有任务。`awaiting_activation` 表示等待确认或重试，`starting` 表示正在启动、配对或核验前台桌面。等待 ready 后才开放观察、接管与普通帧。其余为 `running`、`completed`、`cancelled`、`stopped`。 |
 | `failureReason`、`notificationError` | 分别为启动失败原因、原对话通知投递失败的提示，可直接显示。在状态仍有失败原因时保留重试入口。 |
-| `intervention` | 等待用户介入时返回 `{id,app,reason,nodeId,prompt?}`。有 `prompt` 时直接展示，例如「请你自己按『确认付款』」。按钮名取自目标控件或其标签的可读文字、无障碍描述，最多 20 字，去除凭据和表单值。仅有控件标识、引用过期或无法提取按钮名时省略；登录和凭据介入使用固定中文提示。原因有 `login`、`password`、`verification_code`、`captcha`、可疑浮层的 `overlay`，以及提交类动作、系统限制观察或无法核验操作时的 `review`。显示「需要采取行动」、具体站点或应用和原因；缺少 `prompt` 时显示 `current`。 |
+| `intervention` | 等待用户介入时返回 `{id,app,reason,nodeId,prompt?}`。有 `prompt` 时直接展示，例如「请你自己按『确认付款』」。按钮交接时只引用目标可读文字或无障碍描述中命中的已知操作词（如「确认付款」「发送」「删除」「完成」），最多 20 字。收件人、表单内容、用途不明或只有资源标识的控件、过期引用统一返回「请打开画面，亲自完成最后一步」。从已填写表单返回时提示「返回可能丢失或保存草稿，请你自己决定」。登录和凭据介入使用固定中文提示。原因有 `login`、`password`、`verification_code`、`captcha`、可疑浮层的 `overlay`，以及提交类动作、系统限制观察或无法核验操作时的 `review`。显示「需要采取行动」、具体站点或应用和原因；缺少 `prompt` 时显示 `current`。 |
 | `summary`、`finalFrame` | 成功完结提供摘要。有最后截图时附 `finalFrame:true`，可用同一任务标识调用 `frame` 取得静态图。该字段缺省时只展示摘要。结果文字和表格仍由原对话交付。 |
 
 服务在内存中保留最近 16 项任务。开始下一任务时撤下上项任务的完成截图。过期或服务重启后，入口失效。普通模型观察可包含图片；面板的独占帧通过私有接口传输。客户端可将正常完成摘要保留在原消息，敏感画面禁止缓存。
 
 ## 网关方法
 
-首次连接或重连，可以用 `vivic.phone.status({})` 发现进行中的任务。成功结果为下例，单台平板最多一项。`awaiting_activation`、`starting`、`running` 都属于进行中。服务按原任务的会话实例、会话写权限、工具权限和平板所有者身份核验，已接入网关但没有该任务权限、没有任务或任务已结束时均返回 `{"tasks":[]}`。网关在请求进入插件前检查连接是否有权调用状态方法（至少 `operator.read`）。任务列表中的每项只含下列五个字段，发现查询不会建立或取消订阅。客户端使用返回的两个标识再取详情。
+首次连接或重连，可以用 `vivic.phone.status({})` 发现进行中的任务。成功结果为下例，单台平板最多一项。`awaiting_activation`、`starting`、`running` 都属于进行中。服务按原任务的会话实例、会话写权限、工具权限和平板所有者身份核验，确认连接没有该任务权限、没有任务或任务已结束时，发现查询返回 `{"tasks":[]}`。权限正在刷新或暂时无法核验时，发现查询和带会话查询均返回错误 `UNAVAILABLE` 和 `retryable:true`。客户端保留任务入口，稍后重试原查询。网关在请求进入插件前检查连接是否有权调用状态方法（至少 `operator.read`）。任务列表中的每项只含下列五个字段，发现查询不会建立或取消订阅。客户端使用返回的两个标识再取详情。
 
 ```json
 {"tasks":[{"taskId":"<任务标识>","sessionKey":"agent:main:main","phase":"running","owner":"agent","intent":"查看上海的天气"}]}
@@ -126,6 +126,7 @@
 | `ADMIN_REQUIRED` | 当前连接缺少确认启用所需的管理员权限。 |
 | `TASK_NOT_FOUND`、`TASK_NOT_ACTIVE` | 在原会话重查任务；历史任务可查看已有结果。 |
 | `CONFIRMATION_EXPIRED` | 取消挑战已失效。如仍要取消，在当前连接重新开始二次确认。 |
+| `UNAVAILABLE` | 状态查询暂时无法核验权限，保留当前任务入口并稍后重试。 |
 | `FORBIDDEN` | 当前身份、会话权限或安全连接条件不满足，停止该请求。 |
 | `INVALID_REQUEST`、`SERVICE_UNAVAILABLE`、`NODE_INVOKE_FAILED` | 分别表示请求未被接受、服务暂不可用、节点调用失败。展示中文说明。 |
 

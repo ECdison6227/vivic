@@ -78,6 +78,7 @@ function gatewayFixture(f, handler) {
   }, registerHttpRoute(route) { privateRoute = route; } }, () => f.phone, async (method, params) => {
     if (method === 'vivic.phone.statusAccess') {
       const { as, invocation } = requests.getStore();
+      if (auth.accessError) return { ok: false, error: auth.accessError };
       if (params.sessionKey !== invocation.target.sessionKey || auth.toolAllowed === false ||
           !as.connect.scopes.some(s => ['operator.write', 'operator.admin'].includes(s)))
         return { ok: false, error: { code: 'FORBIDDEN', message: '无原会话写权限' } };
@@ -111,7 +112,10 @@ function gatewayFixture(f, handler) {
       hasCurrentClientAuthority: () => !request.signal.aborted,
       context: { broadcastToConnIds(name, payload, ids) { pushes.push({ name, payload, ids: [...ids] }); } },
       params: { sessionKey: ctx.sessionKey, taskId: f.taskId, ...params },
-      respond(ok, data, error) { result = ok ? data : { code: error.code, error: error.message }; request.abort(); } }));
+      respond(ok, data, error) {
+        result = ok ? data : { code: error.code, error: error.message, ...(error.retryable && { retryable: true }) };
+        request.abort();
+      } }));
     return result;
   }
   async function privateRequest(token, data) {
@@ -178,6 +182,32 @@ test('启用确认能力按连接返回，管理员和普通写入者的状态�
   const idle = await g.rpc('status', { taskId: undefined }, writer);
   assert.equal(idle.phase, 'idle');
   assert.equal(idle.activation.canConfirm, false);
+});
+
+test('权限刷新时任务发现和带会话查询均可重试，恢复后可查，明确拒绝时才隐藏任务', async t => {
+  const f = await fixture(t), g = gatewayFixture(f);
+  const discovery = { sessionKey: undefined, taskId: undefined };
+  const pending = { code: 'UNAVAILABLE', retryable: true, message: '网关内部诊断', details: { code: 'SESSION_ACCESS_REFRESHING' } };
+  const thrown = Object.assign(new Error(pending.message), { name: 'SessionMutationAuthorizationChangedError', error: pending });
+  for (const stage of ['dispatch', 'retain', 'assertCurrent']) {
+    const retain = g.auth.retain;
+    if (stage === 'dispatch') g.auth.accessError = pending;
+    else if (stage === 'retain') g.auth.retain = () => { throw thrown; };
+    else g.auth.retain = () => ({ ...retain.call(g.auth), assertCurrent() { throw thrown; } });
+    for (const params of [discovery, { subscribe: true }]) {
+      const result = await g.rpc('status', params);
+      assert.deepEqual(result, { code: 'UNAVAILABLE', error: '暂时无法核验原会话权限，请稍后重试', retryable: true });
+    }
+    f.phone.event('progress');
+    assert.deepEqual(g.pushes, []);
+    delete g.auth.accessError;
+    g.auth.retain = retain;
+    assert.equal((await g.rpc('status', discovery)).tasks[0].taskId, f.taskId);
+    assert.equal((await g.rpc('status')).taskId, f.taskId);
+  }
+  g.auth.toolAllowed = false;
+  assert.deepEqual(await g.rpc('status', discovery), { tasks: [] });
+  assert.equal((await g.rpc('status')).code, 'FORBIDDEN');
 });
 
 test('私有路径相对网关根，过期令牌、旧帧编号及像素变化有可分支的错误码', async t => {
@@ -382,7 +412,7 @@ test('付款、发送和未知目标在派发前直接交给用户，等待期�
     assert.equal(notice.owner, 'waiting_user');
     assert.equal(notice.intervention.reason, 'review');
     assert.ok(notice.current.includes(instruction));
-    if (button === '未知操作') assert.ok(!('prompt' in notice.intervention));
+    if (button === '未知操作') assert.equal(notice.intervention.prompt, '请打开画面，亲自完成最后一步');
     else assert.equal(notice.intervention.prompt, '请你自己按『' + button.split(' ')[0] + '』');
     assert.doesNotMatch(JSON.stringify(notice), /100 元|抄送|其他人|frame-data/);
     assert.equal(f.phone.observation, undefined);
@@ -396,6 +426,31 @@ test('付款、发送和未知目标在派发前直接交给用户，等待期�
   }
 });
 
+test('邮件草稿自动和主动交接时，普通状态与进度隐藏收件人，返回操作保留草稿风险', async t => {
+  for (const ref of ['recipient', 'back']) {
+    for (const explicit of [false, true]) {
+      const f = await fixture(t), g = gatewayFixture(f);
+      const s = snapshot('张晓岚', 'example.mail');
+      s.nodes[0].ref = 'recipient';
+      s.nodes.push({ ...s.nodes[0], ref: 'back', text: '返回', bounds: [0,110,100,150] },
+        { ref: 'body', role: 'text_field', text: '草稿含私人地址', flags: { enabled: true, editable: true },
+          actions: ['set_text'], bounds: [0,160,100,210] });
+      f.phone.rpc = async () => ({ ok: true, payload: { payload: s } });
+      await f.observe(s);
+      await g.rpc('status', { subscribe: true });
+      if (explicit) f.task({ action: 'request_user', reason: 'review', app: s.package, snapshotId: s.snapshotId, ref });
+      else await assert.rejects(f.operate({ action: 'act', confirmed: true, snapshotId: s.snapshotId,
+        mobileAction: { type: 'activate', ref } }), { code: 'ACTION_REQUIRED' });
+      const progress = g.pushes.at(-1).payload;
+      assert.equal(progress.kind, 'action_required');
+      for (const view of [await g.rpc('status'), progress]) {
+        assert.equal(view.intervention.prompt, ref === 'back' ? '返回可能丢失或保存草稿，请你自己决定' : '请打开画面，亲自完成最后一步');
+        assert.doesNotMatch(JSON.stringify(view), /张晓岚|草稿含私人地址|frame-data/);
+      }
+    }
+  }
+});
+
 test('过期按钮引用仍可交接且不会提示错误按钮，也不要求助手补充改动确认', async t => {
   const f = await fixture(t);
   const s = snapshot('购买');
@@ -403,7 +458,7 @@ test('过期按钮引用仍可交接且不会提示错误按钮，也不要求�
   const waiting = f.task({ action: 'request_user', app: '示例', reason: 'review', snapshotId: '旧快照', ref: 'n1' });
   assert.equal(waiting.owner, 'waiting_user');
   assert.doesNotMatch(waiting.current, /购买/);
-  assert.ok(!('prompt' in waiting.intervention));
+  assert.equal(waiting.intervention.prompt, '请打开画面，亲自完成最后一步');
   assert.match(waiting.current, /自己按画面提示完成/);
 
   const second = await fixture(t);
@@ -1885,6 +1940,8 @@ test('只向已确认的空输入框派发写入，非空时修改、清空和�
       await assert.rejects(work, /独占画面|自己按「返回」/);
       assert.equal(f.phone.task.owner, 'waiting_user');
       assert.equal(f.phone.task.intervention.reason, 'review');
+      assert.equal(f.phone.task.intervention.prompt, action.type === 'set_text'
+        ? '请打开画面，亲自完成最后一步' : '返回可能丢失或保存草稿，请你自己决定');
       assert.deepEqual(dispatched, []);
     }
   }

@@ -79,20 +79,22 @@ const label = (text, ref, parentRef) => node(text, { ref, parentRef, role: 'text
 const field = (text, extra = {}) => node(text, { ref: 'field', role: 'text_field', bounds: [0,90,80,150],
   flags: { enabled: true, editable: true }, actions: ['set_text'], ...extra });
 
-test('介入提示只取当前按钮的短名称，过滤表单值、凭据、金额和资源标识', () => {
+test('介入提示只引用已知操作词，收件人、表单内容和不明按钮使用通用提示', () => {
   const button = (s, action = activate) => pressInstruction(action, s, actionFinding(action, s)).prompt;
   assert.equal(button(page(node('确认付款 ¥ 123.45'))), '请你自己按『确认付款』');
   assert.equal(button(page(node(null, { contentDescription: 'Pay Alice' })), tap), '请你自己按『Pay』');
   assert.equal(button(page(node(''), label('继续', 'title', 'button'), field('保密草稿'))), '请你自己按『继续』');
-  assert.equal(button(page(node('预约保密草稿', { viewId: 'app:id/primary' }), field('保密草稿'))), '请你自己按『预约』');
   assert.equal(button(page(node('向测试收款人付款'), field('测试收款人'))), '请你自己按『付款』');
-  const long = '检查本次预订的全部选项并再次核对预约地点和时间';
-  assert.equal(button(page(node(long), field('草稿'))), '请你自己按『' + [...long].slice(0, 20).join('') + '』');
   for (const s of [
     page(node('', { viewId: 'app:id/btnDelete' })), page(node('临时密码：SecretPass')),
     page(node('草稿内容'), field('草稿内容')), page(node(''), field('确认付款', { parentRef: 'button' })),
     page(node('动态码 ABCD')), page(node(''), label('隐藏', 'caption', 'unrelated')),
-  ]) assert.equal(button(s), undefined);
+    page(node('张晓岚'), field('草稿')), page(node(null, { contentDescription: 'Alice Smith' })),
+    page(node('预约保密草稿', { viewId: 'app:id/primary' }), field('保密草稿')),
+    page(node('检查本次预订的全部选项并再次核对预约地点和时间'), field('草稿')),
+    page(node('设置')), page(node('确认付款'), field('确认付款')),
+    page(node('Pay', { viewId: 'app:id/recipientChip' })), page(node('收件人：提交')),
+  ]) assert.equal(button(s), '请打开画面，亲自完成最后一步');
 });
 
 test('语义激活选最近可点击祖先，裁剪的文字仍参与按钮与弹窗判定', () => {

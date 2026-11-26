@@ -4,9 +4,9 @@
 
 ## 安卓客户端接入
 
-首次连接或重连时，调用 `vivic.phone.status({})`，从 `tasks` 取得有权查看的进行中任务。每项仅含 `taskId`、`sessionKey`、`phase`、`owner`、`intent`。没有任务或没有原任务权限时列表为空。打开任务后带原 `sessionKey` 查询详情或订阅；服务仍由网关核验原会话写权限和 `vivic_phone_task` 工具权限。
+首次连接或重连时，调用 `vivic.phone.status({})`，从 `tasks` 取得有权查看的进行中任务。每项仅含 `taskId`、`sessionKey`、`phase`、`owner`、`intent`。没有任务或确认没有原任务权限时列表为空。权限暂时无法核验时，两种查询均返回 `UNAVAILABLE` 和 `retryable:true`，客户端保留任务入口并稍后重试。打开任务后带原 `sessionKey` 查询详情或订阅；服务仍由网关核验原会话写权限和 `vivic_phone_task` 工具权限。
 
-收到待启用状态时，按 `activation.canConfirm` 决定是否显示确认按钮。等待人工介入时优先展示 `intervention.prompt`，例如「请你自己按『确认付款』」；短按钮名最多 20 字。登录与凭据提示使用固定文案。没有可读按钮名时展示已有的 `current`。
+收到待启用状态时，按 `activation.canConfirm` 决定是否显示确认按钮。等待人工介入时优先展示 `intervention.prompt`，例如「请你自己按『确认付款』」。提示只引用已知操作词，最多 20 字。收件人、表单内容、用途不明的控件和过期引用统一提示「请打开画面，亲自完成最后一步」。从已填写表单返回时提示「返回可能丢失或保存草稿，请你自己决定」。登录与凭据提示使用固定文案。
 
 接管返回的 `privatePath` 相对网关根路径，客户端应先加上自己的 `contextPath`。例如部署前缀为 `/gateway` 时，独占请求地址为 `/gateway/vivic-phone/private`。按错误 `code` 处理清除画面、重新取帧、等待设备、重新接管和管理员确认等情况。网关和私有接口均提供中文 `message`，私有接口同时保留原有 `error` 字符串。完整错误码和请求示例见上方客户端协议。
 

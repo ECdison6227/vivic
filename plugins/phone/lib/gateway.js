@@ -18,6 +18,19 @@ function forViewer(result, client) {
   return result?.activation ? { ...result, activation: { ...result.activation, canConfirm: isAdmin(client) } } : result;
 }
 
+function statusError(cause) {
+  if (cause instanceof PhoneError) return clientError(cause);
+  // The router returns an error envelope; a retained session grant throws
+  // the same envelope on .error when its membership check is pending or revoked.
+  const error = cause?.error ?? cause;
+  const code = error?.gatewayCode ?? error?.code;
+  if (code === 'FORBIDDEN' || error?.details?.code === 'MISSING_SCOPE')
+    return { code: 'FORBIDDEN', message: '当前连接无权查询原会话的虚拟平板任务' };
+  if (code === 'INVALID_REQUEST' && !error.retryable)
+    return { code, message: '原会话的状态查询参数无效' };
+  return { code: 'UNAVAILABLE', message: '暂时无法核验原会话权限，请稍后重试', retryable: true };
+}
+
 function gatewaySender(client) {
   const internal = client?.internal;
   requirePhone(client?.connId && client.connect?.role === 'operator' && internal?.authenticatedOperator === true &&
@@ -113,7 +126,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
       read.target = auth.target;
       read.grant = auth.retain();
       respond(true, {});
-    } catch (e) { respond(false, undefined, clientError(e)); }
+    } catch (e) { respond(false, undefined, statusError(e)); }
   }, sessionPolicy);
   api.registerGatewayMethod('vivic.phone.status', async req => {
     const { client, params = {}, respond } = req;
@@ -121,15 +134,15 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     const read = { conn: client?.connId };
     try {
       requirePhone(params && typeof params === 'object' && !Array.isArray(params));
-      gatewaySender(client);
+      const caller = gatewaySender(client);
       const phone = getPhone();
-      const candidate = phone?.task;
-      if (discover && !phone?.hasOpenTask) return respond(true, { tasks: [] });
       requirePhone(phone, '虚拟平板服务未连接', 'SERVICE_UNAVAILABLE');
+      const candidate = phone.task;
+      if (discover && (!phone.hasOpenTask || !resolveOwner(candidate.ownerId, caller))) return respond(true, { tasks: [] });
       read.sessionKey = discover ? candidate.sessionKey : params.sessionKey;
       const reply = await statusRead.run(read,
         () => dispatch('vivic.phone.statusAccess', { ...params, sessionKey: read.sessionKey }));
-      requirePhone(reply.ok && read.grant, '无法核验原会话写权限和平板工具权限', 'FORBIDDEN');
+      if (!reply.ok || !read.grant) throw reply.error ?? new Error('未取得会话授权');
       const sender = checkViewer(req, phone, read.grant);
       requirePhone(getPhone() === phone, '虚拟平板服务已停止', 'SERVICE_UNAVAILABLE');
       if (discover) {
@@ -149,8 +162,9 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
       }
       respond(true, forViewer(result, client));
     } catch (e) {
-      if (discover) return respond(true, { tasks: [] });
-      respond(false, undefined, clientError(e));
+      const error = statusError(e);
+      if (discover && error.code === 'FORBIDDEN') return respond(true, { tasks: [] });
+      respond(false, undefined, error);
     } finally {
       read.closed = true;
       read.grant?.release();
