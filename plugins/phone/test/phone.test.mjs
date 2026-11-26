@@ -777,9 +777,84 @@ test('phone-e2e-11 桌面日历的登录提示允许原任务观察和面板看�
   assert.equal(f.phone.frame, undefined);
   assert.equal(f.phone.observation, undefined);
 
-  f.device.privateScreenSource = async () => true;
+  f.device.privateScreenSource = async () => 'notification_window';
   await assert.rejects(f.operate(), /独占/);
   assert.equal(f.phone.task.intervention.reason, 'verification_code');
+});
+
+test('phone-e2e-12 的完整桌面文字、日期和时间可观察；不可读桌面图层只隐藏像素，保留应用图标', async t => {
+  const f = await fixture(t), app = 'com.google.android.apps.nexuslauncher';
+  const home = snapshot('', app);
+  // Text and descriptions from the uiautomator dump. Structural cases below exercise the Android normalizer roles.
+  const labels = ['11:39','11月26日周四','11月26日星期四 上午11:39','Chrome','Gmail','Google','Google 应用','Google 搜索',
+    'Google 智能镜头','Play 商店','YouTube','主屏幕','指针','文件夹：Google，4 个或更多项目','日历','日历安排','登录',
+    '登录即可查看您的日程','相册','设置','语音搜索','资讯一览','预测的应用：Play 商店','预测的应用：设置'];
+  home.nodes = labels.map((label, i) => ({ ...home.nodes[0], ref: 'n' + i, parentRef: 'root',
+    role: 'button', text: i % 2 ? label : null, contentDescription: i % 2 ? null : label, viewId: app + ':id/icon' }));
+  const root = { ref: 'root', role: 'node', bounds: [0,0,2560,1600], text: null, flags: { enabled: true } };
+  home.nodes.unshift(root);
+  f.phone.rpc = async () => ({ ok: true, payload: { payload: home } });
+  const g = gatewayFixture(f, f.phone.rpc);
+  const log = t.mock.method(console, 'info', () => {});
+  const normal = await f.operate();
+  assert.deepEqual(normal.details.nodes.slice(1).map(n => n.text ?? n.contentDescription), labels);
+  assert.equal(normal.content.at(-1).type, 'image');
+  assert.equal((await g.rpc('frame')).base64, 'frame-data');
+
+  home.nodes.push({ ...root, ref: 'layer', parentRef: 'root' });
+  f.device.signature = 'layer visible';
+  const partial = await f.operate();
+  assert.ok(partial.details.nodes.some(n => n.text === '设置'));
+  assert.ok(partial.content.every(c => c.type === 'text'));
+  assert.match((await g.rpc('frame')).error, /截图已隐藏/);
+  assert.equal(f.phone.frame, undefined);
+  assert.equal(f.phone.status().owner, 'agent');
+  assert.equal(f.events.some(e => e.kind === 'action_required'), false);
+  assert.match(log.mock.calls.at(-1).arguments[0], /"rule":"opaque_region","role":"node","bounds":\[0,0,2560,1600\]/);
+  const fresh = await f.operate();
+  const button = fresh.details.nodes.find(n => n.text === '设置');
+  assert.equal((await f.before({ action: 'act', snapshotId: home.snapshotId, confirmed: true,
+    mobileAction: { type: 'activate', ref: button.ref } })).block, undefined);
+});
+
+test('模型、面板、主动接管、动作与桌面停看的诊断仅含固定规则、角色、边界及实际包名', async t => {
+  const log = t.mock.method(console, 'info', () => {});
+  const app = 'com.google.android.apps.nexuslauncher';
+  for (const path of ['model','panel','home','request','take','button']) {
+    const f = await fixture(t);
+    const page = snapshot('保密内容', path === 'home' ? app : 'example.app');
+    const n = page.nodes[0];
+    n.ref = 'private-ref';
+    n.viewId = 'example.app:id/private_identifier';
+    n.contentDescription = '不可进入日志';
+    const g = gatewayFixture(f, async () => ({ ok: true, payload: { payload: page } }));
+    f.phone.rpc = async () => ({ ok: true, payload: { payload: page } });
+    let expected;
+    if (['model','panel','home'].includes(path)) {
+      n.text = '[redacted]'; n.flags.editable = true; n.role = 'text_field';
+      if (path === 'panel') assert.ok((await g.rpc('frame')).error);
+      else await assert.rejects(f.operate(), /独占|已隐藏/);
+      assert.equal(f.phone.task.owner, path === 'home' ? 'agent' : 'waiting_user');
+      expected = ['password_field','text_field',n.bounds];
+    } else if (path === 'request') {
+      f.task({ action: 'request_user', reason: 'login', app: 'private.spoofed' });
+      expected = ['agent_requested_login','window',null];
+    } else if (path === 'take') {
+      await f.operate(); assert.ok((await g.rpc('takeover')).token);
+      expected = ['user_takeover','window',null];
+    } else {
+      n.text = '发送私密正文';
+      await f.operate();
+      await assert.rejects(f.operate({ action: 'act', snapshotId: page.snapshotId, confirmed: true,
+        mobileAction: { type: 'activate', ref: n.ref } }), /自己按/);
+      expected = ['manual_button_or_dialog','button',n.bounds];
+    }
+    const message = log.mock.calls.at(-1).arguments[0];
+    assert.match(message, /^\[vivic-phone\] /);
+    const [rule, role, bounds] = expected;
+    assert.deepEqual(JSON.parse(message.slice('[vivic-phone] '.length)), { rule, role, bounds,
+      package: path === 'request' ? 'unknown' : page.package });
+  }
 });
 
 test('刷新面板遇到普通 PIN、动态码或空白语义树都只允许独占查看', async t => {
@@ -913,7 +988,7 @@ test('疑似码、短信应用和通知栏同时关闭模型内容与普通面�
       const rpc = async () => ({ ok: true, payload: { payload: s } });
       const g = gatewayFixture(f, rpc);
       f.phone.rpc = rpc;
-      f.device.privateScreenSource = async (pkg, guard) => { guard(); assert.equal(pkg, app); return privateSource; };
+      f.device.privateScreenSource = async (pkg, guard) => { guard(); assert.equal(pkg, app); return privateSource && 'sms_handler'; };
       if (path === 'model') await assert.rejects(f.operate(), /独占/);
       else assert.ok((await g.rpc('frame')).error);
       assert.equal(f.phone.task.intervention.reason, 'verification_code');
@@ -933,6 +1008,34 @@ function tokenClient(g) {
   // Stock OpenClaw can authenticate a shared-token operator without a paired operator device or named role.
   return { ...g.client, connId: 'shared', authenticatedUserProfile: { profileId: gatewayOwner }, internal: { authenticatedOperator: true } };
 }
+
+test('同一会话重复 begin、重启及模型请求均不能代替确认；仅管理员确认后复用 v3 记录', async t => {
+  const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const first = await fixture(t, new TabletActivation(dir));
+  assert.equal(first.phone.status().phase, 'awaiting_activation');
+  assert.throws(() => first.phone.taskAction(ctx, beginTask), /已有任务/);
+  await assert.rejects(async () => handleLocal(first.phone, { method: 'confirmActivation', ctx,
+    params: { ...activationConsent, taskId: first.taskId } }, () => {}), /无效/);
+  assert.equal(first.device.starts, 0);
+  assert.equal(new TabletActivation(dir).confirmed, false);
+  await first.phone.close();
+
+  const next = await fixture(t, new TabletActivation(dir)), g = gatewayFixture(next);
+  assert.equal(next.phone.status().activation.status, 'required');
+  assert.ok((await g.rpc('confirmActivation', { ...activationConsent, accepted: false })).error);
+  assert.equal(next.device.starts, 0);
+  next.device.enrollment = { async enroll() {} };
+  assert.equal((await g.rpc('confirmActivation', activationConsent)).phase, 'starting');
+  await next.phone.task.startup.work;
+  await next.phone.close();
+
+  const later = await fixture(t, new TabletActivation(dir), { ...ctx, runId: randomUUID() });
+  assert.notEqual(later.taskId, first.taskId);
+  assert.equal(later.phone.status().phase, 'running');
+  assert.equal(later.phone.status().activation.status, 'confirmed');
+  assert.ok(!later.events.some(e => e.kind === 'activation_required'));
+});
 
 test('命令行发起、共享令牌确认，安卓与 webchat 所有者可继续原任务；重启沿用绑定', async t => {
   const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
@@ -1040,7 +1143,7 @@ test('缓存帧和最后截图在同像素通知浮层出现后也转入独占',
     const f = await fixture(t), g = gatewayFixture(f);
     await f.observe();
     assert.ok(f.phone.frame);
-    f.device.privateScreenSource = async () => true;
+    f.device.privateScreenSource = async () => 'notification_window';
     if (path === 'panel') assert.match((await g.rpc('frame')).error, /独占/);
     else {
       f.task({ action: 'progress', completed: 2, current: '已检查' });

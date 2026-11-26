@@ -186,10 +186,11 @@ test('私有 adb 只启动 Unix 服务，模拟器必须继承宿主的出站限
 test('从 Android 获取短信处理应用和可见通知窗，无法辨认窗口或处理器时转人工', async () => {
   const device = new AndroidDevice(import.meta.dirname);
   for (const [handlers, windows, expected] of [
-    ['example.app/.Sms','MainActivity',true], ['com.vendor/.Sms','NotificationShade',true],
-    ['com.vendor/.Sms','HeadsUpWindow',true], ['No activities found','MainActivity',false],
-    ['com.vendor/.Sms','com.vendor/.Incoming',true], ['com.vendor/.Sms','other.app/.Floating',true],
-    ['com.vendor/.Sms','example.app/.Activity',false], ['com.vendor/.Sms','MainActivity',false], ['unexpected','MainActivity',true], ['No activities found','',true],
+    ['example.app/.Sms','MainActivity','sms_handler'], ['com.vendor/.Sms','NotificationShade','notification_window'],
+    ['com.vendor/.Sms','HeadsUpWindow','notification_window'], ['No activities found','MainActivity',false],
+    ['com.vendor/.Sms','com.vendor/.Incoming','other_visible_window'], ['com.vendor/.Sms','other.app/.Floating','other_visible_window'],
+    ['com.vendor/.Sms','example.app/.Activity',false], ['com.vendor/.Sms','MainActivity',false],
+    ['unexpected','MainActivity','unknown_sms_handlers'], ['No activities found','','unknown_visible_windows'],
   ]) {
     device.privateAdb = async args => {
       if (args.includes('query-activities')) {

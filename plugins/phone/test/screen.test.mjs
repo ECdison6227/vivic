@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inspectSnapshot, requiresUser, pressInstruction, redactScreenCodes } from '../lib/screen.js';
+import { inspectSnapshot, actionFinding, pressInstruction, redactScreenCodes } from '../lib/screen.js';
 
 const node = (text, extra) => ({ text, ref: 'button', bounds: [0, 0, 80, 80], role: 'button',
   flags: { clickable: true, enabled: true }, actions: ['activate'], ...extra });
@@ -46,11 +46,31 @@ test('大小写混合和标签前后、分节点、全角的短码都隐藏', ()
     ['xy（临时有效）是您的访问码', 'xy'],
   ]) {
     const p = page(node(text));
-    assert.deepEqual(inspectSnapshot(p), { app: p.package, sensitive: 'verification_code' }, text);
+    assert.equal(inspectSnapshot(p).sensitive, 'verification_code', text);
     assert.ok(!redactScreenCodes(text).includes(value), text);
   }
   const p = page(node('访问码'), node('', { ref: 'value', contentDescription: 'xy' }));
   assert.equal(inspectSnapshot(p).sensitive, 'verification_code');
+});
+
+test('跨节点短码记录命中标签的位置，窗口标题、未知角色及坏边界均不泄露原值', () => {
+  const p = page(node('说明'), node('访问码', { role: 'text', ref: 'sensitive-ref', bounds: [5,6,70,80] }),
+    node('purple', { ref: 'value' }));
+  const match = inspectSnapshot(p);
+  assert.deepEqual(match.diagnostic, { rule: 'labeled_code', role: 'text', bounds: [5,6,70,80] });
+  p.windowTitle = 'PIN: purple';
+  assert.deepEqual(inspectSnapshot(p).diagnostic, { rule: 'labeled_code', role: 'window', bounds: null });
+  const bad = page(node('sensitive value', { role: 'private-role', bounds: ['private-coordinate'] }));
+  assert.deepEqual(inspectSnapshot(bad).diagnostic, { rule: 'malformed_node', role: 'unknown', bounds: null });
+});
+
+test('只提供桌面界面树时仍核验目标，支持无资源名的设置按钮并拦截坐标和提交', () => {
+  const s = { ...page(node('设置')), package: 'com.google.android.apps.nexuslauncher' };
+  const activate = { type: 'activate', ref: 'button' };
+  assert.equal(actionFinding(activate, s, true), undefined);
+  assert.equal(actionFinding({ type: 'tap', x: 2, y: 2 }, s, true).rule, 'unverified_desktop_target');
+  s.nodes[0].text = '发送';
+  assert.equal(actionFinding(activate, s, true).rule, 'manual_button_or_dialog');
 });
 
 test('提交和破坏性按钮、资源标识及弹窗文字在点按和激活前均要求人工操作', () => {
@@ -58,18 +78,18 @@ test('提交和破坏性按钮、资源标识及弹窗文字在点按和激活�
     'Send','Pay','Buy','Place order','Submit','Post','删除','清除','重置','卸载','恢复出厂','注销','格式化','停用',
     'Delete','Clear','Erase','Reset','Uninstall','Remove','Factory reset','Sign out','Deactivate']) {
     for (const action of [{ type: 'tap', x: 2, y: 2 }, { type: 'activate', ref: 'button' }]) {
-      assert.ok(requiresUser(action, page(node(word))), word);
+      assert.ok(actionFinding(action, page(node(word))), word);
       // A known navigation label would otherwise pass, even in this flattened dialog.
       const dialog = page(node('返回'), node(word, { ref: 'warning', flags: {}, bounds: [0, 90, 100, 120] }));
-      assert.ok(requiresUser(action, dialog), word);
+      assert.ok(actionFinding(action, dialog), word);
       dialog.nodes.pop();
       dialog.windowTitle = word;
-      assert.ok(requiresUser(action, dialog), word);
+      assert.ok(actionFinding(action, dialog), word);
       assert.match(pressInstruction(action, dialog), /自己按「返回」/);
     }
   }
   const action = { type: 'activate', ref: 'button' };
-  assert.ok(requiresUser(action, page(node('搜索', { viewId: 'shop:id/placeOrderButton' }))));
+  assert.ok(actionFinding(action, page(node('搜索', { viewId: 'shop:id/placeOrderButton' }))));
   assert.match(pressInstruction(action, page(node('Pay Alice'))), /自己按「Pay」/);
   assert.match(pressInstruction(action, page(node('', { contentDescription: '确认支付' }))), /自己按「确认支付」/);
 });
@@ -77,20 +97,20 @@ test('提交和破坏性按钮、资源标识及弹窗文字在点按和激活�
 test('普通准备动作可执行，歧义目标、无可核验标签和未识别的手势交给用户', () => {
   const activate = { type: 'activate', ref: 'button' }, tap = { type: 'tap', x: 2, y: 2 };
   const menu = page(node('菜单'));
-  assert.equal(requiresUser(activate, menu), false);
-  assert.equal(requiresUser(tap, menu), false);
+  assert.equal(actionFinding(activate, menu), undefined);
+  assert.equal(actionFinding(tap, menu), undefined);
   for (const p of [page(node('')), page(node('继续')), page(node('菜单'), node('发送', { ref: 'overlap' }))])
-    assert.ok(requiresUser(tap, p));
-  assert.ok(requiresUser({ ...tap, x: 300 }, menu));
-  assert.ok(requiresUser({ type: 'swipe', x1: 2, y1: 2, x2: 2, y2: 2, durationMs: 10 }, menu));
-  assert.ok(requiresUser({ ...activate, ref: 'unknown' }, menu));
+    assert.ok(actionFinding(tap, p));
+  assert.ok(actionFinding({ ...tap, x: 300 }, menu));
+  assert.ok(actionFinding({ type: 'swipe', x1: 2, y1: 2, x2: 2, y2: 2, durationMs: 10 }, menu));
+  assert.ok(actionFinding({ ...activate, ref: 'unknown' }, menu));
   const input = page(node('正文', { role: 'text_field', flags: { enabled: true, editable: true }, actions: ['set_text'] }),
     node('发送', { ref: 'send' }));
-  assert.equal(requiresUser({ type: 'set_text', ref: 'button' }, input), false);
-  assert.ok(requiresUser({ type: 'set_text', ref: 'send' }, input));
+  assert.equal(actionFinding({ type: 'set_text', ref: 'button' }, input), undefined);
+  assert.ok(actionFinding({ type: 'set_text', ref: 'send' }, input));
   const scroll = { type: 'scroll', direction: 'forward', ref: 'button' };
-  assert.ok(requiresUser(scroll, menu));
+  assert.ok(actionFinding(scroll, menu));
   const scrollable = { flags: { enabled: true, scrollable: true }, actions: ['scroll_forward'] };
-  assert.equal(requiresUser(scroll, page(node('列表', scrollable))), false);
-  assert.ok(requiresUser(scroll, page(node('Slide to Pay', scrollable))));
+  assert.equal(actionFinding(scroll, page(node('列表', scrollable))), undefined);
+  assert.ok(actionFinding(scroll, page(node('Slide to Pay', scrollable))));
 });

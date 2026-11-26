@@ -367,17 +367,20 @@ export class AndroidDevice {
       const lines = handlers.split('\n').map(line => line.trim());
       const count = /^(\d+) activit(?:y|ies) found:$/i.exec(lines[0]);
       const components = lines.filter(line => /^[\w.]+\/[\w.$]+$/.test(line));
-      if (!count || Number(count[1]) !== components.length) return true;
-      if (components.some(component => component.split('/')[0] === app)) return true;
+      if (!count || Number(count[1]) !== components.length) return 'unknown_sms_handlers';
+      if (components.some(component => component.split('/')[0] === app)) return 'sms_handler';
     }
     const windows = await shell(['dumpsys', 'window', 'visible']);
     guard();
     const headers = windows.split('\n').filter(line => /^\s*Window #\d+ Window\{/.test(line));
-    return !headers.length || headers.some(line => {
+    if (!headers.length) return 'unknown_visible_windows';
+    for (const line of headers) {
+      if (/NotificationShade|NotificationPanel|HeadsUp|StatusBarExpanded/i.test(line)) return 'notification_window';
       const pkg = /\bu\d+ ([\w.]+)\//.exec(line)?.[1];
       // A second app in split screen or a floating activity is outside the observed tree.
-      return (pkg && pkg !== app) || /NotificationShade|NotificationPanel|HeadsUp|StatusBarExpanded/i.test(line);
-    });
+      if (pkg && pkg !== app) return 'other_visible_window';
+    }
+    return false;
   }
   async privateScreenshot(guard) {
     return projectFrame(await this.privateAdb(['exec-out', 'screencap', '-p'], guard));

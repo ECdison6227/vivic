@@ -62,3 +62,13 @@ test('原版 Code Mode auto 将插件操作工具保留在顶层，核心工具�
   assert.equal(calls.length, 4);
   assert.equal(deviceCalls, 0);
 });
+
+test('助手工具不能替管理员调用首次启用确认', () => {
+  const method = 'vivic.phone.confirmActivation';
+  for (const [toolName, params, ctx] of [
+    ['exec', { command: 'openclaw gateway call ' + method }, {}],
+    ['exec', { code: 'callGateway("' + method + '")' }, { toolKind: 'code_mode_exec' }],
+    ['gateway', { method }, {}],
+    [method, { accepted: true, version: 3 }, {}],
+  ]) assert.match(beforeTool({ toolName, params }, ctx).blockReason, /用户.*确认/);
+});

@@ -5,8 +5,12 @@ const privateDevice = /(?:^|[^\w])(?:adb(?:\.exe)?|emulator(?:\.exe)?|qemu-syste
 
 const directError = '禁止通过 exec、adb 或模拟器端口直接操作设备。' + useTablet;
 
+const activationMethod = 'vivic.phone.confirmActivation';
+const userConfirmation = { block: true, blockReason: '首次启用须由用户在原任务面板确认，请显示风险提醒并等待。' };
+
 export function beforeTool(event, ctx, readBinding) {
   const { toolName, params: p } = event;
+  if (toolName === activationMethod || (toolName === 'gateway' && p?.method === activationMethod)) return userConfirmation;
   if (toolName === 'mobile_ui') {
     const node = typeof p?.node === 'string' && p.node.trim();
     const binding = node && readBinding?.();
@@ -17,7 +21,8 @@ export function beforeTool(event, ctx, readBinding) {
   }
   if (['exec', 'bash', 'exec_command', 'process', 'write_stdin', 'shell'].includes(toolName) || ctx.toolKind === 'code_mode_exec') {
     // Inspect argv, shell text, interactive input and environment without logging their contents.
-    const text = JSON.stringify(p).replace(/['"\\]/g, '');
+    const text = JSON.stringify(p ?? {}).replace(/['"\\]/g, '');
+    if (text.includes(activationMethod)) return userConfirmation;
     if (privateDevice.test(text) || /\b(?:mobile\.ui\.(?:act|observe)|node\.invoke|node\.pair\.approve)\b/i.test(text))
       return { block: true, blockReason: directError };
   }
