@@ -1,6 +1,6 @@
-import { PhoneError } from './control.js';
-const homes = new Set(['com.android.launcher3', 'com.google.android.apps.nexuslauncher']);
-export const isHome = name => homes.has(name);
+import { PhoneError } from './errors.js';
+import { isHome } from './screen.js';
+export { isHome };
 const agent = 'top.edsionc.vivic.debug';
 const pkg = '[a-zA-Z][a-zA-Z0-9_.]*';
 const resumed = new RegExp('(?:topResumedActivity|mResumedActivity|mCurrentFocus)[^\\n]*?\\bu0 (' + pkg + ')/');
@@ -25,11 +25,11 @@ export async function resetDesktop(shell, guard) {
   const tasks = await recent();
   // Reconnecting the Vivic node on cold boot may already have covered the old foreground app.
   for (const name of new Set([previous, ...tasks.map(t => t.owner)])) {
-    if (name && !homes.has(name) && name !== agent && name !== 'com.android.systemui')
+    if (name && !isHome(name) && name !== agent && name !== 'com.android.systemui')
       await run(['am', 'force-stop', '--user', '0', name]);
   }
   for (const { id } of await recent()) await run(['am', 'stack', 'remove', id]);
   // Never expose an old screen if the platform rejected removal or HOME did not settle.
   await run(['am', 'start', '-W', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.HOME']);
-  if (!homes.has(await top()) || (await recent()).length) throw new PhoneError('未能核验空白桌面和最近任务，虚拟平板保持关闭');
+  if (!isHome(await top()) || (await recent()).length) throw new PhoneError('未能核验空白桌面和最近任务，虚拟平板保持关闭');
 }

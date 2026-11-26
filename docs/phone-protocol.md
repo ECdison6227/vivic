@@ -36,6 +36,8 @@
 
 助手的 `vivic_phone_task.begin` 提供意图与有序计划。客户端在 `originRunId` 对应的原消息下展示任务。准备时显示意图占位，设备就绪后开始取帧。收起时保留标题与当前动作，大图关闭后回到原消息。计划完成数、设备上的当前动作、任务完结是三个独立字段。
 
+桌面日历小部件的登录提示或普通应用的「登录」按钮可以正常观察。密码或验证码输入框、短信、通知和普通应用中显示的疑似短码会启动独占介入。桌面只有小部件文字含疑似码时，观察和普通取帧返回内容已隐藏的错误，控制权保持原状态。客户端可刷新或由用户主动接管，错误结果不含屏幕文字或截图。
+
 打开任务视图时调用 `vivic.phone.status` 并传入 `subscribe:true`。此连接随即收到定向事件 `vivic.phone.progress`，每条都携带完整状态、动作类别 `kind` 和版本号。成功完结事件另有 `finalSnapshot`，内容是最后截图的帧结构。等待介入时的事件只携带状态与介入入口。连接关闭或会话权限撤销会停止投递，`subscribe:false` 主动结束订阅。一条连接同一时刻订阅一个对话。
 
 另有轻量通知 `plugin.vivic-phone.progress`，供未打开视图的客户端发现更新。其载荷示例为
@@ -64,7 +66,7 @@
 | `owner` | `agent`、`user`、`waiting_user`。终态以 `phase` 为准。 |
 | `phase` | `idle` 表示这个会话没有任务。`awaiting_activation` 表示等待确认或重试，`starting` 表示正在启动、配对或清理桌面。等待 ready 后才开放观察、接管与普通帧。其余为 `running`、`completed`、`cancelled`、`stopped`。 |
 | `failureReason`、`notificationError` | 分别为启动失败原因、原对话通知投递失败的提示，可直接显示。在状态仍有失败原因时保留重试入口。 |
-| `intervention` | 仅等待登录等人工介入期间有 `{id,app,reason,nodeId}`。原因有 `login`、`password`、`verification_code`、`captcha`，以及交易字段或动作无法核验时的 `review`。显示「需要采取行动」、具体站点或应用和原因。 |
+| `intervention` | 仅等待登录等人工介入期间有 `{id,app,reason,nodeId}`。原因有 `login`、`password`、`verification_code`、`captcha`，以及系统限制观察或无法核验画面、交易字段或动作时的 `review`。显示「需要采取行动」、具体站点或应用和原因。 |
 | `confirmationRequired`、`confirmation` | 可核验的付款和发送分别返回 `payment` 和 `send`。需要人工操作时见 `intervention`。有待确认回答卡时返回 `{id,card}`。按原对话的回答卡规范渲染，点明确的确认按钮才调用 `confirm`。 |
 | `confirmationOutcome` | 本次核对的 `{id,status}`。`pending` 表示已受理，`approved` 表示节点已接受操作，业务结果仍须重新观察。`failed` 表示节点执行未获证实，旧卡失效。 |
 | `summary`、`finalFrame` | 仅成功完结提供摘要和 `finalFrame:true`。以同一标识调用 `frame` 取得最后截图，用该静态图替代动画。结果文字和表格仍由原对话交付。 |

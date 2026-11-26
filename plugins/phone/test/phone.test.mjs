@@ -480,10 +480,12 @@ test('启动、配对或 quietUpdates 失败不占用平板，同一任务重试
   const node = readyNode;
   let fail;
   const stage = name => { assert.equal(f.phone.busy, undefined); if (fail === name) throw new PhoneError(name); };
-  f.device.start = async () => stage('启动');
+  f.device.start = async () => {
+    stage('启动');
+    f.device.enrollment.save({ nodeId: dedicated });
+  };
   f.device.life = new AbortController();
   f.device.enrollment = new Enrollment(dir);
-  f.device.enrollment.save({ nodeId: dedicated });
   f.device.enableControl = async () => {};
   f.device.quietUpdates = async () => stage('quietUpdates');
   const g = gatewayFixture(f, async method => {
@@ -699,8 +701,38 @@ test('顶层操作工具内部派发、过滤并释放，独占和核心工具�
   assert.equal(calls.length, 3);
 });
 
-test('刷新面板遇到普通 PIN、动态码、无输入框登录页或空白语义树都只允许独占查看', async t => {
-  for (const text of ['Your PIN is 1234', '动态码为 43210', 'OTP: 12345678', 'Login', '']) {
+test('phone-e2e-11 桌面日历的登录提示允许原任务观察和面板看屏', async t => {
+  const f = await fixture(t);
+  const app = 'com.google.android.apps.nexuslauncher', home = snapshot('', app);
+  // Visible strings recorded by the e2e-11 UI dump. Bounds and refs are local test data.
+  const labels = ['11月26日周四', '11月26日星期四 上午3:27', '9°C', 'Chrome', 'Gmail', 'Google',
+    'Play Store', 'YouTube', '日历', '登录', '登录即可查看您的日程', '相册', '设置'];
+  home.nodes = labels.map((text, i) => ({ ...home.nodes[0], ref: 'n' + i, text, role: text === '登录' ? 'button' : 'text' }));
+  const rpc = async () => ({ ok: true, payload: { payload: home } });
+  f.phone.rpc = rpc;
+  const g = gatewayFixture(f, rpc);
+  assert.equal((await g.rpc('frame')).base64, 'frame-data');
+  const result = await f.operate();
+  assert.deepEqual(result.details.nodes.map(n => n.text), labels);
+  assert.equal(result.content[1].type, 'image');
+  assert.equal(f.phone.status().owner, 'agent');
+  assert.equal(f.phone.task.intervention, undefined);
+
+  home.nodes.at(-1).text = '访问码：blue';
+  f.device.signature = 'changed';
+  assert.match((await g.rpc('frame')).error, /短码/);
+  await assert.rejects(f.operate(), /短码/);
+  assert.equal(f.phone.status().owner, 'agent');
+  assert.equal(f.phone.frame, undefined);
+  assert.equal(f.phone.observation, undefined);
+
+  f.device.privateScreenSource = async () => true;
+  await assert.rejects(f.operate(), /独占/);
+  assert.equal(f.phone.task.intervention.reason, 'verification_code');
+});
+
+test('刷新面板遇到普通 PIN、动态码或空白语义树都只允许独占查看', async t => {
+  for (const text of ['Your PIN is 1234', '动态码为 43210', 'OTP: 12345678', '']) {
     const f = await fixture(t);
     const s = snapshot(text);
     if (!text) s.nodes = [];
@@ -859,6 +891,7 @@ test('疑似码、短信应用和通知栏同时关闭模型内容与普通面�
   for (const path of ['model', 'panel']) {
     for (const [label, app, privateSource] of [
       ['1234 is your Instagram code.', 'example.app', false], ['取件 AB12C7', 'example.app', false],
+      ['aB4z', 'example.app', false], ['访问码：violet', 'example.app', false],
       ['新消息', 'com.google.android.apps.messaging', false], ['新通知', 'com.android.systemui', false],
       ['私人内容', 'example.customhandler', true],
     ]) {

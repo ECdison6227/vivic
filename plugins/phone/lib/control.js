@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { approvalKind, inspectSnapshot, transactionEvidence } from './screen.js';
+import { approvalKind, inspectSnapshot, isHome, transactionEvidence } from './screen.js';
 import { NodePermits } from './node-policy.js';
 import { activationNotice, activationVersion, gatewayOwnerKey, resolveOwner } from './activation.js';
 
@@ -313,7 +313,7 @@ export class Phone {
           10000 + (p.mobileAction.durationMs ?? p.mobileAction.ms ?? 0));
         requirePhone(outcomes.has(outcome?.code), '节点结果未知，请重新观察并核实');
         if (outcome.code === 'secure_content') {
-          this.protect('当前应用', 'login', node);
+          this.protect('当前应用', 'review', node);
           throw new PhoneError('需要用户在独占画面完成验证');
         }
       }
@@ -426,7 +426,7 @@ export class Phone {
       guard();
       requirePhone(!value?.outcome || outcomes.has(value.outcome.code), '节点结果未知，请重新观察并核实');
       if (value?.outcome?.code === 'secure_content') {
-        this.protect('当前应用', 'login', f.node); throw new PhoneError('需要用户介入');
+        this.protect('当前应用', 'review', f.node); throw new PhoneError('需要用户介入');
       }
       const { snapshot, sensitive, app } = await this.inspectScreen(value?.snapshot ?? value, f.node, guard);
       guard();
@@ -464,9 +464,11 @@ export class Phone {
     if (page.sensitive) return page;
     // Only the dedicated device exposes its package resolver and visible windows.
     const privateSource = node === this.device.nodeId ? await this.device.privateScreenSource(page.app, guard) :
-      !['com.android.settings', 'com.android.launcher3', 'com.google.android.apps.nexuslauncher'].includes(page.app);
+      page.app !== 'com.android.settings' && !isHome(page.app);
     guard();
-    return privateSource ? { sensitive: 'verification_code', app: page.app } : page;
+    if (privateSource) return { sensitive: 'verification_code', app: page.app };
+    if (page.withholdWidgetText) throw new PhoneError('桌面文字含疑似短码或无法完整核验，已隐藏本次画面和文字。可刷新或在任务面板接管查看');
+    return page;
   }
   async checkFrameSource(frame, guard) {
     const sensitive = await this.device.privateScreenSource(frame.app, guard);

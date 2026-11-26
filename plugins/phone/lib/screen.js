@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 
 export const digest = data => createHash('sha256').update(data).digest('hex');
+export const isHome = name => name === 'com.android.launcher3' || name === 'com.google.android.apps.nexuslauncher';
 const payment = /支付|付款|购买|下单|订购|转账|确认订单|\b(pay|buy|purchase|checkout|subscribe)\b/i;
 const send = /发送|发布|提交|分享|发帖|评论|寄出|\b(send|submit|publish|post|share)\b/i;
 
 // Mask only recognizable formatted values, within one accessibility label. A bare year,
-// short number, or word containing both capital letters and digits remains ambiguous.
+// short number, or word containing both letters and digits remains ambiguous.
 const formatted = [
   /(?:人民币|[¥￥$€£]|\b(?:CNY|RMB|USD|EUR|GBP)\s*)\s*\d+(?:,\d{3})*(?:\.\d{1,2})?(?![\dA-Za-z])/giu,
   /(?<![\w.])\d+(?:,\d{3})*(?:\.\d{1,2})?\s*(?:元|人民币|美元|欧元|英镑|(?:USD|CNY|EUR|GBP)\b)/giu,
@@ -19,12 +20,33 @@ const formatted = [
 function codeSpans(text) {
   let masked = text;
   for (const format of formatted) masked = masked.replace(format, match => ' '.repeat(match.length));
-  return masked.matchAll(/(?<![a-zA-Z0-9])(?=[A-Z0-9]*\d)[A-Z0-9]{4,8}(?![a-zA-Z0-9])/gu);
+  return masked.matchAll(/(?<![a-z0-9])(?=[a-z0-9]{0,7}\d)[a-z0-9]{4,8}(?![a-z0-9])/giu);
 }
-const suspectedCode = value => !codeSpans((value || '').normalize('NFKC')).next().done;
+// Test user-visible values, not resource IDs or accessibility refs. A label and its
+// value may be in separate nodes. Explicitly labeled short codes can be all letters.
+const codeLabel = /访问码|验证码|校验码|动态码|口令|登[录入]码|安全码|短信验证|\b(?:(?:access|verification|security|one[ -]?time)\s*code|code|passcode|pin|otp|two[ -]factor)\b/iu;
+// A value can be next to the label, follow a short explanatory clause ("有效期五分钟："),
+// or precede the label ("blue is your OTP"). A separator can also be a node boundary.
+const shortValue = /^[\s"'“「(（【\[]*([a-z0-9_@*#+!-]{1,16})(?![a-z0-9_@*#+!-])/iu;
+const assignedValue = /^[^\n:：=]{0,24}?(?:[:：=为是]|\bis\b)\s*["'“「(（【\[]?[^\s"'”」，。]{1,16}(?=[\s"'”」，。]|$)/iu;
+const precedingValue = /(?:^|[^a-z0-9_@*#!-])([a-z0-9_@*#!-]{1,16})(?:\s+is\s+(?:your\s+)?|\s*是(?:您的|你的)?|\s*[:：=（(]|\n)\s*$/iu;
+// Also catch an isolated token with explanatory text between it and the label.
+// Bound the local window; this does not inspect the rest of the screen or a whole log.
+const isolatedValue = /(?:^|[^a-z0-9_@*#!+\s-])\s*[a-z0-9_@*#!+-]{1,16}\s*(?=$|[^a-z0-9_@*#!+\s-])/iu;
+function labeledCode(text) {
+  for (const match of text.matchAll(new RegExp(codeLabel, 'giu'))) {
+    const end = match.index + match[0].length;
+    const after = text.slice(end, end + 64);
+    const before = text.slice(Math.max(0, match.index - 64), match.index);
+    if (assignedValue.test(after) || shortValue.test(after) || precedingValue.test(before) ||
+        isolatedValue.test(before) || isolatedValue.test(after)) return true;
+  }
+  return false;
+}
 
 export function redactScreenCodes(message) {
   const normalized = message.normalize('NFKC');
+  if (labeledCode(normalized)) return '[已隐藏含短码的说明]';
   const matches = [...codeSpans(normalized)];
   if (!matches.length) return message;
   let output = normalized;
@@ -45,19 +67,33 @@ function targetOf(action, s) {
 }
 
 export function inspectSnapshot(s) {
-  if (typeof s?.package !== 'string' || !/^[a-zA-Z][\w.]{0,159}$/.test(s.package)) return { sensitive: 'login', app: '当前应用' };
+  if (typeof s?.package !== 'string' || !/^[a-zA-Z][\w.]{0,159}$/.test(s.package)) return { sensitive: 'review', app: '当前应用' };
   // The supplied Android snapshotter stops at 400 nodes and truncates text with an ellipsis.
   if (typeof s.snapshotId !== 'string' || !s.snapshotId || !Array.isArray(s.nodes) ||
-      !s.nodes.length || s.nodes.length >= 400 || s.windowTitle != null && typeof s.windowTitle !== 'string') return { sensitive: 'login', app: s.package };
-  const labels = [s.windowTitle || ''];
+      !s.nodes.length || s.nodes.length >= 400 || s.windowTitle != null && typeof s.windowTitle !== 'string') return { sensitive: 'review', app: s.package };
+  const labels = [s.windowTitle === s.package ? '' : s.windowTitle || ''];
+  let passwordField = false, codeField = false;
+  const fieldParents = new Set(), codeLabels = new Set();
   const nodes = [];
   const labeled = new Set();
   const hasLabeledChild = new Set();
   for (const n of s.nodes) {
     if (!n || typeof n.ref !== 'string' || !n.flags || !Array.isArray(n.bounds) || n.bounds.length !== 4 ||
         !n.bounds.every(Number.isSafeInteger) || [n.text, n.contentDescription, n.viewId, n.role].some(v => v != null && typeof v !== 'string'))
-      return { sensitive: 'login', app: s.package };
-    labels.push([n.text, n.contentDescription, n.viewId, n.role].filter(Boolean).join(' '));
+      return { sensitive: 'review', app: s.package };
+    labels.push(n.text || '', n.contentDescription || '');
+    const hints = [n.text, n.contentDescription, n.viewId?.split('/').at(-1)]
+      .filter(Boolean).join(' ').normalize('NFKC').replace(/([a-z])([A-Z])/gu, '$1 $2').replace(/[_-]/gu, ' ');
+    if (n.flags.editable === true || n.role === 'text_field' || n.actions?.includes('set_text')) {
+      if (n.parentRef) fieldParents.add(n.parentRef);
+      // The installed thirdParty snapshotter emits the marker even for an empty password.
+      passwordField ||= n.isPassword === true || n.flags.isPassword === true || n.flags.password === true ||
+        n.text === '[redacted]' || n.contentDescription === '[redacted]';
+      codeField ||= codeLabel.test(hints);
+    } else if (!actionable(n) && codeLabel.test(hints)) {
+      codeLabels.add(n.ref);
+      if (n.parentRef) codeLabels.add(n.parentRef);
+    }
     nodes.push(Object.fromEntries(['ref','parentRef','role','text','contentDescription','viewId','bounds','flags','actions']
       .filter(k => k in n).map(k => [k, n[k]])));
   }
@@ -72,19 +108,24 @@ export function inspectSnapshot(s) {
       hasLabeledChild.add(n.parentRef);
     }
   }
-  const label = labels.join('\n').normalize('NFKC');
+  const hiddenText = labels.some(v => v === '[redacted]' || v.length === 200 && v.endsWith('…'));
+  const text = labels.filter(Boolean).join('\n').normalize('NFKC');
+  const home = isHome(s.package);
+  codeField ||= !home && !fieldParents.isDisjointFrom(codeLabels);
   let sensitive;
   if (/(?:^|\.)(?:sms|mms|messaging|systemui)(?:\.|$)/i.test(s.package) ||
-      nodes.some(n => /^com\.android\.systemui:id\/(?:notification|heads_up|keyguard)/i.test(n.viewId)) ||
-      [s.windowTitle, ...nodes.flatMap(n => [n.text, n.contentDescription])].some(suspectedCode)) sensitive = 'verification_code';
-  else if (/人机验证|captcha|verify.{0,12}human/i.test(label)) sensitive = 'captcha';
-  else if (/验证码|校验码|动态码|动态口令|登录码|登入码|短信验证|verification.?code|one.time.?code|two.factor|\b(?:otp|pin|your code|security code)\b/i.test(label)) sensitive = 'verification_code';
-  else if (/\[redacted\]|密码|password|passcode/i.test(label)) sensitive = 'password';
-  else if (/登录|登入|身份验证|sign[ _-]?in|log[ _-]?in|authenticate|authentication/i.test(label) ||
-      nodes.some(n => /(?:SurfaceView|TextureView)$/i.test(n.role || '') || !hasLabeledChild.has(n.ref) &&
+      nodes.some(n => /^com\.android\.systemui:id\/(?:notification|heads_up|keyguard)/i.test(n.viewId)) || codeField) sensitive = 'verification_code';
+  else if (passwordField) sensitive = 'password';
+  else if (labels.some(value => !codeSpans(value.normalize('NFKC')).next().done) || labeledCode(text)) {
+    if (home) return { app: s.package, withholdWidgetText: true };
+    sensitive = 'verification_code';
+  } else if (hiddenText) {
+    if (home) return { app: s.package, withholdWidgetText: true };
+    sensitive = 'review';
+  } else if (!home && (/人机验证|captcha|verify.{0,12}human/i.test(text) || nodes.some(n => /captcha/i.test(n.viewId)))) sensitive = 'captcha';
+  else if (nodes.some(n => /(?:SurfaceView|TextureView)$/i.test(n.role || '') || !hasLabeledChild.has(n.ref) &&
         (n.role === 'web_view' || ['node','image'].includes(n.role) && !n.text?.trim() && area(n) > 0 && area(n) >= largest / 4)) ||
-      nodes.some(n => [n.text, n.contentDescription].some(v => v?.length === 200 && v.endsWith('…'))) ||
-      !labeled.size) sensitive = 'login';
+      !labeled.size) sensitive = 'review';
   if (sensitive) return { sensitive, app: s.package };
   return { sensitive, app: s.package, snapshot: { snapshotId: s.snapshotId, package: s.package, windowTitle: s.windowTitle, nodes } };
 }
@@ -104,7 +145,7 @@ export function approvalKind(action, s) {
   if (payment.test(text)) return 'payment';
   if (send.test(text)) return 'send';
   if (labels.length && !s.nodes.some(n => n.parentRef === target.ref) && labels.every(v => navigation.test(v))) return null;
-  if (['com.android.launcher3', 'com.google.android.apps.nexuslauncher'].includes(s.package) &&
+  if (isHome(s.package) &&
       target.viewId?.endsWith(':id/icon') && labels.length) return null;
   return 'review';
 }

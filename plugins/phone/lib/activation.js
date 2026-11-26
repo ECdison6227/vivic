@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { PhoneError } from './errors.js';
@@ -27,32 +27,92 @@ export function resolveOwner(bound, { senderIsOwner, requesterSenderId, messageC
   if (personal && personal === bound) return bound;
 }
 
+const validOwner = value => typeof value === 'string' && value.length === 64 && /^[a-f0-9]+$/.test(value);
+const stat = file => fs.lstatSync(file, { throwIfNoEntry: false });
+
+function readRecord(file) {
+  const entry = stat(file);
+  if (!entry) return;
+  if (!entry.isFile()) throw new PhoneError('虚拟平板启用记录不是普通文件');
+  return fs.readFileSync(file, 'utf8');
+}
+
+// Darwin open(2), <sys/fcntl.h>. Node accepts numeric flags but does not export O_EXLOCK.
+// Lock the directory inode itself: concurrent repair and rename are serialized, and the
+// kernel releases the lock on crash. The dedicated emulator already requires macOS.
+function withRecordLock(directory, work) {
+  if (process.platform !== 'darwin') throw new PhoneError('虚拟平板所有者记录需要 macOS 文件锁');
+  const O_EXLOCK = 0x20;
+  const fd = fs.openSync(directory, fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW | O_EXLOCK);
+  try { return work(fd); }
+  finally { fs.closeSync(fd); }
+}
+
+function commitRecord(file, value, directoryFd) {
+  // Only the process holding the directory lock can use or recover this staging name.
+  const tmp = file + '.tmp';
+  const fd = fs.openSync(tmp, 'wx', 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, value);
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+    if (readRecord(tmp) !== value) throw new PhoneError('虚拟平板启用记录写入校验失败');
+    fs.renameSync(tmp, file);
+    fs.fsyncSync(directoryFd);
+  } finally {
+    if (stat(tmp)) fs.unlinkSync(tmp);
+  }
+}
+
 export class TabletActivation {
   constructor(directory) {
     this.directory = directory;
     this.file = join(directory, 'vivic-tablet-agent.activation-v' + activationVersion);
     this.binding = join(directory, 'owner');
-    this.confirmed = lstatSync(this.file, { throwIfNoEntry: false })?.isFile() === true;
-    try { this.ownerId = readFileSync(this.binding, 'utf8'); }
-    catch (e) { if (e.code !== 'ENOENT' || this.confirmed) throw e; }
-    if (!this.ownerId && ['android', 'tablet-node.json'].some(name => lstatSync(join(directory, name), { throwIfNoEntry: false })))
-      throw new PhoneError('已有平板数据缺少所有者绑定，已停止启用');
-    if (this.ownerId !== undefined && !/^[0-9a-f]{64}$/.test(this.ownerId)) throw new PhoneError('虚拟平板所有者记录损坏');
+    this.confirmed = false;
+    if (stat(directory)) withRecordLock(directory, fd => this.readRecords(fd));
+  }
+  readRecords(fd) {
+    const owner = readRecord(this.binding), marker = readRecord(this.file);
+    const bound = validOwner(owner);
+    const obsolete = [];
+    if (!bound || (marker !== undefined && marker !== '')) {
+      if (['android', 'tablet-node.json'].some(name => stat(join(this.directory, name))))
+        throw new PhoneError('已有平板数据的所有者或启用记录缺失或损坏，已停止启用');
+      if (!bound && owner !== undefined) obsolete.push(this.binding);
+      if (marker !== undefined) obsolete.push(this.file);
+    }
+    for (const file of [this.binding + '.tmp', this.file + '.tmp']) {
+      const entry = stat(file);
+      if (entry && !entry.isFile()) throw new PhoneError('虚拟平板临时记录不是普通文件');
+      if (entry) obsolete.push(file);
+    }
+    for (const file of obsolete) fs.unlinkSync(file);
+    if (obsolete.length) fs.fsyncSync(fd);
+    this.ownerId = bound ? owner : undefined;
+    this.confirmed = bound && marker === '';
   }
   bind(owner) {
-    if (!/^[a-f0-9]{64}$/.test(owner)) throw new PhoneError('缺少虚拟平板所有者身份');
-    mkdirSync(this.directory, { mode: 0o700, recursive: true });
-    try { writeFileSync(this.binding, owner, { flag: 'wx', mode: 0o600 }); }
-    catch (e) { if (e.code !== 'EEXIST') throw e; }
-    // Competing confirmations cannot overwrite or take over an existing receipt.
-    const saved = readFileSync(this.binding, 'utf8');
-    if (saved !== owner) throw new PhoneError('虚拟平板所有者记录与当前账户不匹配');
-    this.ownerId = saved;
+    if (!validOwner(owner)) throw new PhoneError('缺少虚拟平板所有者身份');
+    fs.mkdirSync(this.directory, { mode: 0o700, recursive: true });
+    withRecordLock(this.directory, fd => {
+      this.readRecords(fd);
+      if (this.ownerId && this.ownerId !== owner) throw new PhoneError('虚拟平板所有者记录与当前账户不匹配');
+      if (!this.ownerId) commitRecord(this.binding, owner, fd);
+      else fs.fsyncSync(fd);
+      this.ownerId = owner;
+    });
   }
   confirm() {
-    if (this.confirmed) return;
-    if (!this.ownerId) throw new PhoneError('缺少虚拟平板所有者身份');
-    writeFileSync(this.file, '', { flag: 'wx', mode: 0o600 });
-    this.confirmed = true;
+    const owner = this.ownerId;
+    if (!owner) throw new PhoneError('缺少虚拟平板所有者身份');
+    withRecordLock(this.directory, fd => {
+      this.readRecords(fd);
+      if (this.ownerId !== owner) throw new PhoneError('虚拟平板所有者记录与当前账户不匹配');
+      if (!this.confirmed) commitRecord(this.file, '', fd);
+      else fs.fsyncSync(fd);
+      this.confirmed = true;
+    });
   }
 }
