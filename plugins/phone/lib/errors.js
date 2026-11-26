@@ -21,6 +21,7 @@ export async function nodeInvokeError(request, error) {
     .replace(/[\r\n\x00-\x1f]+/gu, ' ');
   message = redactScreenCodes(message);
   const reason = new NodeInvokeError('node.invoke ' + request.command + (code == null ? '' : ' [' + code + ']') + '：' + message);
+  reason.code = code;
   console.warn('[vivic-phone] ' + reason.message);
   return reason;
 }

@@ -165,12 +165,12 @@ test('清理前台与最近任务并验证桌面，剩余任务阻止开放设�
     const shell = async args => {
       calls.push(args);
       if (args.at(-1) === 'activities') return 'topResumedActivity=ActivityRecord{aaaa u0 ' + pkg + '/.MainActivity}';
-      if (args.at(-1) === 'recents') return 'ACTIVITY MANAGER RECENT TASKS\n' + tasks.map(id => '* Recent #0: Task{aaa #' + id + ' type=standard A=10110:example.background U=0}').join('\n');
+      if (args.at(-1) === 'recents') return 'ACTIVITY MANAGER RECENT TASKS\nmRecentsComponent=com.android.launcher3/.Launcher\n' + tasks.map(id => '* Recent #0: Task{aaa #' + id + ' type=standard A=10110:example.background U=0}').join('\n');
       if (args.includes('KEYCODE_HOME')) pkg = 'com.android.launcher3';
       if (args.includes('remove') && clear) tasks = [];
       return '';
     };
-    const result = resetDesktop(shell, () => {});
+    const result = resetDesktop(shell, () => {}, async () => ({ package: pkg }), 'top.edsionc.vivic.debug');
     if (clear) await result;
     else await assert.rejects(result, /最近任务/);
     assert.ok(calls.every(a => !a.includes('force-stop') && !a.includes('kill')));

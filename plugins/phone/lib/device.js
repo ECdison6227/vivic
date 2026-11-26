@@ -10,7 +10,7 @@ import { connect, createServer } from 'node:net';
 import { setTimeout as pause } from 'node:timers/promises';
 import { markAdbOwner, reapAdbServers } from './adb-server.js';
 import { PhoneError } from './control.js';
-import { isHome, resetDesktop } from './desktop.js';
+import { resetDesktop } from './desktop.js';
 import { startNodeLink } from './node-link.js';
 import { tabletName } from './node-policy.js';
 import { digest, projectFrame } from './screen.js';
@@ -343,6 +343,7 @@ export class AndroidDevice {
     } catch (error) {
       signal.throwIfAborted();
       const reason = new PhoneError('专用 adb 操作失败：' + describeDeviceError(error, this.life?.signal));
+      reason.code = error.killed ? 'ADB_TIMEOUT' : error.code;
       if (!diagnostic) {
         this.life?.abort(reason);
         void this.shutdown();
@@ -351,10 +352,9 @@ export class AndroidDevice {
     }
   }
   async resetDesktop(guard, observe) {
-    await resetDesktop(async args => (await this.privateAdb(['shell', ...args], guard)).toString(), guard);
-    const snapshot = await observe();
-    guard();
-    if (!isHome(snapshot?.package)) throw new PhoneError('专用节点未观察到已清理的桌面');
+    const signal = this.life?.signal;
+    const shell = async args => (await this.privateAdb(['shell', ...args], guard, signal, { diagnostic: true })).toString();
+    await resetDesktop(shell, guard, observe, appPackage, signal);
   }
   async privateScreenSource(app, guard) {
     // SENDTO handlers include the selected SMS app irrespective of its package name.
