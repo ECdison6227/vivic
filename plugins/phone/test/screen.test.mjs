@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inspectSnapshot, approvalKind, redactScreenCodes } from '../lib/screen.js';
+import { inspectSnapshot, requiresUser, pressInstruction, redactScreenCodes } from '../lib/screen.js';
 
 const node = (text, extra) => ({ text, ref: 'button', bounds: [0, 0, 80, 80], role: 'button',
   flags: { clickable: true, enabled: true }, actions: ['activate'], ...extra });
@@ -53,23 +53,44 @@ test('大小写混合和标签前后、分节点、全角的短码都隐藏', ()
   assert.equal(inspectSnapshot(p).sensitive, 'verification_code');
 });
 
-test('破坏性目标、弹窗提示和中性确认按钮一律人工处理，普通输入和导航可继续', () => {
-  for (const word of ['删除','清除','重置','卸载','恢复出厂','注销','格式化','停用','Delete','Clear','Erase',
-    'Reset','Uninstall','Remove','Factory reset','Sign out','Deactivate']) {
+test('提交和破坏性按钮、资源标识及弹窗文字在点按和激活前均要求人工操作', () => {
+  for (const word of ['付款','支付','购买','下单','提交订单','确认支付','转账','发送消息','发送邮件','发表评论','提交表单',
+    'Send','Pay','Buy','Place order','Submit','Post','删除','清除','重置','卸载','恢复出厂','注销','格式化','停用',
+    'Delete','Clear','Erase','Reset','Uninstall','Remove','Factory reset','Sign out','Deactivate']) {
     for (const action of [{ type: 'tap', x: 2, y: 2 }, { type: 'activate', ref: 'button' }]) {
-      assert.equal(approvalKind(action, page(node(word))), 'review', word);
-      const dialog = page(node('发送'), node(word, { ref: 'warning', flags: {}, bounds: [0, 90, 100, 120] }));
-      dialog.package = 'com.android.settings';
-      assert.equal(approvalKind(action, dialog), 'review', word);
+      assert.ok(requiresUser(action, page(node(word))), word);
+      // A known navigation label would otherwise pass, even in this flattened dialog.
+      const dialog = page(node('返回'), node(word, { ref: 'warning', flags: {}, bounds: [0, 90, 100, 120] }));
+      assert.ok(requiresUser(action, dialog), word);
       dialog.nodes.pop();
       dialog.windowTitle = word;
-      assert.equal(approvalKind(action, dialog), 'review', word);
+      assert.ok(requiresUser(action, dialog), word);
+      assert.match(pressInstruction(action, dialog), /自己按「返回」/);
     }
   }
   const action = { type: 'activate', ref: 'button' };
-  assert.equal(approvalKind(action, page(node('菜单'))), null);
-  assert.equal(approvalKind(action, page(node('继续'))), 'review');
-  const input = page(node('搜索', { role: 'text_field', flags: { enabled: true, editable: true }, actions: ['set_text'] }));
-  assert.equal(approvalKind({ type: 'set_text', ref: 'button' }, input), null);
-  assert.equal(approvalKind({ type: 'set_text', ref: 'button' }, page(node('菜单'))), 'review');
+  assert.ok(requiresUser(action, page(node('搜索', { viewId: 'shop:id/placeOrderButton' }))));
+  assert.match(pressInstruction(action, page(node('Pay Alice'))), /自己按「Pay」/);
+  assert.match(pressInstruction(action, page(node('', { contentDescription: '确认支付' }))), /自己按「确认支付」/);
+});
+
+test('普通准备动作可执行，歧义目标、无可核验标签和未识别的手势交给用户', () => {
+  const activate = { type: 'activate', ref: 'button' }, tap = { type: 'tap', x: 2, y: 2 };
+  const menu = page(node('菜单'));
+  assert.equal(requiresUser(activate, menu), false);
+  assert.equal(requiresUser(tap, menu), false);
+  for (const p of [page(node('')), page(node('继续')), page(node('菜单'), node('发送', { ref: 'overlap' }))])
+    assert.ok(requiresUser(tap, p));
+  assert.ok(requiresUser({ ...tap, x: 300 }, menu));
+  assert.ok(requiresUser({ type: 'swipe', x1: 2, y1: 2, x2: 2, y2: 2, durationMs: 10 }, menu));
+  assert.ok(requiresUser({ ...activate, ref: 'unknown' }, menu));
+  const input = page(node('正文', { role: 'text_field', flags: { enabled: true, editable: true }, actions: ['set_text'] }),
+    node('发送', { ref: 'send' }));
+  assert.equal(requiresUser({ type: 'set_text', ref: 'button' }, input), false);
+  assert.ok(requiresUser({ type: 'set_text', ref: 'send' }, input));
+  const scroll = { type: 'scroll', direction: 'forward', ref: 'button' };
+  assert.ok(requiresUser(scroll, menu));
+  const scrollable = { flags: { enabled: true, scrollable: true }, actions: ['scroll_forward'] };
+  assert.equal(requiresUser(scroll, page(node('列表', scrollable))), false);
+  assert.ok(requiresUser(scroll, page(node('Slide to Pay', scrollable))));
 });

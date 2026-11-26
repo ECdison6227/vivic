@@ -2,9 +2,6 @@ import { createHash } from 'node:crypto';
 
 export const digest = data => createHash('sha256').update(data).digest('hex');
 export const isHome = name => name === 'com.android.launcher3' || name === 'com.google.android.apps.nexuslauncher';
-const payment = /支付|付款|购买|下单|订购|转账|确认订单|\b(pay|buy|purchase|checkout|subscribe)\b/i;
-const send = /发送|发布|提交|分享|发帖|评论|寄出|\b(send|submit|publish|post|share)\b/i;
-
 // Mask only recognizable formatted values, within one accessibility label. A bare year,
 // short number, or word containing both letters and digits remains ambiguous.
 const formatted = [
@@ -54,10 +51,16 @@ export function redactScreenCodes(message) {
     output = output.slice(0, match.index) + '[已隐藏]' + output.slice(match.index + match[0].length);
   return output;
 }
-const destructive = /删除|清除|重置|卸载|恢复出厂|注销|格式化|停用|(?<![a-z])(?:delet(?:e|ing)|clear|eras(?:e|ing)|reset|uninstall|remov(?:e|ing)|factory|sign\s*out|deactivat(?:e|ing)|format|disable)/iu;
-const destructiveLabel = value => value && destructive.test(value.normalize('NFKC').replace(/([a-z])([A-Z])/gu, '$1 $2').replace(/[_-]/gu, ' '));
+const destructive = /删除|清除|重置|卸载|恢复出厂(?:设置)?|注销|格式化|停用|(?<![a-z])(?:delet(?:e|ing)|clear|eras(?:e|ing)|reset|uninstall|remov(?:e|ing)|factory(?: reset)?|sign\s*out|log\s*out|deactivat(?:e|ing)|format|disable)/iu;
+const submission = /(?:立即|确认)?(?:支付|付款|购买|下单|订购|转[账帐]|发送(?:消息|邮件|评论)?|发布(?:消息|评论)?|发表评论|提交(?:订单|表单|申请|评论)?)|确认订单|分享|发帖|评论|寄出|\b(?:confirm payment|pay(?: now)?|payment|buy(?: now)?|purchase|checkout|check out|place (?:an? |the )?order|order now|transfer|subscribe|send(?: (?:message|email))?|submit(?: (?:order|form))?|publish|post(?: comment)?|comment|share)\b/iu;
+const normalizedLabel = value => (value || '').normalize('NFKC').replace(/([a-z])([A-Z])/gu, '$1 $2').replace(/[_-]/gu, ' ').trim();
+function manualVerb(value) {
+  const label = normalizedLabel(value);
+  return destructive.exec(label) ?? submission.exec(label);
+}
 const navigation = /^(?:设置|返回|主页|菜单|打开菜单|更多选项|上一页|下一页|搜索|settings|back|home|menu|open menu|more options|previous page|next page|search)$/iu;
 const visible = n => n.bounds[2] > n.bounds[0] && n.bounds[3] > n.bounds[1];
+const nodeLabels = n => [n.text, n.contentDescription, n.viewId?.split('/').at(-1)];
 const actionable = n => n.flags.enabled && (n.flags.clickable || n.actions?.includes('activate'));
 function targetOf(action, s) {
   const matches = s.nodes.filter(n => visible(n) && (action.type === 'tap' ?
@@ -130,24 +133,36 @@ export function inspectSnapshot(s) {
   return { sensitive, app: s.package, snapshot: { snapshotId: s.snapshotId, package: s.package, windowTitle: s.windowTitle, nodes } };
 }
 
-export function approvalKind(action, s) {
-  if (action.type === 'wait' || action.type === 'scroll' || action.type === 'global_action' && action.name !== 'notifications') return null;
+export function requiresUser(action, s) {
+  if (action.type === 'wait') return false;
+  if (action.type === 'global_action') return !['home', 'back', 'recents'].includes(action.name);
   const target = targetOf(action, s);
-  if (!target) return 'review';
-  if (action.type === 'set_text') return target.flags.enabled && target.flags.editable && target.actions?.includes('set_text') ? null : 'review';
-  if (!['activate', 'tap'].includes(action.type) || !actionable(target)) return 'review';
-  // Android flattens many dialogs to generic nodes. Without a reliable dialog boundary,
-  // include the visible window and its title, including warnings above a neutral button.
-  if ([s.windowTitle, ...s.nodes.filter(visible).flatMap(n => [n.text, n.contentDescription, n.viewId])].some(destructiveLabel)) return 'review';
+  if (!target || !target.flags.enabled) return true;
+  if (action.type === 'set_text') return !(target.role === 'text_field' && target.flags.editable && target.actions?.includes('set_text'));
+  if (action.type === 'scroll') return !(target.flags.scrollable && target.actions?.includes('scroll_' + action.direction)) ||
+    nodeLabels(target).some(manualVerb);
+  if (!['activate', 'tap'].includes(action.type) || !actionable(target)) return true;
+  // The Android tree can flatten the dialog boundary. Include its title and the visible
+  // window so a neutral button inside a submission/destructive prompt also goes to the user.
+  if ((s.windowTitle !== s.package && manualVerb(s.windowTitle)) || s.nodes.some(n => visible(n) && nodeLabels(n).some(manualVerb))) return true;
   const labels = [target.text, target.contentDescription].filter(Boolean).map(v => v.trim());
-  const text = [...labels, target.viewId].join(' ');
-  if (payment.test(text) && send.test(text)) return 'review';
-  if (payment.test(text)) return 'payment';
-  if (send.test(text)) return 'send';
-  if (labels.length && !s.nodes.some(n => n.parentRef === target.ref) && labels.every(v => navigation.test(v))) return null;
-  if (isHome(s.package) &&
-      target.viewId?.endsWith(':id/icon') && labels.length) return null;
-  return 'review';
+  if (labels.length && !s.nodes.some(n => n.parentRef === target.ref) && labels.every(v => navigation.test(v))) return false;
+  return !(isHome(s.package) && target.viewId?.endsWith(':id/icon') && labels.length);
+}
+
+// Copy a short button caption only. Form values, recipients and instructions embedded
+// in long labels do not belong in the task status or progress event.
+export function pressInstruction(action, snapshot) {
+  const target = snapshot && targetOf(action, snapshot);
+  if (target && actionable(target)) {
+    for (const label of [target.text, target.contentDescription].map(normalizedLabel)) {
+      const verb = manualVerb(label);
+      const neutral = navigation.test(label) || /^(?:好|好的|确定|确认|继续|完成|允许|OK|Yes|Confirm|Continue|Next|Done|Allow)$/iu.test(label);
+      const button = neutral ? label : verb?.index === 0 && verb[0];
+      if (button) return '请核对独占画面，请你自己按「' + button + '」完成，再交还平板。';
+    }
+  }
+  return '请核对独占画面中的目标和后果。如需继续，请你自己按画面提示完成，再交还平板。';
 }
 
 export async function projectFrame(raw) {
@@ -158,53 +173,4 @@ export async function projectFrame(raw) {
   const { width, height } = await getImageMetadata(jpeg);
   return { format: 'jpeg', base64: jpeg.toString('base64'), width, height, nativeWidth: native.width,
     nativeHeight: native.height, capturedAtMs: Date.now(), signature: digest(raw) };
-}
-
-// Accept only explicit, unambiguous device fields. Never infer a recipient or currency
-// from an app name, model arguments or an unlabeled number.
-export function transactionEvidence(kind, action, s) {
-  if (!['activate', 'tap'].includes(action.type) || !['payment', 'send'].includes(kind)) return;
-  const button = targetOf(action, s);
-  if (!button || !actionable(button) || !button.parentRef || approvalKind(action, s) !== kind) return;
-  if (new Set(s.nodes.map(n => n.ref)).size !== s.nodes.length) return;
-  const container = s.nodes.find(n => n.ref === button.parentRef);
-  // A whole screen (or split-pane root) is not evidence of association. Require an
-  // identified editor/form and direct siblings. Unknown or nested layouts go to the user.
-  if (!container || !(container.role === 'form' ||
-      /(?:^|:id\/)(?:form|composer|compose_form|message_form|checkout_form|payment_form)$/i.test(container.viewId ?? ''))) return;
-  const siblings = s.nodes.filter(n => n.parentRef === container.ref && visible(n));
-  const directRefs = new Set(siblings.map(n => n.ref));
-  if (s.nodes.some(n => directRefs.has(n.parentRef) && visible(n))) return;
-  const submitLabel = kind === 'payment' ? payment : send;
-  if (siblings.some(n => n !== button && actionable(n) && submitLabel.test([n.text, n.contentDescription, n.viewId].join(' ')))) return;
-  const fieldNames = {
-    recipient: /^(?:收款方|收款人|收件人|接收人|发送给|商户|recipient|payee|merchant|to)$/iu,
-    amount: /^(?:实付金额|付款金额|合计|总计|total|amount)$/iu,
-    method: /^(?:支付方式|付款方式|payment[ _]method)$/iu,
-    body: /^(?:正文|消息内容|邮件内容|message|body|message[ _]body)$/iu,
-  };
-  const fields = new Map();
-  const required = kind === 'payment' ? ['recipient','amount','method'] : ['recipient','body'];
-  for (const n of siblings.filter(n => n.flags.editable)) {
-    if (!n.flags.enabled || !n.actions?.includes('set_text')) return;
-    const labels = [n.viewId?.split('/').at(-1), n.contentDescription?.trim()];
-    const names = Object.keys(fieldNames).filter(k => labels.some(v => v && fieldNames[k].test(v)));
-    if (names.length !== 1 || fields.has(names[0]) || !required.includes(names[0])) return;
-    fields.set(names[0], n.text?.trim());
-  }
-  const target = (button.text || button.contentDescription || '').trim();
-  if (!submitLabel.test(target)) return;
-  const rows = [['应用', s.package], ['对象', fields.get('recipient')], ['操作', target]];
-  if (kind === 'payment') {
-    const amount = fields.get('amount');
-    const number = '(?:\\d+|\\d{1,3}(?:,\\d{3})+)(?:\\.\\d{1,2})?';
-    const currencyAmount = new RegExp('^(?:(?:CNY|RMB|USD|EUR|GBP|[¥￥€£$])\\s*' + number +
-      '|人民币\\s*' + number + '\\s*元?|' + number + '\\s*(?:元|人民币|CNY|USD|EUR|GBP))$', 'iu');
-    if (!currencyAmount.test(amount ?? '')) return;
-    rows.push(['支付方式', fields.get('method')], ['合计', amount]);
-  } else rows.push(['正文', fields.get('body')]);
-  if (!rows.every(([, v]) => v && v.length <= 320 && !/[\x00-\x1f`|\u202a-\u202e\u2066-\u2069]/u.test(v) && !/(?:…|\.\.\.)$/.test(v))) return;
-  // Android assigns refs in tree order; include all nodes, refs, bounds and labels.
-  const fingerprint = digest(JSON.stringify([s.package, s.windowTitle, s.nodes]));
-  return { rows, fingerprint };
 }

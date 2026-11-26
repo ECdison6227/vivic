@@ -1,29 +1,24 @@
 import { randomUUID } from 'node:crypto';
-import { approvalKind, inspectSnapshot, isHome, transactionEvidence } from './screen.js';
+import { inspectSnapshot, isHome, pressInstruction, requiresUser } from './screen.js';
 import { NodePermits } from './node-policy.js';
 import { activationNotice, activationVersion, gatewayOwnerKey, resolveOwner } from './activation.js';
 
 import { PhoneError } from './errors.js';
 import { waitForMobileCommands } from './enrollment.js';
 export { PhoneError };
-export class ChangedConfirmation extends PhoneError {
-  constructor() { super('页面已变化，旧卡失效，请重新观察并确认'); }
-}
 export function requirePhone(value, message = '参数无效') { if (!value) throw new PhoneError(message); }
 export function line(s, max = 160) {
   requirePhone(typeof s === 'string' && s.trim() && s.length <= max && !/[\x00-\x1f`|]/.test(s));
   return s.trim();
 }
-const reasons = ['login', 'password', 'verification_code', 'captcha'];
+const reasons = ['login', 'password', 'verification_code', 'captcha', 'review'];
 const wakePrefix = 'vivic-phone-wake-';
 export function newWakeRunId() { return wakePrefix + randomUUID(); }
 const outcomes = new Set(['completed','accepted_but_unverified','target_stale','target_not_found','action_not_supported',
   'action_rejected','gesture_cancelled','package_changed','service_disabled','secure_content','timed_out_outcome_unknown']);
 const keyNames = { back: 'back', home: 'home', enter: 'enter', return: 'enter', recent: 'recent', recents: 'recent', app_switch: 'recent' };
 
-// Cards dispatch the same node command as the core tool, so validate before retaining an act.
-function mobileAction(p, snapshot) {
-  const a = p.mobileAction;
+function mobileAction(a) {
   const schema = {
     activate: ['ref'], set_text: ['ref', 'text'], scroll: ['ref', 'direction'], tap: ['x', 'y'],
     swipe: ['x1', 'y1', 'x2', 'y2', 'durationMs'], global_action: ['name'], wait: ['ms'],
@@ -31,8 +26,7 @@ function mobileAction(p, snapshot) {
   requirePhone(a && Object.hasOwn(schema, a.type), '不支持的动作');
   const fields = schema[a.type];
   requirePhone(Object.keys(a).length === fields.length + 1 && fields.every(k => Object.hasOwn(a, k)), '动作参数无效');
-  requirePhone(a.type === 'wait' || p.confirmed === true, '改动操作须带 confirmed=true');
-  if ('ref' in a) requirePhone(snapshot.nodes.some(n => n.ref === a.ref && n.flags.enabled), '元素已失效');
+  if ('ref' in a) requirePhone(typeof a.ref === 'string' && a.ref.trim(), '元素标识无效');
   if ('text' in a) requirePhone(typeof a.text === 'string' && a.text.length <= 2048, '输入文字无效');
   if ('name' in a) requirePhone(['back', 'home', 'recents', 'notifications'].includes(a.name));
   if ('direction' in a) requirePhone(['forward', 'backward'].includes(a.direction));
@@ -100,8 +94,6 @@ export class Phone {
     this.revokeWake();
     this.observation = undefined;
     this.frame = undefined;
-    this.approval = undefined;
-    this.confirmReservation = undefined;
     this.cancel = undefined;
     this.controller = undefined;
   }
@@ -175,10 +167,8 @@ export class Phone {
       ...(t === this.task && this.device.state && { device: phase === 'starting' ? 'starting' : this.device.state }),
       ...(t.failureReason && { failureReason: t.failureReason }),
       ...(t.notificationError && { notificationError: t.notificationError }), ...(t.app && { app: t.app }),
-      ...(t.approved && t.approved.epoch === this.epoch && { confirmationOutcome: { id: t.approved.id, status: t.approved.status } }),
       ...(intervention && { intervention }), ...(t.otherNode && { explicitlyAllowedNode: t.otherNode }),
-      ...(t === this.task && this.approval && { confirmationRequired: this.approval.kind }), ...(summary && { summary }), ...(finalFrame && { finalFrame: true }),
-      ...(t === this.task && this.approval?.card && { confirmation: { id: this.approval.id, card: this.approval.card } }) };
+      ...(summary && { summary }), ...(finalFrame && { finalFrame: true }) };
   }
   async startTask(t, guard = () => {}) {
     try {
@@ -252,14 +242,14 @@ export class Phone {
     this.event('startup_failed');
   }
   lockAgent() { requirePhone(this.task?.phase === 'running' && this.task.owner === 'agent', '虚拟平板已暂停助手访问'); }
-  protect(app, reason, node = this.observation?.node || this.device.nodeId) {
+  protect(app, reason, node = this.observation?.node || this.device.nodeId, instruction = '需要采取行动') {
     delete this.task.otherNode;
     const intervention = { id: randomUUID(), app: line(app), reason, nodeId: node };
     const t = this.task;
     this.resetAccess();
     t.owner = 'waiting_user';
     t.intervention = intervention;
-    t.current = '需要采取行动';
+    t.current = instruction;
     this.touch();
     this.event('action_required');
   }
@@ -345,28 +335,21 @@ export class Phone {
     const node = p.node ?? this.device.nodeId;
     requirePhone(node && (node === this.device.nodeId || node === t.otherNode), '只能操作专用平板。其他节点须由用户在原任务中明确指定');
     requirePhone(!this.busy, '请等待上一次平板操作结束');
-    requirePhone(!this.approval && !this.confirmReservation, '请先在原对话完成确认卡');
     if (p.action === 'act') {
       requirePhone(!t.needsFreshFrame, '交还后请先用 vivic_tablet.observe 获取专用平板的新截图');
       const o = this.observation;
       requirePhone(o && o.node === node && o.runId === ctx.runId && o.snapshot.snapshotId === p.snapshotId, '快照失效，请重新 observe');
-      const action = mobileAction(p, o.snapshot);
+      const action = mobileAction(p.mobileAction);
       if (action.type === 'global_action' && action.name === 'notifications') {
         this.protect(o.snapshot.package, 'verification_code');
         throw new PhoneError('通知可能含验证码，需要用户介入');
       }
-      const kind = approvalKind(action, o.snapshot);
-      if (kind) {
-        const evidence = transactionEvidence(kind, action, o.snapshot);
-        if (!evidence) {
-          this.protect(o.snapshot.package, 'review', node);
-          throw new PhoneError('页面无法核验该操作，请用户在独占画面自行操作');
-        }
-        this.approval = { id: randomUUID(), action, kind, node, evidence };
-        this.task.current = '等待核对平板操作';
-        this.event('progress');
-        throw new PhoneError('需要 ' + kind + ' 确认卡。调用 vivic_phone_task.confirm，然后等待用户');
+      if (requiresUser(action, o.snapshot)) {
+        const instruction = pressInstruction(action, o.snapshot);
+        this.protect(o.snapshot.package, 'review', node, instruction);
+        throw new PhoneError(instruction);
       }
+      requirePhone(action.type === 'wait' || p.confirmed === true, '改动操作须带 confirmed=true');
     } else requirePhone(p.action === 'observe', '只支持 observe 和 act');
     this.observation = undefined;
     this.frame = undefined;
@@ -412,9 +395,7 @@ export class Phone {
   }
   async mobileResult(ctx, value, check) {
     const f = this.flightFor(ctx);
-    requirePhone(f,
-      this.approval ? '请查询 status 中的 confirmationRequired，然后生成确认卡，等待用户' :
-        this.task?.owner === 'waiting_user' ? '请等待用户完成介入' : '过期的工具结果已丢弃');
+    requirePhone(f, this.task?.owner === 'waiting_user' ? '请等待用户完成介入' : '过期的工具结果已丢弃');
     const guard = () => {
       check();
       this.find(ctx);
@@ -522,31 +503,19 @@ export class Phone {
         t.completed = p.completed;
         this.event('progress');
         break;
-      case 'request_user':
+      case 'request_user': {
         requirePhone(reasons.includes(p.reason));
-        this.protect(line(p.app), p.reason);
+        if (p.reason === 'review') {
+          const o = this.observation;
+          const sameRun = o?.runId === ctx.runId;
+          const current = sameRun && p.snapshotId === o.snapshot.snapshotId;
+          const instruction = pressInstruction({ type: 'activate', ref: p.ref }, current ? o.snapshot : undefined);
+          this.protect(sameRun ? o.snapshot.package : line(p.app), 'review', sameRun ? o.node : this.device.nodeId, instruction);
+        } else this.protect(line(p.app), p.reason);
         break;
-      case 'confirm': {
-        const a = this.approval;
-        requirePhone(a && !a.card && ['payment', 'send', 'review'].includes(p.kind) &&
-          (a.kind === 'review' || p.kind === a.kind), '待核对的动作或卡片类别不匹配');
-        return this.exclusive(async check => {
-          const current = () => {
-            check();
-            requirePhone(this.approval === a && (owner || this.isWake(ctx)), '确认卡已失效');
-          };
-          const rpc = (method, params) => this.rpc(method, params, t.life.signal);
-          try { await this.verifyTransaction(a, rpc, current); }
-          catch (error) { if (this.approval === a) this.approval = undefined; throw error; }
-          current();
-          const rows = a.evidence.rows.map(([label, value]) => label + ' | ' + value);
-          a.card = ['```card confirm title="确认虚拟平板操作"', ...rows, '```'].join('\n');
-          this.event('confirmation');
-          return this.status();
-        }, guard);
       }
       case 'finish': {
-        requirePhone(!this.approval && !t.needsFreshFrame && t.completed === t.plan.length, '请先完成计划、重新观察及待确认动作');
+        requirePhone(!t.needsFreshFrame && t.completed === t.plan.length, '请先完成计划并重新观察');
         const summary = line(p.summary, 320);
         const epoch = this.epoch;
         return this.exclusive(check => this.currentFrame(check), guard).then(frame => {
@@ -626,7 +595,6 @@ export class Phone {
   }
   watch(check, rpc) {
     this.lockAgent();
-    requirePhone(!this.confirmReservation, '正在核对已确认的操作');
     const read = this.exclusive(async guard => {
       const before = await this.device.frameSignature(guard);
       guard();
@@ -635,7 +603,6 @@ export class Phone {
         await this.checkFrameSource(frame, guard);
         return publicFrame(frame);
       }
-      requirePhone(!this.approval, '等待用户核对，暂缓刷新画面');
       // Native observe advances the node's generation. Only refresh a changed image,
       // and retire the old model references before requesting a new generation.
       this.observation = undefined;
@@ -654,40 +621,6 @@ export class Phone {
     }, check);
     this.panelRead = read;
     return read.finally(() => { if (this.panelRead === read) this.panelRead = undefined; });
-  }
-  async verifyTransaction(a, rpc, guard) {
-    this.observation = undefined;
-    this.frame = undefined;
-    const fresh = await this.inspectScreen(await this.nodeValue(rpc, a.node, 'mobile.ui.observe', {}, guard), a.node, guard);
-    guard();
-    if (fresh.sensitive) {
-      this.protect(fresh.app, fresh.sensitive, a.node);
-      throw new PhoneError('需要用户在独占画面完成验证');
-    }
-    const evidence = transactionEvidence(a.kind, a.action, fresh.snapshot);
-    if (!evidence) {
-      this.protect(fresh.app, 'review', a.node);
-      throw new PhoneError('页面无法核验，请用户自行操作');
-    }
-    if (evidence.fingerprint !== a.evidence.fingerprint) throw new ChangedConfirmation();
-    return fresh.snapshot;
-  }
-  approve(id, check, rpc) {
-    this.lockAgent();
-    const a = this.approval;
-    requirePhone(a?.card && id === a.id, '确认卡已失效');
-    return this.exclusive(async guard => {
-      guard();
-      this.approval = undefined;
-      this.frame = undefined;
-      this.observation = undefined;
-      const snapshot = await this.verifyTransaction(a, rpc, guard);
-      const outcome = await this.nodeValue(rpc, a.node, 'mobile.ui.act', {
-        snapshotId: snapshot.snapshotId, action: a.action }, guard);
-      requirePhone(['completed', 'accepted_but_unverified'].includes(outcome?.code),
-        '节点未证实动作成功，旧卡已失效。请重新观察，勿自动重放');
-      return { ok: true };
-    }, check);
   }
   cancelTask(conn, challenge) {
     if (challenge === undefined) {

@@ -17,14 +17,14 @@ const choice = values => ({ type: 'string', enum: values });
 const description = '管理本对话的专用虚拟平板。先 begin 填 intent 和 plan。若 phase 为 awaiting_activation，请向用户展示 activation.notice，并结束本轮等待用户在任务面板明确确认。' +
   '直接调用顶层工具 vivic_tablet，先用 observe 读取原任务节点。每次 act 只提交一个 mobileAction，带最近的 snapshotId 及 confirmed:true。交还、快照过期后重新 observe。禁止直接运行 adb、emulator 或改用 nodes.invoke。' +
   'progress 更新已完成步数和当前动作。桌面日历的登录提示和普通登录按钮可继续观察。遇到密码或验证码输入框、实际需要用户认证或人机验证时立即 request_user，填写 app 和 reason，然后结束本轮等待用户，勿索取或读取凭据。' +
-  '支付或对外发送前必须核对回答卡。动作被拦截时先 status 查看 confirmationRequired，再调用 confirm，填 kind。卡片内容取自设备。' +
-  '确认卡已送达时结束本轮等待用户。若工具返回卡片正文，把它原样单独发在原对话。交还后先截图。finish 前报告全部已完成数，填 summary。';
+  '付款、下单、转账、发送消息或邮件、评论、删除、注销、提交表单均由用户亲自按最后一步。准备好后调用 request_user，reason=review，填 app 和最近观察的 snapshotId、按钮 ref，把 current 提示告诉用户，等待交还。' +
+  '交还后先 observe 核实结果，再继续或收尾。finish 前报告全部已完成数，填 summary。';
 const parameters = { type: 'object', additionalProperties: false, required: ['action'], properties: {
-  action: choice(['begin', 'status', 'progress', 'request_user', 'confirm', 'finish']),
+  action: choice(['begin', 'status', 'progress', 'request_user', 'finish']),
   taskId: string, intent: string, plan: { type: 'array', items: string, minItems: 1, maxItems: 24 },
   completed: { type: 'integer', minimum: 0, maximum: 24 }, current: string, app: string,
-  reason: choice(['login', 'password', 'verification_code', 'captcha']),
-  kind: choice(['payment', 'send', 'review']), recipient: string, description: string, amount: string, method: string,
+  reason: choice(['login', 'password', 'verification_code', 'captcha', 'review']),
+  snapshotId: string, ref: string,
   summary: { type: 'string', minLength: 1, maxLength: 320 },
 } };
 
@@ -109,11 +109,7 @@ export default definePluginEntry({
             }
             return { content: [{ type: 'text', text }], details: status };
           }
-          if (params.action === 'confirm' && ctx.delivery?.send) {
-            await ctx.delivery.send({ text: status.confirmation.card });
-            return { content: [{ type: 'text', text: '确认卡已发至原对话，等待用户核对。' }], details: { taskId: status.taskId } };
-          }
-          const text = params.action === 'confirm' ? status.confirmation.card : JSON.stringify(status);
+          const text = JSON.stringify(status);
           return { content: [{ type: 'text', text }], details: status };
         },
       };

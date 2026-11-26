@@ -14,7 +14,7 @@ export const tabletName = 'vivic-tablet-agent';
 export const useTablet = '请使用 vivic_tablet 操作虚拟平板。';
 
 // Keys never leave the service except on its authenticated, loopback node.invoke.
-// Keep them separate from public task, call and card IDs. Check live authority at dispatch.
+// Keep them separate from public task and tool call IDs. Check live authority at dispatch.
 export class NodePermits {
   #pending = new Map();
   async dispatch(rpc, p, guard) {

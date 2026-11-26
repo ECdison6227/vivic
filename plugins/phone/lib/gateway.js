@@ -1,9 +1,8 @@
 import { gatewayOwner, resolveOwner } from './activation.js';
 import { dispatchGatewayMethod } from 'openclaw/plugin-sdk/gateway-method-runtime';
-import { NodeInvokeError } from './errors.js';
 import { eligible, validId } from './enrollment.js';
 import { scheduleAccepted } from './background.js';
-import { ChangedConfirmation, newWakeRunId, PhoneError, requirePhone } from './control.js';
+import { newWakeRunId, PhoneError, requirePhone } from './control.js';
 import { readJson, safeError, sendJson } from './transport.js';
 
 const resumeInstruction = '请直接调用顶层工具 vivic_tablet，用 observe 观察新画面后继续执行。';
@@ -218,7 +217,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     if (!receipt.sent && !receipt.work) {
       const current = () => phone.task === t && t.resume === receipt && phone.epoch === receipt.epoch;
       receipt.work = scheduleAccepted(scheduler, t.life.signal, c.auth, serviceRpc, false, (rpc, check, _signal, retain) =>
-        notify(phone, t, receipt, '用户已交还虚拟平板。请查询任务 ' + t.id + '。' + resumeInstruction, rpc, () => {
+        notify(phone, t, receipt, '用户已交还虚拟平板。请查询任务 ' + t.id + '，观察画面核实用户操作的结果，再继续或收尾。' + resumeInstruction, rpc, () => {
           check(); requirePhone(current(), '交还入口已失效');
         }, retain)).catch(() => {
           if (current()) {
@@ -231,46 +230,6 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
   }
   method('release', (phone, t, p, c) => resume(phone, t, p, c, false));
   method('completeIntervention', (phone, t, p, c) => resume(phone, t, p, c, true));
-  method('confirm', (phone, t, p, c) => {
-    active(phone, t, p);
-    let receipt = t.approved;
-    const repeat = receipt && receipt.id === p.confirmationId && receipt.epoch === phone.epoch;
-    if (repeat && (receipt.sent || receipt.pendingWork)) return { ok: receipt.status !== 'failed', status: receipt.status };
-    if (!repeat) {
-      requirePhone(phone.approval?.card && phone.approval.id === p.confirmationId, '确认卡已失效');
-      requirePhone(!phone.busy && scheduler && serviceRpc, '虚拟平板忙，请稍后确认');
-      receipt = t.approved = { id: p.confirmationId, epoch: phone.epoch, key: newWakeRunId(), status: 'pending' };
-      phone.confirmReservation = receipt;
-      t.current = '正在执行已确认的操作';
-      phone.event('progress');
-    }
-    const current = () => phone.task === t && t.phase === 'running' && t.approved === receipt && phone.epoch === receipt.epoch;
-    const failed = error => {
-      if (!current() || receipt.status !== 'pending') return;
-      phone.approval = undefined;
-      if (phone.confirmReservation === receipt) phone.confirmReservation = undefined;
-      receipt.status = 'failed';
-      receipt.failureReason = error instanceof ChangedConfirmation ? error.message :
-        (error instanceof NodeInvokeError ? error.message + '。' : '') + '节点未证实操作成功，旧卡已失效，请重新观察，勿自动重放';
-      t.current = receipt.failureReason;
-      phone.event('confirmation_failed');
-    };
-    receipt.pendingWork = scheduleAccepted(scheduler, t.life.signal, c.auth, serviceRpc, false, async (rpc, check, _signal, retain) => {
-      const guard = () => { check(); requirePhone(current(), '确认卡已失效'); };
-      guard();
-      if (!repeat) {
-        try {
-          await phone.approve(receipt.id, guard, rpc);
-          receipt.status = 'approved';
-          phone.event('approved');
-        } catch (error) { guard(); failed(error); }
-        finally { if (phone.confirmReservation === receipt) phone.confirmReservation = undefined; }
-      }
-      const message = receipt.status === 'approved' ? '用户确认的动作已派发，请重新观察核实。' : receipt.failureReason;
-      await notify(phone, t, receipt, message + ' 任务 ' + t.id, rpc, guard, retain);
-    }).catch(failed).finally(() => { delete receipt.pendingWork; });
-    return { ok: receipt.status !== 'failed', status: receipt.status };
-  });
   function terminate(phone, t, p, c, cancel) {
     requirePhone(p.taskId === t.id);
     const phase = cancel ? 'cancelled' : 'stopped';

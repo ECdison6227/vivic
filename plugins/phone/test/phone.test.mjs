@@ -265,54 +265,98 @@ test('观察和 act 自动返回的新快照均在进入模型前检查，敏感
   }
 });
 
-function transaction(kind) {
-  const s = snapshot(kind === 'payment' ? '付款' : '发送', 'example.app');
-  s.nodes[0].parentRef = 'form';
-  const fields = kind === 'payment' ? [['recipient','示例商户'], ['amount','100 元'], ['payment_method','余额']] :
-    [['recipient','张三'], ['body','设备上的正文']];
-  for (const [field, text] of fields) s.nodes.push({ ...s.nodes[0], ref: 'n' + (s.nodes.length + 1),
-    role: 'text_field', viewId: 'example.app:id/' + field, text, flags: { editable: true, enabled: true }, actions: ['set_text'] });
-  s.nodes.push({ ...s.nodes[0], ref: 'form', parentRef: null, text: null, role: 'node', viewId: 'example.app:id/form', flags: {} });
-  return s;
-}
-test('原对话回答卡绑定付款和发送的一步、节点及快照，过期、错卡、重放均不执行', async t => {
-  for (const [label, kind, code] of [['支付 10 元','payment','completed'], ['发送','send','target_stale']]) {
-    const f = await fixture(t), s = transaction(kind);
-    const fresh = { ...s, snapshotId: randomUUID() };
-    const g = gatewayFixture(f, async (method, p) => ({ ok: true, payload: method === 'node.invoke' ?
-      { payload: p.command === 'mobile.ui.observe' ? fresh : { code } } : {} }));
-    await f.observe(s);
-    const action = { type: 'activate', ref: 'n1' };
-    assert.match((await f.before({ action: 'act', snapshotId: s.snapshotId, mobileAction: action, confirmed: true })).blockReason, /确认卡/);
-    const card = (await f.task({ action: 'confirm', kind, recipient: '示例对象', description: label, amount: '10 元', method: '余额' })).confirmation;
-    assert.match(card.card, /^\x60{3}card confirm/);
-    assert.match(card.card, kind === 'payment' ? /100 元/ : /设备上的正文/);
-    assert.doesNotMatch(card.card, /10 元|示例对象/);
-    assert.ok((await g.rpc('confirm', { confirmationId: 'wrong' })).error);
-    assert.equal(g.calls.length, 0);
-    const r = await g.rpc('confirm', { confirmationId: card.id });
-    assert.deepEqual(r, { ok: true, status: 'pending' });
-    assert.deepEqual(await g.rpc('confirm', { confirmationId: card.id }), r);
-    await f.phone.task.approved.pendingWork;
-    assert.equal(f.phone.status().confirmationOutcome.status, code === 'completed' ? 'approved' : 'failed');
-    await g.rpc('confirm', { confirmationId: card.id });
-    const invokes = g.calls.filter(c => c.method === 'node.invoke').map(c => c.params);
-    assert.deepEqual(invokes.map(i => i.command), ['mobile.ui.observe', 'mobile.ui.act']);
-    assert.deepEqual(invokes[1].params, { snapshotId: fresh.snapshotId, action });
-    assert.notEqual(invokes[1].idempotencyKey, card.id);
+test('付款、发送和未知目标在派发前直接交给用户，等待期间无法重试或取帧', async t => {
+  for (const [button, action, instruction] of [
+    ['支付 100 元', { type: 'activate', ref: 'n1' }, '自己按「支付」'],
+    ['发送邮件', { type: 'tap', x: 10, y: 10 }, '自己按「发送邮件」'],
+    ['提交订单', { type: 'activate', ref: 'n1' }, '自己按「提交订单」'],
+    ['注销', { type: 'activate', ref: 'n1' }, '自己按「注销」'],
+    ['未知操作', { type: 'tap', x: 250, y: 10 }, '自己按画面提示'],
+  ]) {
+    const f = await fixture(t), g = gatewayFixture(f);
+    await g.rpc('status', { subscribe: true });
+    const s = snapshot(button);
+    s.nodes.push({ ...s.nodes[0], ref: 'detail', role: 'text', flags: {}, text: '抄送：其他人', bounds: [0,110,100,130] });
+    const commands = [];
+    f.phone.rpc = async (_method, p) => {
+      commands.push(p.command);
+      return { ok: true, payload: { payload: s } };
+    };
+    await f.operate();
+    const request = { action: 'act', confirmed: true, snapshotId: s.snapshotId, mobileAction: action };
+    await assert.rejects(f.operate(request), e => e.message.includes(instruction));
+    const notice = g.pushes.at(-1).payload;
+    assert.equal(notice.kind, 'action_required');
+    assert.equal(notice.owner, 'waiting_user');
+    assert.equal(notice.intervention.reason, 'review');
+    assert.ok(notice.current.includes(instruction));
+    assert.doesNotMatch(JSON.stringify(notice), /100 元|抄送|其他人|frame-data/);
     assert.equal(f.phone.observation, undefined);
+    assert.equal(f.phone.frame, undefined);
+    assert.equal(f.phone.busy, undefined);
+    await assert.rejects(f.operate(request), /暂停/);
+    assert.ok((await g.rpc('frame')).error);
+    assert.deepEqual(commands, ['mobile.ui.observe']);
+    assert.deepEqual(g.backgroundCalls, []);
+    assert.deepEqual(f.log, []);
   }
 });
 
-test('回答卡已受理但尚未派发时接管，后台丢弃旧动作', async t => {
-  const f = await fixture(t), g = gatewayFixture(f), s = transaction('send');
+test('过期按钮引用仍可交接且不会提示错误按钮，也不要求助手补充改动确认', async t => {
+  const f = await fixture(t);
+  const s = snapshot('购买');
   await f.observe(s);
-  await f.before({ action: 'act', snapshotId: s.snapshotId, mobileAction: { type: 'activate', ref: 'n1' }, confirmed: true });
-  const { confirmation } = await f.task({ action: 'confirm', kind: 'send', recipient: '示例对象', description: '发送问候' });
-  assert.equal((await g.rpc('confirm', { confirmationId: confirmation.id })).status, 'pending');
-  assert.equal((await g.rpc('takeover')).owner, 'user');
-  await f.phone.task.approved.pendingWork;
-  assert.deepEqual(g.backgroundCalls, []);
+  const waiting = f.task({ action: 'request_user', app: '示例', reason: 'review', snapshotId: '旧快照', ref: 'n1' });
+  assert.equal(waiting.owner, 'waiting_user');
+  assert.doesNotMatch(waiting.current, /购买/);
+  assert.match(waiting.current, /自己按画面提示完成/);
+
+  const second = await fixture(t);
+  await second.observe(s);
+  await assert.rejects(second.operate({ action: 'act', snapshotId: s.snapshotId,
+    mobileAction: { type: 'tap', x: 5, y: 5 } }), /自己按「购买」完成/);
+  assert.equal(second.phone.status().owner, 'waiting_user');
+});
+
+test('助手写好草稿主动让出最后一按，只有独占用户可执行，交还后重新观察并收尾', async t => {
+  const f = await fixture(t), g = gatewayFixture(f);
+  let page = snapshot('发送');
+  page.nodes.push({ ...page.nodes[0], ref: 'draft', role: 'text_field', flags: { enabled: true, editable: true },
+    text: '正文', bounds: [0,110,100,150], actions: ['set_text'] });
+  const actions = [];
+  f.phone.rpc = async (_method, p) => {
+    if (p.command === 'mobile.ui.act') {
+      actions.push(p.params.action.type);
+      return { ok: true, payload: { payload: { code: 'completed' } } };
+    }
+    return { ok: true, payload: { payload: { ...page, snapshotId: randomUUID() } } };
+  };
+  const original = await f.operate();
+  const result = await f.operate({ action: 'act', snapshotId: original.details.snapshotId, confirmed: true,
+    mobileAction: { type: 'set_text', ref: 'draft', text: '草稿' } });
+  const prepared = result.details.snapshot.snapshotId;
+  const waiting = f.task({ action: 'request_user', app: '示例', reason: 'review', snapshotId: prepared, ref: 'n1' });
+  assert.equal(waiting.owner, 'waiting_user');
+  assert.match(waiting.current, /自己按「发送」完成/);
+  const interventionId = waiting.intervention.id;
+  const { token } = await g.rpc('takeover', { interventionId });
+  const frame = await g.privateRequest(token, { action: 'frame' });
+  assert.ok(frame.base64);
+  assert.deepEqual(f.log, []);
+  assert.deepEqual(await g.privateRequest(token, { action: 'left_click', x: 5, y: 6, displayFrameId: frame.displayFrameId }), { ok: true });
+  assert.equal(f.log.length, 1);
+  assert.equal(f.log[0].kind, 'tap');
+  page = snapshot('已发送');
+  assert.equal((await g.rpc('completeIntervention', { safeToResume: true, interventionId })).owner, 'agent');
+  await f.phone.task.resume.work;
+  assert.deepEqual(g.backgroundCalls, ['chat.send']);
+  assert.ok((await g.privateRequest(token, { action: 'frame' })).error);
+  await assert.rejects(f.operate({ action: 'act', snapshotId: prepared, confirmed: true,
+    mobileAction: { type: 'activate', ref: 'n1' } }), /交还后/);
+  assert.equal((await f.operate()).details.nodes[0].text, '已发送');
+  f.task({ action: 'progress', completed: 2, current: '用户已发送' });
+  assert.equal((await f.task({ action: 'finish', summary: '已在画面核实发送结果' })).phase, 'completed');
+  assert.deepEqual(actions, ['set_text']);
 });
 
 test('拦截 exec 工具中的 adb、emulator、交互命令和原始节点调用，普通命令可用', async () => {
@@ -580,10 +624,17 @@ test('插件注册顶层工具、网关节点策略和防绕行钩子', async ()
   const entry = (await import('../index.js')).default;
   const methods = [], hooks = [], commands = [];
   const tools = [];
-  entry.register({ registerTool(_f, options) { tools.push(options.name); }, registerNodeInvokePolicy(policy) { commands.push(...policy.commands); }, on(n) { hooks.push(n); }, registerGatewayMethod(n) { methods.push(n); },
+  let taskParameters;
+  entry.register({ registerTool(factory, options) {
+    tools.push(options.name);
+    if (options.name === 'vivic_phone_task') taskParameters = factory(ctx).parameters.properties;
+  }, registerNodeInvokePolicy(policy) { commands.push(...policy.commands); }, on(n) { hooks.push(n); }, registerGatewayMethod(n) { methods.push(n); },
     registerHttpRoute() {}, registerService() {} });
-  assert.ok(methods.includes('vivic.phone.confirmActivation'));
-  assert.ok(methods.includes('vivic.phone.allowNode'));
+  const supported = ['status', 'confirmActivation', 'allowNode', 'frame', 'takeover', 'release', 'completeIntervention', 'stop', 'cancel'];
+  assert.deepEqual(methods.sort(), supported.map(name => 'vivic.phone.' + name).sort());
+  assert.deepEqual(taskParameters.action.enum, ['begin', 'status', 'progress', 'request_user', 'finish']);
+  assert.deepEqual(Object.keys(taskParameters).sort(),
+    ['action','taskId','intent','plan','completed','current','app','reason','snapshotId','ref','summary'].sort());
   assert.ok(commands.includes('mobile.ui.act') && commands.includes('mobile.ui.observe'));
   assert.ok(hooks.includes('before_tool_call'));
   assert.ok(tools.includes('vivic_tablet'));
@@ -759,37 +810,6 @@ test('不完整的安卓树和只有工具栏可读的自绘页面都不能作�
   }
 });
 
-test('金额、对象、正文或按钮在提示或派发前变化均作废旧卡，缺少可核验字段交给用户', async t => {
-  for (const [kind, change, prior] of [['payment', '实付金额：101 元', false], ['send', '收件人：李四', false],
-    ['send', '正文：不同正文', true], ['send', '发布', false], ['send', '', false]]) {
-    const f = await fixture(t);
-    const original = transaction(kind);
-    const fresh = structuredClone(original);
-    fresh.snapshotId = randomUUID();
-    const index = change.startsWith('实付') || change.startsWith('正文') ? 2 : change === '发布' ? 0 : 1;
-    fresh.nodes[index].text = change.split('：').at(-1);
-    await f.observe(original);
-    const request = { action: 'act', confirmed: true, snapshotId: original.snapshotId, mobileAction: { type: 'activate', ref: 'n1' } };
-    assert.match((await f.before(request)).blockReason, /确认卡/);
-    if (prior) f.phone.rpc = async () => ({ ok: true, payload: { payload: fresh } });
-    const makeCard = () => f.task({ action: 'confirm', kind, description: '模型提供的描述' });
-    if (prior) {
-      await assert.rejects(makeCard(), /失效/);
-    } else {
-      const card = (await makeCard()).confirmation;
-      const g = gatewayFixture(f, async () => ({ ok: true, payload: { payload: fresh } }));
-      assert.equal((await g.rpc('confirm', { confirmationId: card.id })).status, 'pending');
-      assert.ok((await g.rpc('frame')).error);
-      await f.phone.task.approved.pendingWork;
-      assert.deepEqual(g.calls.filter(c => c.method === 'node.invoke').map(c => c.params.command), ['mobile.ui.observe']);
-      assert.equal(f.phone.approval, undefined);
-      if (!change) assert.equal(f.phone.task.intervention.reason, 'review');
-      else assert.match(g.calls.find(c => c.method === 'chat.send').params.message, /旧卡失效.*重新观察并确认/);
-      assert.equal(f.phone.confirmReservation, undefined);
-    }
-  }
-});
-
 test('独占画面显示弹窗后，旧帧上的点击、拖动和按键均不派发', async t => {
   const f = await fixture(t), g = gatewayFixture(f);
   const { token } = await g.rpc('takeover');
@@ -869,22 +889,15 @@ test('服务启动时仅在缺少会话读取授权时提示 agent_end 的确切
   }
 });
 
-test('面板与已受理确认的原对话均可见 node.invoke 的网关错误', async t => {
+test('面板与助手观察均可见 node.invoke 的网关错误', async t => {
   t.mock.method(console, 'warn', () => {});
   const f = await fixture(t);
   const rejected = { ok: false, error: { code: 'UNAVAILABLE', message: 'node connection changed before dispatch' } };
   const reason = /node\.invoke mobile\.ui\.observe \[UNAVAILABLE\]：node connection changed before dispatch/;
   const g = gatewayFixture(f, async (method, _params) => method === 'node.invoke' ? rejected : { ok: true, payload: {} });
   assert.match((await g.rpc('frame')).error, reason);
-  const s = transaction('send');
-  await f.observe(s);
-  await f.before({ action: 'act', confirmed: true, snapshotId: s.snapshotId, mobileAction: { type: 'activate', ref: 'n1' } });
-  const card = (await f.task({ action: 'confirm', kind: 'send' })).confirmation;
-  await g.rpc('confirm', { confirmationId: card.id });
-  await f.phone.task.approved.pendingWork;
-  assert.match(f.phone.status().current, reason);
-  assert.match(g.calls.find(c => c.method === 'chat.send').params.message, reason);
-  assert.equal(f.phone.status().confirmationOutcome.status, 'failed');
+  f.phone.rpc = async () => rejected;
+  await assert.rejects(f.operate(), reason);
 });
 
 test('疑似码、短信应用和通知栏同时关闭模型内容与普通面板，独占入口仍可用', async t => {
@@ -909,33 +922,6 @@ test('疑似码、短信应用和通知栏同时关闭模型内容与普通面�
       assert.ok((await g.rpc('frame')).error);
       const output = JSON.stringify([g.pushes, f.phone.status(), f.events]);
       assert.ok(!output.includes(label) && !output.includes('frame-data'));
-    }
-  }
-});
-
-test('确认卡只读提交按钮所在表单的可编辑字段，关联或候选不唯一时进入独占', async t => {
-  for (const variant of ['history', 'outside', 'duplicate', 'second-submit', 'read-only', 'unknown-container', 'conflict']) {
-    const f = await fixture(t), s = transaction('send');
-    s.nodes.push({ ...s.nodes[1], ref: 'old', parentRef: 'history', text: '收件人：上条对象', flags: {} },
-      { ...s.nodes[2], ref: 'older', parentRef: 'history', text: '正文：上条消息', flags: {} });
-    if (variant === 'outside') s.nodes[2].parentRef = 'history';
-    if (variant === 'duplicate') s.nodes.push({ ...s.nodes[1], ref: 'duplicate', text: '同名收件人' });
-    if (variant === 'second-submit') s.nodes.push({ ...s.nodes[0], ref: 'second-button' });
-    if (variant === 'read-only') s.nodes[1].flags = { enabled: true };
-    if (variant === 'unknown-container') s.nodes[3].viewId = 'example.app:id/split_pane';
-    if (variant === 'conflict') s.nodes[2].contentDescription = '收件人';
-    await f.observe(s);
-    const result = await f.before({ action: 'act', confirmed: true, snapshotId: s.snapshotId, mobileAction: { type: 'activate', ref: 'n1' } });
-    if (variant === 'history') {
-      assert.match(result.blockReason, /确认卡/);
-      const { confirmation } = await f.task({ action: 'confirm', kind: 'send' });
-      assert.match(confirmation.card, /张三/);
-      assert.match(confirmation.card, /设备上的正文/);
-      assert.doesNotMatch(confirmation.card, /上条/);
-    } else {
-      assert.match(result.blockReason, /独占/);
-      assert.equal(f.phone.task.intervention.reason, 'review');
-      assert.equal(f.phone.approval, undefined);
     }
   }
 });

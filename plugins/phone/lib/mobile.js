@@ -33,7 +33,7 @@ export function tabletTool(ctx, call) {
   const identity = toolIdentity(ctx);
   return {
     name: 'vivic_tablet', label: '操作虚拟平板', catalogMode: 'direct-only', executionMode: 'sequential',
-    description: '在已有的原对话平板任务中一步观察或操作。先 observe，act 带最近的 snapshotId、confirmed:true 和一项 mobileAction。付款或对外发送请核对设备生成的确认卡。需要用户介入时停下。',
+    description: '在已有的原对话平板任务中一步观察或操作。先 observe，act 带最近的 snapshotId、confirmed:true 和一项 mobileAction。提交、付款、发送、删除、注销等最后一步由用户亲自按。停在按钮前，用 vivic_phone_task.request_user 交给用户。交还后先 observe 核实结果。',
     parameters: { type: 'object', required: ['action'], additionalProperties: false, properties: {
       action: { type: 'string', enum: ['observe', 'act'] }, node: string, snapshotId: string, confirmed: { type: 'boolean' },
       mobileAction: { type: 'object', required: ['type'], additionalProperties: false, properties: {

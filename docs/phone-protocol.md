@@ -30,7 +30,7 @@
 
 启动或配对失败时发布 `startup_failed` 并回到 `awaiting_activation`，面板展示可读的 `failureReason`，原对话收到同一原因并提示用户。明确重试时再提交同一版本的确认。原对话按发起时的会话标识和会话实例定位，同一次通知重试使用同一幂等键。若通知投递失败，面板收到 `notification_failed`，重连后也可读取 `notificationError` 和设备实际状态。设备已就绪时再次确认可补发通知。叫停、取消、用户权限撤销或插件服务停止会中断后台工作。
 
-用户关闭提醒时保留待确认任务，可重新打开，也可叫停或按既有流程二次确认取消。取消后旧按钮失效。首次启用确认与登录介入、支付和发送确认分别处理。启用记录属于本机这一台专用虚拟平板，跨对话、服务重启有效。后续任务复用启用记录。节点重连后保持 `starting`，直至绑定节点获批、在线且网关同时列出 `mobileUI` 和 observe/act 两条命令。默认等待最多 90 秒。已确认启用的平板若在等待期间发现无障碍被关闭，会自动恢复一次并继续等待，期间仍为 `starting`，沿用原就绪期限。超时后，普通任务进入 `stopped`，`failureReason` 说明当前缺项及无障碍开关状态。每项新任务都先回到桌面、结束前台第三方应用并清空最近任务。设备与节点均核验通过后才开放取帧和接管。
+用户关闭提醒时保留待确认任务，可重新打开，也可叫停或按既有流程二次确认取消。取消后旧按钮失效。首次启用须经管理员确认。登录与提交类动作使用任务内的人工介入入口。启用记录属于本机这一台专用虚拟平板，跨对话、服务重启有效。后续任务复用启用记录。节点重连后保持 `starting`，直至绑定节点获批、在线且网关同时列出 `mobileUI` 和 observe/act 两条命令。默认等待最多 90 秒。已确认启用的平板若在等待期间发现无障碍被关闭，会自动恢复一次并继续等待，期间仍为 `starting`，沿用原就绪期限。超时后，普通任务进入 `stopped`，`failureReason` 说明当前缺项及无障碍开关状态。每项新任务都先回到桌面、结束前台第三方应用并清空最近任务。设备与节点均核验通过后才开放取帧和接管。
 
 ## 原消息和进度
 
@@ -46,7 +46,7 @@
 {"taskId":"<任务标识>","revision":4,"kind":"action_required"}
 ```
 
-`kind` 可能为 `activation_required`、`started`、`ready`、`startup_failed`、`progress`、`action_required`、`control`、`resumed`、`confirmation`、`approved`、`confirmation_failed`、`notification_failed`、`completed`、`cancelled`、`stopped`。同一任务的 `revision` 单调递增。收到轻量通知后，客户端以原会话权限读取状态；首次连接、重连或漏序也这样处理。其他会话查询该标识会被拒绝。广播不携带任务正文或图像。处于其他会话的客户端可以只在回到原对话时补查。
+`kind` 可能为 `activation_required`、`started`、`ready`、`startup_failed`、`progress`、`action_required`、`control`、`resumed`、`notification_failed`、`completed`、`cancelled`、`stopped`。同一任务的 `revision` 单调递增。收到轻量通知后，客户端以原会话权限读取状态；首次连接、重连或漏序也这样处理。其他会话查询该标识会被拒绝。广播不携带任务正文或图像。处于其他会话的客户端可以只在回到原对话时补查。
 
 ```json
 {
@@ -66,9 +66,7 @@
 | `owner` | `agent`、`user`、`waiting_user`。终态以 `phase` 为准。 |
 | `phase` | `idle` 表示这个会话没有任务。`awaiting_activation` 表示等待确认或重试，`starting` 表示正在启动、配对或清理桌面。等待 ready 后才开放观察、接管与普通帧。其余为 `running`、`completed`、`cancelled`、`stopped`。 |
 | `failureReason`、`notificationError` | 分别为启动失败原因、原对话通知投递失败的提示，可直接显示。在状态仍有失败原因时保留重试入口。 |
-| `intervention` | 仅等待登录等人工介入期间有 `{id,app,reason,nodeId}`。原因有 `login`、`password`、`verification_code`、`captcha`，以及系统限制观察或无法核验画面、交易字段或动作时的 `review`。显示「需要采取行动」、具体站点或应用和原因。 |
-| `confirmationRequired`、`confirmation` | 可核验的付款和发送分别返回 `payment` 和 `send`。需要人工操作时见 `intervention`。有待确认回答卡时返回 `{id,card}`。按原对话的回答卡规范渲染，点明确的确认按钮才调用 `confirm`。 |
-| `confirmationOutcome` | 本次核对的 `{id,status}`。`pending` 表示已受理，`approved` 表示节点已接受操作，业务结果仍须重新观察。`failed` 表示节点执行未获证实，旧卡失效。 |
+| `intervention` | 等待用户介入时返回 `{id,app,reason,nodeId}`。原因有 `login`、`password`、`verification_code`、`captcha`，以及提交类动作、系统限制观察或无法核验操作时的 `review`。显示「需要采取行动」、具体站点或应用、原因及 `current` 中的操作提示。 |
 | `summary`、`finalFrame` | 仅成功完结提供摘要和 `finalFrame:true`。以同一标识调用 `frame` 取得最后截图，用该静态图替代动画。结果文字和表格仍由原对话交付。 |
 
 服务在内存中保留最近 16 项任务。开始下一任务时撤下上项任务的完成截图。过期或服务重启后，入口失效。普通模型观察可包含图片；面板的独占帧通过私有接口传输。客户端可将正常完成摘要保留在原消息，敏感画面禁止缓存。
@@ -85,20 +83,19 @@
 | `vivic.phone.frame` | 无 | 助手控制时的一帧；已完成时为最后截图。其他状态拒绝普通旁观。 |
 | `vivic.phone.takeover` | 等待介入时必须带 `interventionId` | 立即返回状态、`token` 和 `privatePath`，同步撤回助手控制权。如有 `controlPending:true`，已派发步骤仍在收尾；使用同一令牌重试独占取帧，取得新帧后才允许输入。 |
 | `vivic.phone.release` | `safeToResume:true` | 普通接管者确认画面安全后交还。立即返回 `owner:"agent"`，后台通知原对话先调用 `vivic_tablet` 重新观察。 |
-| `vivic.phone.completeIntervention` | `interventionId`、`safeToResume:true` | 独占连接确认已离开含凭据画面后恢复。原介入入口失效。 |
+| `vivic.phone.completeIntervention` | `interventionId`、`safeToResume:true` | 独占用户完成或放弃操作、确认画面可交还后恢复。原介入入口失效，助手重新观察核实结果。 |
 | `vivic.phone.stop` | 无 | 立即叫停并撤销入口，返回 `stopped`。后台中断这个任务已记录的对话运行。二次确认取消同样在进入终态后执行中断。 |
 | `vivic.phone.cancel` | 第一次不带 `challenge`。第二次带返回的 `challenge` | 第一次返回 `{confirmationRequired:true,challenge}`。显示「取消任务？」和「继续」「取消任务」。同一连接须在 60 秒内提交第二次请求，才进入 `cancelled`。 |
-| `vivic.phone.confirm` | `confirmationId` | 首次返回 `{ok:true,status:"pending"}`。仅派发卡片绑定的一个动作。等待 `approved` 或 `confirmation_failed`，断线后查 `confirmationOutcome`。同一卡片重复确认返回已知结果。 |
 
 `intervention.nodeId` 如与专用 `nodeId` 不同，客户端应显示目标设备，让用户直接在那台设备输入，再用原介入编号完成交还；此时私有平板帧不可用。
 
-等待期间关闭独占表单或断线，任务仍暂停。关闭表单时断开专用网关连接，旧令牌即时失效；重新打开时用新的连接和同一介入编号取得新令牌。取消、叫停、交还、服务停止也会作废旧入口。客户端应清空敏感帧、禁用旧卡片，并在付款或发送成功回执到达前显示等待。叫停无法撤回已经在目标应用中生效的操作。通知原对话失败时，服务端会说明设备侧是否已经生效，客户端可以使用同一请求重试。
+等待期间关闭独占表单或断线，任务仍暂停。关闭表单时断开专用网关连接，旧令牌即时失效；重新打开时用新的连接和同一介入编号取得新令牌。取消、叫停、交还、服务停止也会作废旧入口。客户端应清空敏感帧、禁用旧介入入口。叫停无法撤回已经在目标应用中生效的操作。通知原对话失败时，服务端会说明设备侧是否已经生效，客户端可以使用同一请求重试。
 
 ## 最小画面与人工输入
 
 就绪和交还通知要求助手在原会话直接调用顶层 `vivic_tablet`。观察传 `{"action":"observe"}`，一步动作传 `{"action":"act","snapshotId":"…","confirmed":true,"mobileAction":{"type":"activate","ref":"n1"}}`。原版 Code Mode 将此工具保留在顶层。核心 `mobile_ui` 的顶层和目录入口访问专用节点时均提示改用新工具，其他已配对设备沿用宿主策略。
 
-正常画面在面板可见时每秒请求一次 `vivic.phone.frame`。等待前一请求返回后再发下一次；设备繁忙时跳过本次刷新。专用设备像素变化会触发新的节点语义检查，使旧的模型元素引用失效。画面仍在变化、发现凭据或等待确认卡时可以收到暂缓刷新的错误，客户端按状态清理或暂停。疑似短码、短信及通知栏画面进入 `waiting_user`，普通面板和模型均收不到文本或图像。破坏性点击或无法核验的操作触发 `intervention.reason:"review"`。进入用户控制或等待介入时立即清除小窗最后一帧，普通大屏只显示状态。用户打开表单后，应选用一条与该表单生命周期相同的网关连接做接管。
+正常画面在面板可见时每秒请求一次 `vivic.phone.frame`。等待前一请求返回后再发下一次；设备繁忙时跳过本次刷新。专用设备像素变化会触发新的节点语义检查，使旧的模型元素引用失效。画面仍在变化或发现凭据时可以收到暂缓刷新的错误，客户端按状态清理或暂停。疑似短码、短信及通知栏画面进入 `waiting_user`，普通面板和模型均收不到文本或图像。提交类、破坏性或无法核验的操作触发 `intervention.reason:"review"`。进入用户控制或等待介入时立即清除小窗最后一帧，普通大屏只显示状态。用户打开表单后，应选用一条与该表单生命周期相同的网关连接做接管。
 
 独占请求是对 `privatePath` 的同源 HTTPS POST。令牌只放在 `Authorization: Bearer <token>`，请求体为 JSON，所有响应为 `Cache-Control: no-store`。本机回环允许 HTTP。反向代理需在公网入口终止 TLS，并禁止记录请求体、Authorization 和响应图像。独占接口不使用对话或模型工具。
 
@@ -109,20 +106,12 @@
 | `{"action":"left_click_drag","displayFrameId":"…","fromX":100,"fromY":300,"x":100,"y":80,"durationMs":350}` | `{ok:true}`。时长范围 50 至 1200 毫秒。 |
 | `{"action":"key","displayFrameId":"…","keys":"Back"}` | `{ok:true}`。可用 Back、Home、Enter、Recent。 |
 
-虚拟平板的默认横屏原生尺寸为 2560 × 1600。默认截图按长边 1280 像素等比缩放，横屏为 1280 × 800，竖屏为 800 × 1280。客户端始终读取返回帧的实际 `width`、`height`，旋转后重新取帧。点按和滑动坐标以该位图左上为原点。`vivic_tablet` 界面树的 `bounds:[left,top,right,bottom]`、模型 `tap/swipe` 均使用原生屏幕像素。模型通过当前 `snapshotId` 下元素的 `ref` 执行 `activate/set_text/scroll`。客户端换算显示缩放与留白后提交整像素，使用屏上当前这帧的编号。每次人工输入派发前，服务端重新读取当前画面签名。发生变化时拒绝操作，客户端刷新画面并让用户重新选择目标。每次输入后重新取帧。密码、验证码及其他人工文字直接在画面内的安卓软键盘上点按；客户端不设文字转发表单，不传剪贴板，不把敏感画面存入聊天、分析事件或日志。受安卓安全窗口保护的内容可能是黑屏。完成按钮应写清「已离开含密码或验证码的画面，交还助手」。
+虚拟平板的默认横屏原生尺寸为 2560 × 1600。默认截图按长边 1280 像素等比缩放，横屏为 1280 × 800，竖屏为 800 × 1280。客户端始终读取返回帧的实际 `width`、`height`，旋转后重新取帧。点按和滑动坐标以该位图左上为原点。`vivic_tablet` 界面树的 `bounds:[left,top,right,bottom]`、模型 `tap/swipe` 均使用原生屏幕像素。模型通过当前 `snapshotId` 下元素的 `ref` 执行 `activate/set_text/scroll`。客户端换算显示缩放与留白后提交整像素，使用屏上当前这帧的编号。每次人工输入派发前，服务端重新读取当前画面签名。发生变化时拒绝操作，客户端刷新画面并让用户重新选择目标。每次输入后重新取帧。密码、验证码及其他人工文字直接在画面内的安卓软键盘上点按；客户端不设文字转发表单，不传剪贴板，不把敏感画面存入聊天、分析事件或日志。受安卓安全窗口保护的内容可能是黑屏。凭据介入的完成按钮应写清「已离开含密码或验证码的画面，交还助手」。提交类介入使用「完成并交还」。
 
-## 核对回答卡
+## 提交类动作由用户完成
 
-插件沿用 Vivic 的 `card confirm` 格式。示例金额和对象仅用于说明。
+准备好草稿或表单后，助手调用 `vivic_phone_task` 的 `request_user`，传入 `reason:"review"`、`app` 和最近观察到的 `snapshotId`、按钮 `ref`。即使助手直接尝试激活或点按，服务也会在派发设备命令前进入同一人工介入流程。付款、下单、转账、发送消息或邮件、发表评论、删除、注销和提交表单均适用。按钮后果无法判明时也交给用户。
 
-````markdown
-```card confirm title="确认虚拟平板操作"
-应用 | com.example.shop
-对象 | 示例商店的订单
-操作 | 购买一张车票
-支付方式 | 余额
-合计 | 人民币 10 元
-```
-````
-
-卡片只含核对所需的公开交易信息。付款要显示对象、金额、币种与支付方式。发送要写明收件人和拟发送内容。助手传入的金额、对象和描述不作为卡片依据。生成卡片时重新观察设备页面。确认受理后预留设备操作权，暂停面板刷新，再次观察并核对完整界面和目标，向原节点提交最新 `snapshotId` 和这一步动作。页面变化使旧卡失效，客户端等待新卡。字段必须是目标按钮所在表单内可明确关联的可编辑字段。金额、对象、支付方式或待发正文缺失、重复或归属不明确时，客户端展示人工介入卡。回答卡的通用格式见[卡片约定](cards-protocol.md)。
+1. 收到 `action_required` 或重查到 `owner:"waiting_user"` 后，客户端显示 `intervention.app` 和 `current`。例如「请核对独占画面，请你自己按『发送』完成，再交还平板。」目标无法辨认时提示用户在独占画面核对，用户自行决定是否继续。
+2. 用户进入原任务，带 `intervention.id` 调用 `vivic.phone.takeover`，在独占画面查看实际金额、所有收件人或表单内容，亲自操作。用户也可以放弃这一步。助手和普通面板在此期间停看。
+3. 用户点「完成并交还」后，客户端调用 `vivic.phone.completeIntervention`。助手在原对话重新观察结果，再继续或收尾。交还只恢复控制权，业务是否成功以应用画面为准。
