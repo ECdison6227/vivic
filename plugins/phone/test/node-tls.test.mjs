@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import { duplexPair } from 'node:stream';
 import { connect } from 'node:tls';
 import { AndroidDevice, appPackage } from '../lib/device.js';
-import { nodeLinkTransport } from '../lib/node-link.js';
+import { Agent as HttpsAgent, createServer as createHttpsServer } from 'node:https';
+import { nodeLinkTransport, openUpstream } from '../lib/node-link.js';
 
 test('客体 TLS 握手得到运行中网关的叶证书，上游检查同一指纹，证书或私钥不可用时关闭', async t => {
   const dir = await mkdtemp(join(import.meta.dirname, '.tls-'));
@@ -70,4 +71,43 @@ test('已绑定的明文平板写入当前指纹后按 WSS 重连，同一指纹
     assert.doesNotMatch(args, /limited-test-ticket/);
     assert.equal(await readFile(device.env.TEST_ADB_INPUT, 'utf8'), (token ?? '') + '\n');
   }
+});
+
+test('上游 WSS 按指纹信任不含本机地址的网关自签证书，换了证书就拒绝', async t => {
+  const { WebSocket, WebSocketServer } = await import('openclaw/plugin-sdk/websocket-runtime');
+  const dir = await mkdtemp(join(import.meta.dirname, '.tls-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const make = (name, cn = 'openclaw-gateway') => {
+    const certPath = join(dir, name + '-cert.pem'), keyPath = join(dir, name + '-key.pem');
+    // Same shape as the gateway's autoGenerate certificate: CN only, no IP or DNS names.
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+      '-subj', '/CN=' + cn, '-out', certPath, '-keyout', keyPath], { stdio: 'ignore' });
+    return { certPath, keyPath };
+  };
+  const gateway = make('gateway'), other = make('other', 'other-gateway');
+  const server = createHttpsServer({ cert: await readFile(gateway.certPath), key: await readFile(gateway.keyPath) });
+  const wss = new WebSocketServer({ server });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { wss.close(); server.close(); server.closeAllConnections(); });
+  const port = server.address().port;
+
+  const transport = await nodeLinkTransport(new AndroidDevice(dir, port, true, gateway.certPath, gateway.keyPath));
+  // The gateway proxy swaps in its own agent, dropping any TLS settings carried on ours.
+  const proxied = { ...transport, agent: new HttpsAgent() };
+  const ok = openUpstream(WebSocket, proxied);
+  t.after(() => { ok.terminate(); transport.agent.destroy(); proxied.agent.destroy(); });
+  await once(ok, 'open');
+
+  // Both certificates pass the trust chain, so only the fingerprint check can reject.
+  const pinned = await nodeLinkTransport(new AndroidDevice(dir, port, true, other.certPath, other.keyPath));
+  const wrong = { ...pinned, agent: new HttpsAgent(),
+    upstreamTls: { ...pinned.upstreamTls, ca: [await readFile(gateway.certPath), await readFile(other.certPath)] } };
+  const bad = openUpstream(WebSocket, wrong);
+  t.after(() => { bad.terminate(); pinned.agent.destroy(); wrong.agent.destroy(); });
+  const error = await new Promise((resolve, reject) => {
+    bad.once('open', () => reject(Error('换了证书仍然连上了')));
+    bad.once('error', resolve);
+  });
+  assert.match(error.message, /本机网关证书不匹配/);
 });

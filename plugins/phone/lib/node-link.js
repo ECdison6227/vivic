@@ -137,20 +137,28 @@ export function relayNodeLink(guest, upstream, admit, device) {
 
 export async function nodeLinkTransport(device) {
   const url = (device.tls ? 'wss' : 'ws') + '://127.0.0.1:' + device.gatewayPort;
-  if (!device.tls) return { listener: createHttpServer(), agent: new HttpAgent(), connection: { url } };
+  if (!device.tls) return { listener: createHttpServer(), agent: new HttpAgent(), upstreamTls: {}, connection: { url } };
   try {
     const [cert, key] = await Promise.all([readFile(device.certPath), readFile(device.keyPath)]);
     const pin = new X509Certificate(cert).fingerprint256;
     const listener = createHttpsServer({ cert, key });
-    const agent = new HttpsAgent({ ca: cert, rejectUnauthorized: true, allowPartialTrustChain: true, checkServerIdentity: (_host, peer) =>
-      peer.fingerprint256 === pin ? undefined : Error('本机网关证书不匹配') });
-    return { listener, agent, connection: { url, tlsFingerprint: pin.replaceAll(':', '').toLowerCase() } };
+    // The gateway's self-signed certificate names no host. Trust exactly its fingerprint.
+    const upstreamTls = { ca: cert, rejectUnauthorized: true, allowPartialTrustChain: true, checkServerIdentity: (_host, peer) =>
+      peer.fingerprint256 === pin ? undefined : Error('本机网关证书不匹配') };
+    const agent = new HttpsAgent(upstreamTls);
+    return { listener, agent, upstreamTls, connection: { url, tlsFingerprint: pin.replaceAll(':', '').toLowerCase() } };
   } catch (cause) { throw new PhoneError('无法使用网关 TLS 证书和私钥，请检查文件路径、读取权限及证书与私钥是否匹配后重试', { cause }); }
+}
+
+// ws builds its own TLS options and ignores the agent's identity check, so pass the pin directly.
+export function openUpstream(WebSocket, { agent, upstreamTls, connection }) {
+  return new WebSocket(connection.url, { agent, ...upstreamTls, handshakeTimeout: 5000, maxPayload: 16 * 1024 * 1024, perMessageDeflate: false });
 }
 
 export async function startNodeLink(device, admit) {
   const { WebSocket, WebSocketServer } = await import('openclaw/plugin-sdk/websocket-runtime');
-  const { listener, agent, connection } = await nodeLinkTransport(device);
+  const transport = await nodeLinkTransport(device);
+  const { listener, agent, connection } = transport;
   listener.on('request', (_req, res) => { res.writeHead(404); res.end(); });
   let server;
   const close = () => {
@@ -165,7 +173,7 @@ export async function startNodeLink(device, admit) {
     server = new WebSocketServer({ server: listener, path: '/', maxPayload: 16 * 1024 * 1024,
       perMessageDeflate: false, verifyClient: ({ req }) => !req.headers.origin });
     server.on('connection', guest => {
-      const upstream = new WebSocket(connection.url, { agent, handshakeTimeout: 5000, maxPayload: 16 * 1024 * 1024, perMessageDeflate: false });
+      const upstream = openUpstream(WebSocket, transport);
       relayNodeLink(guest, upstream, admit, device);
     });
     const ready = once(server, 'listening');

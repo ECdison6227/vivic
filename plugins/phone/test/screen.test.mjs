@@ -332,3 +332,24 @@ test('焦点仍在有原文的输入框时，即使键盘遮住其边界也拒�
   const field = node('原文', { role:'text_field', flags:{ editable:true, focused:true }, bounds:[0,0,0,0] });
   assert.equal(actionFinding({ type:'global_action', name:'back' }, page(field)).rule, 'back_with_existing_text');
 });
+
+test('模型可选的每种平板操作在普通页面上都能通过校验，不提供一定会被拒的选项', async () => {
+  const { tabletTool } = await import('../lib/mobile.js');
+  const props = tabletTool({ sessionKey: 'agent:main:main', sessionId: 's', chatType: 'direct' }, () => {}).parameters.properties.mobileAction.properties;
+  const list = node('列表', { ref: 'list', role: 'list', flags: { enabled: true, scrollable: true }, actions: ['scroll_forward'] });
+  const input = node('', { ref: 'field', role: 'text_field', flags: { enabled: true, editable: true }, actions: ['set_text'] });
+  const ordinary = page(node('设置'), list, input);
+  const sample = {
+    activate: { type: 'activate', ref: 'button' }, tap: { type: 'tap', x: 40, y: 40 },
+    scroll: { type: 'scroll', ref: 'list', direction: 'forward' }, set_text: { type: 'set_text', ref: 'field', text: 'a' },
+    wait: { type: 'wait', ms: 10 },
+  };
+  for (const type of props.type.enum) {
+    if (type === 'global_action') continue;
+    assert.ok(sample[type], `新增的操作 ${type} 要在这里补一个能通过校验的例子；平板规则一律拒绝的操作不要放进模型可选列表`);
+    assert.equal(actionFinding(sample[type], ordinary), undefined, type);
+  }
+  for (const name of props.name.enum)
+    assert.equal(actionFinding({ type: 'global_action', name }, ordinary), undefined,
+      `全局操作 ${name} 会被平板规则拒绝，不要放进模型可选列表`);
+});
