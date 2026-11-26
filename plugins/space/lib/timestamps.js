@@ -13,23 +13,27 @@ export function timestamp(value, field) {
     return value;
 }
 
-// Rich records may nest deadlines and reminders inside items. Some rich-card
-// contracts use ISO date strings; validate those dates without changing their representation.
-const isoFields = new Set(['createdAt', 'updatedAt', 'fetchedAt', 'refreshedAt', 'refreshCheckedAt', 'due', 'remind']);
-const timeField = /^(?:(?:created|updated|completed|latest|expires|received|fetched|refreshed|refreshChecked|checked|due|remind)(?:At|_at)|due|remind|timestamp|refreshSince)$/u;
+// These are protocol paths. Other rich-card data belongs to the producer.
+const cardTimes = ['created_at', 'updated_at', 'due', 'remind', 'createdAt', 'updatedAt', 'expiresAt',
+    'refreshSince', 'refreshedAt', 'refreshCheckedAt'];
+const todoTimes = ['due', 'remind'];
+const isoFields = new Set(['createdAt', 'updatedAt', 'refreshedAt', 'refreshCheckedAt', 'due', 'remind']);
 
-export function checkTimeFields(object, repair = false) {
-    if (!object || typeof object !== 'object') return;
-    for (const [key, value] of Object.entries(object)) {
+function checkFields(record, fields, repair) {
+    for (const field of fields) {
+        const value = record?.[field];
         if (value == null) continue;
-        const numericTime = typeof value === 'number' && (key === 'at' || /(?:_at|At)$/u.test(key));
-        if (!numericTime && !timeField.test(key)) {
-            checkTimeFields(value, repair);
-            continue;
-        }
-        const iso = isoFields.has(key) && typeof value === 'string' && /^\d{4}-\d{2}-\d{2}(?:$|T)/u.test(value);
+        const iso = isoFields.has(field) && typeof value === 'string' && /^\d{4}-\d{2}-\d{2}(?:$|T)/u.test(value);
         if (isTimestamp(iso ? Date.parse(value) : value)) continue;
-        if (!repair) throw new TimestampError(key);
-        object[key] = null;
+        if (!repair) throw new TimestampError(field);
+        record[field] = null;
     }
+}
+
+export function checkCardTimes(card, repair = false) {
+    checkFields(card, cardTimes, repair);
+    if (card.kind === 'task') checkFields(card.data, ['updated_at'], repair);
+    const items = card.data?.record?.displayProps?.items;
+    if (card.type === 'TodoCard' && Array.isArray(items))
+        for (const item of items) checkFields(item, todoTimes, repair);
 }

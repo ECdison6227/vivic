@@ -27,7 +27,7 @@ export type PanelSource = z.infer<typeof PanelSourceSchema>;
 
 export const PanelButtonSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("prompt"), label: z.string().min(1).max(40), prompt: nonEmpty,
-    compose: z.boolean(), targetSessionKey: nonEmpty.optional() }),
+    compose: z.boolean(), targetSessionKey: nonEmpty.optional(), agentId: nonEmpty.optional() }),
   z.strictObject({ kind: z.literal("url"), label: z.string().min(1).max(40), url: HttpUrlSchema }),
 ]);
 export const PanelButtonsSchema = z.array(PanelButtonSchema).max(2);

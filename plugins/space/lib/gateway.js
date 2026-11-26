@@ -16,10 +16,16 @@ export function registerSpaceGateway(api, clock, refreshHost = createRefreshHost
         async start(ctx) {
             await loadSourceParser().catch(error => (ctx.logger ?? console).warn(error.message));
             const { resolveMainSessionKeyFromConfig } = await loadSessionRuntime().catch(() => ({}));
+            const { resolveSessionAgentId } = await import('openclaw/plugin-sdk/agent-scope-runtime').catch(() => ({}));
             space = await createSpace({
                 stores: pluginStores(api.runtime.state), logger: ctx.logger, clock,
                 panelHost: refreshHost(api),
-                resolveMainSessionKey: resolveMainSessionKeyFromConfig,
+                resolveMainSessionTarget() {
+                    const targetSessionKey = resolveMainSessionKeyFromConfig?.();
+                    if (targetSessionKey !== 'global' && !(typeof targetSessionKey === 'string' && /^agent:[^:\s]+:[^\s]+$/u.test(targetSessionKey))) return;
+                    const agentId = resolveSessionAgentId?.({ config: api.runtime.config.current(), sessionKey: targetSessionKey });
+                    if (agentId) return { targetSessionKey, agentId };
+                },
                 staticRoot: api.rootDir && join(api.rootDir, 'space'),
                 onCardChange(row) {
                     if (isMainCard(row))

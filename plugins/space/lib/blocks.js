@@ -190,7 +190,7 @@ export function displaySources(sources) {
         return { brand: literal(sourceBadgeText(brand), '来源品牌'), ...(name !== undefined && { label: name }) };
     });
 }
-export function panelFields(input, previousRefresh, isOwner, targetSessionKey) {
+export function panelFields(input, previousRefresh, isOwner, target) {
     const fields = {};
     if (input.sources !== undefined) fields.sources = displaySources(input.sources);
     if (input.buttons !== undefined) fields.buttons = list(input.buttons, 2, '按钮', true).map(b => {
@@ -198,9 +198,10 @@ export function panelFields(input, previousRefresh, isOwner, targetSessionKey) {
         const name = str(label, 40, '按钮名称');
         if (kind === 'url') return { kind, label: name, url: urlOf(url) };
         if (kind === 'prompt') {
-            const direct = !boolean(compose, 'compose') && isOwner && targetSessionKey &&
-                (b.targetSessionKey === undefined || b.targetSessionKey === targetSessionKey);
-            return { kind, label: name, prompt: literal(prompt, '提示词'), compose: !direct, ...(direct && { targetSessionKey }) };
+            const direct = !boolean(compose, 'compose') && isOwner && target &&
+                ((b.targetSessionKey === undefined && b.agentId === undefined) ||
+                    (b.targetSessionKey === target.targetSessionKey && b.agentId === target.agentId));
+            return { kind, label: name, prompt: literal(prompt, '提示词'), compose: !direct, ...(direct && target) };
         }
         throw new PanelError('按钮 kind 需要 prompt 或 url');
     });

@@ -57,7 +57,7 @@ function* replayCards(feed) {
     yield ['ready', { version: feed.version }];
 }
 
-export async function createSpace({ stores, onCardChange, panelHost, resolveMainSessionKey, logger = console,
+export async function createSpace({ stores, onCardChange, panelHost, resolveMainSessionTarget, logger = console,
     clock = { now: Date.now, setInterval, clearInterval },
     staticRoot = fileURLToPath(new URL('../space/', import.meta.url)) }) {
     const clients = new Set(), screens = new Map(), requests = new Map();
@@ -85,7 +85,7 @@ export async function createSpace({ stores, onCardChange, panelHost, resolveMain
 
     let cards, pairing, panels, panelTimer;
     try {
-        cards = await openCards(stores.cards, changed, now, panelHost, logger, resolveMainSessionKey);
+        cards = await openCards(stores.cards, changed, now, panelHost, logger, resolveMainSessionTarget);
         pairing = await openPairing(stores.devices, id => {
             for (const client of clients) if (client.id === id) client.close();
             screens.delete(id);

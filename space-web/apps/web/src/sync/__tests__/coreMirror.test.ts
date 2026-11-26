@@ -22,7 +22,7 @@ describe("Vivic Core mirror", () => {
       ...core,
       sources: [{ brand: "calendar", label: "日历" }],
       buttons: [
-        { kind: "prompt", label: "整理一下", prompt: "帮我整理", compose: false, targetSessionKey: "agent:main:main" },
+        { kind: "prompt", label: "整理一下", prompt: "帮我整理", compose: false, targetSessionKey: "agent:main:main", agentId: "main" },
         { kind: "url", label: "查看详情", url: "https://example.com/detail" },
       ],
       refresh: {

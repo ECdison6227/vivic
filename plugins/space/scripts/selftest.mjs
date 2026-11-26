@@ -482,7 +482,7 @@ async function testFileSourceBinding() {
 
 async function testPanelWriteAuthority() {
     const direct = [{ ...buttons[0], compose: false }, buttons[1]];
-    const bound = [{ ...direct[0], targetSessionKey: mainSessionKey }, buttons[1]];
+    const bound = [{ ...direct[0], targetSessionKey: mainSessionKey, agentId: 'home' }, buttons[1]];
     const base = { kind: 'pinned', title: '权限检查', blocks: panelBlocks, buttons: direct };
     const ownerContext = { senderIsOwner: true, agentId: 'planner' };
     const guestContext = { senderIsOwner: false, agentId: 'guest' };
@@ -529,8 +529,32 @@ async function testPanelWriteAuthority() {
     assert.deepEqual((await rpc('patch', { id, buttons: bound }, owner)).card.buttons, buttons);
     assert.deepEqual(stored(id).buttons, buttons);
     mainSessionKey = 'global';
+    config.session = { scope: 'global' };
     assert.deepEqual((await rpc('patch', { id, buttons: bound }, owner)).card.buttons, buttons);
-    assert.equal((await rpc('patch', { id, buttons: direct }, owner)).card.buttons[0].targetSessionKey, 'global');
+    const globalOwner = config.agents.defaults.systemAgent;
+    globalOwner.agentId = 'planner';
+    const globalBound = [{ ...direct[0], targetSessionKey: 'global', agentId: 'planner' }, direct[1]];
+    assert.deepEqual((await rpc('patch', { id, buttons: direct }, owner)).card.buttons, globalBound);
+    assert.deepEqual(stored(id).buttons, globalBound);
+    globalOwner.agentId = 'writer';
+    assert.deepEqual((await rpc('list')).cards.find(c => c.id === id).buttons, buttons);
+    const legacy = (await rpc('create', base, owner)).card.id;
+    stores.cards.register(legacy, { ...stored(legacy), buttons: [{ ...direct[0], targetSessionKey: 'global' }, buttons[1]] });
+    await stop();
+    await start();
+    assert.deepEqual(stored(id).buttons, globalBound);
+    assert.deepEqual((await rpc('list')).cards.find(c => c.id === id).buttons, buttons);
+    assert.deepEqual((await rpc('list')).cards.find(c => c.id === legacy).buttons, buttons);
+    await rpc('delete', { id: legacy });
+    for (const sent of [globalBound[0], { ...direct[0], targetSessionKey: 'global' }, { ...direct[0], agentId: 'writer' }]) {
+        assert.deepEqual((await rpc('patch', { id, buttons: [sent] }, owner)).card.buttons, [buttons[0]]);
+    }
+    assert.equal((await rpc('patch', { id, buttons: direct }, owner)).card.buttons[0].agentId, 'writer');
+    delete globalOwner.agentId;
+    assert.deepEqual((await rpc('list')).cards.find(c => c.id === id).buttons, buttons);
+    assert.deepEqual((await rpc('patch', { id, buttons: direct }, owner)).card.buttons, buttons);
+    globalOwner.agentId = 'main';
+    delete config.session;
     mainSessionKey = originalKey;
     await write('update', { id, buttons: direct }, guestContext);
     assert.deepEqual(stored(id).buttons, buttons);
@@ -627,7 +651,7 @@ async function testRefreshEngine() {
         assert.equal(first.type, 'Panel');
         assert.deepEqual(stores.cards.entries().find(row => row.key === id).value.refresh, refresh);
         assert.equal(stores.cards.entries().find(row => row.key === id).value.refreshHash,
-            createHash('sha256').update('第一版\n只给所有者的备注').digest('hex'));
+            'prose:text:' + createHash('sha256').update('第一版\n只给所有者的备注').digest('hex'));
         for (const field of ['refreshHash', 'refreshAgentId', 'refreshSince']) assert.ok(!(field in first));
         await panelTick();
         assert.equal(reads, 1);
@@ -1031,6 +1055,22 @@ async function testMarkdownRefresh() {
     ]);
     assert.doesNotMatch(JSON.stringify((await rpc('list')).cards.find(row => row.id === card.id)), /内部|隐藏|secret/);
 
+    source = '- [ ] R&D 合同';
+    assert.equal((await check()).updated, true);
+    const literal = stored();
+    source = '- [ ] R&amp;D 合同';
+    assert.equal((await check()).updated, false);
+    assert.deepEqual(items(), literal.data.record.displayProps.items);
+    assert.equal(stored().version, literal.version);
+    source = '- [ ] [R&amp;D](https://example.org/) · &#x4E59; · `&amp;` · &#60;!--示例--&gt;';
+    assert.equal((await check()).updated, true);
+    assert.equal(items()[0].text, 'R&D · 乙 · &amp; · <!--示例-->');
+
+    source = '- [ ] 核对\n\n  | 名称 | 示例 |\n  | --- | --- |\n' +
+        '  | R<span title="甲|乙">内部资料</span>&amp;D | `A|B &amp;` |';
+    assert.equal((await check()).updated, true);
+    assert.equal(items()[0].text, '核对\n\n名称 | 示例\nR&D | A|B &amp;');
+
     source = '- [ ] 同名\n- [ ] 同名\n- [x] 同名';
     assert.equal((await check()).updated, true);
     const duplicates = stored();
@@ -1075,10 +1115,21 @@ async function testMarkdownRefresh() {
     source = '公开<span>内部\n\n- [x] 隐藏条目\n\n内部</span>公告\n\n<script>内部脚本</script>';
     assert.equal((await panelCheck()).refreshStatus, 'ok');
     assert.equal(modelSource.replace(/\s+/gu, ''), '公开公告');
-    source = '<script>只有脚本</script>';
-    modelSource = undefined;
-    assert.equal((await panelCheck()).refreshStatus, 'failed');
-    assert.equal(modelSource, undefined);
+    source = '| 公开<span title="甲|乙">隐藏标题</span> | 例子 |\n|---|---|\n' +
+        '| 前<span title="甲|乙">内部资料|隐藏</span>后 | `A|B &amp;` |\n' +
+        '| **R&amp;D** | [文档][doc]<!-- 隐藏|注释 --> |\n\n[doc]: https://example.org/';
+    assert.equal((await panelCheck()).refreshStatus, 'ok');
+    assert.equal(modelSource, '公开 | 例子\n前后 | A|B &amp;\nR&D | 文档');
+    source = '**R&amp;D** [通知](https://example.org/) `&amp;`';
+    assert.equal((await panelCheck()).refreshStatus, 'ok');
+    assert.equal(modelSource, 'R&D 通知 &amp;');
+    for (const hidden of ['<script>只有脚本</script>',
+        '| <span>内部</span> | <b>私有</b> |\n|---|---|\n| <span title="甲|乙">内部</span> | <!--说明--> |']) {
+        source = hidden;
+        modelSource = undefined;
+        assert.equal((await panelCheck()).refreshStatus, 'failed');
+        assert.equal(modelSource, undefined);
+    }
     await rpc('delete', { id: panel.card.id });
 }
 
@@ -1172,13 +1223,25 @@ async function testTimestampBounds() {
     const { card } = await rpc('create', { ...task, data: done(last - day) });
     assert.equal(card.expiresAt, last);
     const good = stored(card.id);
-    for (const fields of [{ due: last + 1 }, { remind: first - 1 }, { dueAt: huge }, { remind_at: huge },
+    for (const fields of [{ due: last + 1 }, { remind: first - 1 }, { updated_at: huge }, { created_at: huge },
         { updatedAt: '2200-01-01T00:00:00Z' }])
-        await rpc('patch', { id: card.id, data: { record: { items: [fields] } } }, paired, 400);
+        await rpc('patch', { id: card.id, ...fields }, paired, 400);
     for (const date of [{ at: huge }, '2100-01-02'])
         await rpc('patch', { id: card.id, blocks: [{ type: 'countdown', items: [{ label: '截止', date }] }] }, paired, 400);
     await assert.rejects(useTool('vivic_card', { action: 'update', id: card.id, data: done(huge) }), /updated_at/);
     assert.deepEqual(stored(card.id), good);
+
+    const business = { points: [{ at: 5, value: 30, due: 2, remind: 3, updatedAt: 4 }], updated_at: 1,
+        record: { displayProps: { items: [{ id: 'chart', text: '样本', done: false, due: 5 }] } } };
+    const chart = (await rpc('create', { ...task, kind: 'pinned', type: 'Chart', data: business })).card;
+    assert.deepEqual(chart.data, business);
+    const edited = (await rpc('patch', { id: chart.id, data: { ...business, count: 2 } })).card;
+    const chartRow = stored(chart.id);
+    assert.deepEqual(chartRow.data, edited.data);
+    await rpc('patch', { id: chart.id, type: 'TodoCard' }, paired, 400);
+    assert.deepEqual(stored(chart.id), chartRow);
+    // Also load a main-format row inserted independently of the write-time validator.
+    stores.cards.register(chart.id, { ...chartRow, data: business });
 
     const blocks = [{ type: 'countdown', items: [{ label: '截止', date: { at, allDay: true } }] },
         { type: 'stages', items: [{ label: '交付', state: 'done' }] }];
@@ -1197,6 +1260,8 @@ async function testTimestampBounds() {
     await stop();
     await start();
     const fixed = stored(todo.id);
+    assert.deepEqual(stored(chart.id), { ...chartRow, data: business });
+    assert.deepEqual((await rpc('list')).cards.find(row => row.id === chart.id).data, business);
     assert.ok(fixed.version > dirty.version);
     assert.equal(fixed.createdAt, at);
     assert.equal(fixed.refreshedAt, undefined);
@@ -1212,6 +1277,7 @@ async function testTimestampBounds() {
     await stop();
     await start();
     assert.deepEqual(stored(todo.id), fixed);
+    await rpc('delete', { id: chart.id });
     await rpc('delete', { id: todo.id });
     await rpc('delete', { id: card.id });
 }

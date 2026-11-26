@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { cardBlocks, checkRich, displaySources, identifyMarkdownTodos, panelFields, repairStoredDates, todoBlocks } from './blocks.js';
 import { writeQueue } from './storage.js';
-import { checkTimeFields, isTimestamp, timestamp } from './timestamps.js';
+import { checkCardTimes, isTimestamp, timestamp } from './timestamps.js';
 import { SpaceError } from './errors.js';
 
 const day = 86_400_000;
@@ -32,8 +32,8 @@ function titleOf(value) {
     return value.trim().slice(0, 60);
 }
 
-function checkedFields(input, previous, isOwner, targetSessionKey) {
-    const fields = panelFields(input, previous?.refresh, isOwner, targetSessionKey);
+function checkedFields(input, previous, isOwner, target) {
+    const fields = panelFields(input, previous?.refresh, isOwner, target);
     if (input.ref !== undefined && (typeof input.ref !== 'string' || !input.ref.trim() || input.ref.length > 100))
         throw new SpaceError(400, 'ref 需要非空字符串，最长 100 个字符');
     for (const key of ['pinned', 'saved']) {
@@ -52,7 +52,7 @@ function checkedFields(input, previous, isOwner, targetSessionKey) {
     return fields;
 }
 
-export function outward({ manuallyActive, lastCompletion, refreshHash, refreshAgentId, refreshSince, refresh, ...card }, mainSessionKey) {
+export function outward({ manuallyActive, lastCompletion, refreshHash, refreshAgentId, refreshSince, refresh, ...card }, mainTarget) {
     if (manuallyActive) card.expiresAt = null;
     if (card.status === 'deleted') {
         const { icon, type, data, sources, buttons, refreshStatus, refreshError, refreshCheckedAt, refreshedAt, ...rest } = card;
@@ -66,8 +66,9 @@ export function outward({ manuallyActive, lastCompletion, refreshHash, refreshAg
     if (refresh === null) card.refresh = null;
     if (card.buttons) card.buttons = card.buttons.map(button => {
         if (button.kind !== 'prompt') return button;
-        const { targetSessionKey, ...draft } = button;
-        if (button.compose === false && card.projectId === null && mainSessionKey && targetSessionKey === mainSessionKey) return button;
+        const { targetSessionKey, agentId, ...draft } = button;
+        if (button.compose === false && card.projectId === null && mainTarget &&
+            targetSessionKey === mainTarget.targetSessionKey && agentId === mainTarget.agentId) return button;
         return { ...draft, compose: true };
     });
     if (card.sources) card.sources = displaySources(card.sources);
@@ -160,8 +161,7 @@ function repairStoredTimes(value, now) {
         if (card[key] != null && !isTimestamp(card[key])) delete card[key];
     }
     repairStoredDates(card, fallback);
-    checkTimeFields(card.blocks, true);
-    checkTimeFields(card.data, true);
+    checkCardTimes(card, true);
 
     const done = card.kind === 'task' && card.data?.status === 'done';
     const canExpire = time => isTimestamp(time) && isTimestamp(time + day);
@@ -197,7 +197,7 @@ function validateStoredCard(key, card) {
     cardBlocks(card.blocks, card.kind, card);
 }
 
-export async function openCards(store, publish, now, panelHost, logger = console, resolveMainSessionKey) {
+export async function openCards(store, publish, now, panelHost, logger = console, resolveMainSessionTarget) {
     // Purged rows keep their ID, version and conversation scope for delta replay.
     const rows = new Map();
     const repairs = [];
@@ -221,8 +221,7 @@ export async function openCards(store, publish, now, panelHost, logger = console
     function buttonTarget(buttons) {
         if (!Array.isArray(buttons) || !buttons.some(b => b?.kind === 'prompt' && b.compose === false)) return;
         try {
-            const key = resolveMainSessionKey?.();
-            if (key === 'global' || (typeof key === 'string' && /^agent:[^:\s]+:[^\s]+$/u.test(key))) return key;
+            return resolveMainSessionTarget?.();
         } catch { /* The gateway has no unambiguous main session. */ }
     }
     const present = card => outward(card, buttonTarget(card.buttons));
@@ -355,7 +354,9 @@ export async function openCards(store, publish, now, panelHost, logger = console
                     throw new SpaceError(404, '卡片不存在');
                 if (input.refresh?.source?.type === 'memory_file' && !agentId)
                     agentId = await panelHost.defaultAgentId();
-                checkTimeFields(input);
+                const kind = action === 'create' ? input.kind : previous?.kind;
+                const { type = previous?.type, data = previous?.data } = input;
+                checkCardTimes({ ...input, kind, type, data });
                 const card = action === 'create' ? make(input, app, agentId, previous, isOwner)
                     : change(action, input, { agentId, isOwner });
                 if (!card) return null;
@@ -384,7 +385,6 @@ export async function openCards(store, publish, now, panelHost, logger = console
             const allowed = todo ? ['title', 'items', 'blocks'] : ['title', 'blocks'];
             if (!input || !Array.isArray(todo ? input.items : input.blocks) || Object.keys(input).some(key => !allowed.includes(key)))
                 throw new SpaceError(400, todo ? '待办刷新需要完整的 items' : '刷新需要完整的 blocks 和可选的 title');
-            checkTimeFields(input);
             const title = input.title === undefined ? card.title : titleOf(input.title);
             const patch = title === card.title ? {} : { title };
             let data = card.data;

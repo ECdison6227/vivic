@@ -8,7 +8,7 @@ export async function loadSourceParser() {
         return await import('./todo-markdown.js');
     } catch (error) {
         if (error.code !== 'ERR_MODULE_NOT_FOUND' && error.code !== 'MODULE_NOT_FOUND') throw error;
-        throw new SpaceError(503, '面板解析依赖（marked、htmlparser2）未安装完整，请在仓库的 plugins/space 目录运行 npm ci --omit=dev，然后重启网关');
+        throw new SpaceError(503, '面板解析依赖（marked、htmlparser2、entities）未安装完整，请在仓库的 plugins/space 目录运行 npm ci --omit=dev，然后重启网关');
     }
 }
 
@@ -82,11 +82,10 @@ export function createPanelRefresh(cards, host, now) {
             const todo = card.type === 'TodoCard';
             const text = decodeSource(source.bytes, source.contentType);
             if (!text.trim()) throw new SpaceError(400, '来源正文为空');
-            const { items, content: modelSource } = todo || text.includes('<')
-                ? (await loadSourceParser()).parsePanelSource(text, todo, card.refreshHash?.startsWith('markdown:'))
-                : { content: text };
-            // Recheck results from before GFM extraction or HTML removal, even for identical source bytes.
-            const format = items !== undefined ? 'markdown:visible:' : modelSource !== text ? 'prose:visible:' : '';
+            const { parsePanelSource } = await loadSourceParser();
+            const { items, content: modelSource } = parsePanelSource(text, todo, card.refreshHash?.startsWith('markdown:'));
+            // Recheck snapshots produced before entity decoding and token-aware table extraction.
+            const format = items !== undefined ? 'markdown:text:' : 'prose:text:';
             const digest = format + createHash('sha256').update(text).digest('hex');
             if (manual || digest !== card.refreshHash) {
                 const assertCurrent = () => {
