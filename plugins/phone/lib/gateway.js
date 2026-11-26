@@ -39,11 +39,12 @@ function gatewaySender(client) {
   const profile = client.authenticatedUserProfile?.profileId;
   requirePhone(typeof profile === 'string' && profile.trim(), '无法核验所有者账户', 'FORBIDDEN');
   const actor = internal.operatorRoleActor;
-  // Stock shared-token connections can have neither a named role actor nor a paired operator device.
+  // Without named roles, even limited device tokens can be attributed to gateway-owner.
   const shared = profile === gatewayOwner;
   requirePhone(!actor || actor.kind === 'system' || !shared && actor.kind === 'operator' && actor.profileId === profile,
     '网关连接与已认证账户不匹配', 'FORBIDDEN');
-  return { requesterSenderId: profile, senderIsOwner: shared || isAdmin(client) };
+  const sharedCredential = client.usesSharedGatewayAuth === true && ['token', 'password'].includes(client.authPolicy?.authMethod);
+  return { requesterSenderId: profile, senderIsOwner: isAdmin(client) || shared && sharedCredential };
 }
 
 export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod) {

@@ -15,9 +15,18 @@ export function ownerKey(profile, channel = 'webchat', account = '') {
 }
 export const gatewayOwnerKey = ownerKey(gatewayOwner);
 
+// For webchat, chat.send may supply the connect client ID as SenderId. These
+// protocol IDs identify software shared by many people, including paired phones.
+const gatewayClientIds = new Set([
+  'webchat-ui', 'openclaw-control-ui', 'openclaw-browser-copilot', 'openclaw-tui', 'webchat', 'cli', 'gateway-client',
+  'openclaw-macos', 'openclaw-linux', 'openclaw-ios', 'openclaw-watchos', 'openclaw-android', 'node-host',
+  'openclaw-worker', 'test', 'fingerprint', 'openclaw-probe',
+]);
+
 export function toolIdentity(ctx) {
+  const transportSender = (!ctx.messageChannel || ctx.messageChannel === 'webchat') && gatewayClientIds.has(ctx.requesterSenderId);
   return { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId, senderIsOwner: ctx.senderIsOwner === true,
-    messageChannel: ctx.messageChannel ?? null, agentAccountId: ctx.agentAccountId, requesterSenderId: ctx.requesterSenderId };
+    messageChannel: ctx.messageChannel ?? null, agentAccountId: ctx.agentAccountId, requesterSenderId: transportSender ? undefined : ctx.requesterSenderId };
 }
 
 export function resolveOwner(bound, { senderIsOwner, requesterSenderId, messageChannel, agentAccountId }) {

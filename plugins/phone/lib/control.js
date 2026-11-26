@@ -37,6 +37,10 @@ function frameHint(page) {
 }
 const wakePrefix = 'vivic-phone-wake-';
 export function newWakeRunId() { return wakePrefix + randomUUID(); }
+
+// A wake prefix can identify a candidate for the service to verify, never a grant.
+export function isWakeRunId(runId) { return runId?.startsWith(wakePrefix) === true; }
+export function isGroupSession(sessionKey) { return /:(?:group|channel):/i.test(sessionKey); }
 const outcomes = new Set(['completed','accepted_but_unverified','target_stale','target_not_found','action_not_supported',
   'action_rejected','gesture_cancelled','package_changed','service_disabled','secure_content','timed_out_outcome_unknown']);
 const keyNames = { back: 'back', home: 'home', enter: 'enter', return: 'enter', recent: 'recent', recents: 'recent', app_switch: 'recent' };
@@ -156,7 +160,7 @@ export class Phone {
   directOwner(ctx) {
     // Even after restart, a delegated run cannot promote inherited sender fields to owner authority.
     // This prefix only denies direct access. isWake checks the entire random key and retained grant.
-    if (ctx.runId?.startsWith(wakePrefix)) return;
+    if (isWakeRunId(ctx.runId) || isGroupSession(ctx.sessionKey)) return;
     return resolveOwner(this.activation.ownerId, ctx);
   }
   isWake(ctx) {
@@ -386,7 +390,7 @@ export class Phone {
     requirePhone(typeof ctx.runId === 'string' && typeof ctx.toolCallId === 'string' && ctx.toolCallId.trim(), '缺少运行或工具调用标识');
     requirePhone(!['gatewayUrl','gatewayToken','gatewayPassword'].some(k => k in p), '只允许本机网关');
     const owner = this.directOwner(ctx);
-    requirePhone(owner || this.isWake(ctx), '只允许所有者或本任务已授权的唤醒轮次使用 vivic_tablet', 'FORBIDDEN');
+    requirePhone(owner || this.isWake(ctx), '本轮缺少平板所有者或原任务唤醒授权。若从安卓 App 发起，请在私聊中核对操作者连接的所有者权限（默认网关为 operator.admin）。', 'FORBIDDEN');
     const t = this.find(ctx);
     this.lockAgent();
     // A polling client can be refreshing the current frame at every model call.

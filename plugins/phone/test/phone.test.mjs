@@ -523,13 +523,13 @@ test('过期按钮引用仍可交接且不会提示错误按钮，也不要求�
   assert.equal(second.phone.status().owner, 'waiting_user');
 });
 
-async function taskExecutor(t, f) {
+async function taskExecutor(t, f, caller = ctx) {
   const config = { tools:{ codeMode:{ enabled:'auto', executor:'node' } } };
   const { createAgentHarnessToolSurfaceRuntimeAsync } = await import('openclaw/plugin-sdk/agent-harness-tool-runtime');
-  const runtime = await createAgentHarnessToolSurfaceRuntimeAsync({ ...ctx,config,model:{ compat:{ codeMode:'preferred' } },modelToolsEnabled:true });
+  const runtime = await createAgentHarnessToolSurfaceRuntimeAsync({ ...caller,config,model:{ compat:{ codeMode:'preferred' } },modelToolsEnabled:true });
   t.after(() => runtime.cleanup());
-  const task = phoneTaskTool(ctx,(b,signal) => handleLocal(f.phone,b,() => signal?.throwIfAborted()),f.phone);
-  const { promptToolPolicy } = runtime.compactTools([task],{ hookContext:{ ...ctx,config },localModelLeanApplied:true });
+  const task = phoneTaskTool(caller,(b,signal) => handleLocal(f.phone,b,() => signal?.throwIfAborted()),f.phone);
+  const { promptToolPolicy } = runtime.compactTools([task],{ hookContext:{ ...caller,config },localModelLeanApplied:true });
   return promptToolPolicy.apply().tools.find(tool => tool.name === 'exec');
 }
 
@@ -2036,8 +2036,56 @@ const activationConsent = { accepted: true, version: activationVersion };
 const beginTask = { action: 'begin', intent: '查看平板', plan: ['观察'] };
 function tokenClient(g) {
   // Stock OpenClaw can authenticate a shared-token operator without a paired operator device or named role.
-  return { ...g.client, connId: 'shared', authenticatedUserProfile: { profileId: gatewayOwner }, internal: { authenticatedOperator: true } };
+  return { ...g.client, connId: 'shared', authenticatedUserProfile: { profileId: gatewayOwner }, internal: { authenticatedOperator: true },
+    usesSharedGatewayAuth: true, authPolicy: { authMethod: 'token' } };
 }
+
+test('安卓节点对话按本轮所有者授权发现任务工具，共用客户端编号不能继承平板', async t => {
+  const app = { ...cliOwner, sessionKey: 'agent:main:node-0123456789ab', messageChannel: 'webchat',
+    requesterSenderId: 'openclaw-android', senderIsOwner: true };
+  const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const f = await fixture(t, new TabletActivation(dir), app);
+  assert.equal(f.phone.task.ownerId, ownerKey(gatewayOwner));
+  const exec = await taskExecutor(t, f, app);
+  const result = await exec.execute('app-task-status', {
+    code: "const [task] = await catalog.search('vivic_phone_task'); return await task({action:'status'})", awaitResults: true });
+  assert.equal(JSON.parse(result.content[0].text).value.taskId, f.taskId);
+  const call = body => handleLocal(f.phone, body, () => {});
+  const g = gatewayFixture(f);
+  g.auth.target = app;
+  const adminDevice = { ...tokenClient(g), usesSharedGatewayAuth: false, isDeviceTokenAuth: true,
+    authPolicy: { authMethod: 'device-token' } };
+  f.device.enrollment = { async enroll() {} };
+  const confirmed = await g.rpc('confirmActivation', { ...activationConsent, sessionKey: app.sessionKey }, adminDevice);
+  assert.equal(confirmed.phase, 'starting');
+  await f.phone.task.startup.work;
+  assert.equal(f.phone.activation.ownerId, ownerKey(gatewayOwner));
+  const about = snapshot('Android 版本 15');
+  f.phone.rpc = async () => ({ ok: true, payload: { payload: about } });
+  assert.equal((await tabletTool(app, call).execute('app-observe', { action: 'observe' })).details.snapshotId, about.snapshotId);
+  const guest = { ...app, senderIsOwner: false };
+  for (const caller of [guest, { ...guest, sessionKey: 'agent:main:node-9876543210ab' },
+    { ...guest, requesterSenderId: gatewayOwner }, { ...app, sessionKey: 'agent:main:telegram:group:123' }]) {
+    assert.equal(phoneTaskTool(caller, call, f.phone), null);
+    assert.equal(phoneTaskTool(caller, call), null);
+    await assert.rejects(tabletTool(caller, call).execute('app-observe', { action: 'observe' }), { code: 'FORBIDDEN' });
+  }
+  // Older receipts may already contain the hash of the client product name.
+  f.phone.activation.ownerId = ownerKey(app.requesterSenderId);
+  assert.equal(phoneTaskTool(guest, call, f.phone), null);
+});
+
+test('有限权限设备即使署名 gateway-owner 也不能发现、订阅或接管原任务', async t => {
+  const f = await fixture(t), g = gatewayFixture(f);
+  const device = { ...tokenClient(g), connect: { role: 'operator', scopes: ['operator.write'] },
+    authPolicy: { authMethod: 'device-token' }, isDeviceTokenAuth: true };
+  assert.deepEqual(await g.rpc('status', { sessionKey: undefined }, device), { tasks: [] });
+  for (const [method, params] of [['status', { subscribe: true }], ['takeover', {}], ['frame', {}]])
+    assert.equal((await g.rpc(method, params, device)).code, 'FORBIDDEN');
+  f.phone.event('progress');
+  assert.equal(g.pushes.length, 0);
+});
 
 test('同一会话重复 begin、重启及模型请求均不能代替确认；仅管理员确认后复用 v3 记录', async t => {
   const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
@@ -2124,6 +2172,7 @@ test('首次绑定优先个人身份，两种确认方向均可重启复用，�
     assert.throws(() => resumed.phone.taskAction({ ...ctx, runId: f.phone.task.startup.key }, { action: 'status' }), /所有者/);
     assert.equal(resumed.phone.taskAction(toolIdentity({ ...ctx, requesterSenderId: 'owner-b' }), { action: 'status' }).taskId, resumed.taskId);
     const match = toolIdentity({ ...ctx, senderIsOwner: false });
+    assert.equal(phoneTaskTool({ ...match, runId: undefined }, assert.fail, resumed.phone).name, 'vivic_phone_task');
     assert.equal(resumed.phone.taskAction(match, { action: 'status' }).taskId, resumed.taskId);
     assert.equal((await resumed.before({ action: 'observe' }, 'match', match)).params.node, dedicated);
     assert.equal(new TabletActivation(dir).ownerId, ownerKey('owner-a'));

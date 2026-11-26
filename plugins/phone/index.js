@@ -2,8 +2,8 @@ import { join } from 'node:path';
 import { definePluginEntry, buildJsonPluginConfigSchema } from 'openclaw/plugin-sdk/plugin-entry';
 import { resolveGatewayPort } from 'openclaw/plugin-sdk/gateway-config-runtime';
 import manifest from './openclaw.plugin.json' with { type: 'json' };
-import { Phone, PhoneError, reasons } from './lib/control.js';
-import { TabletActivation, toolIdentity } from './lib/activation.js';
+import { isGroupSession, isWakeRunId, Phone, PhoneError, reasons } from './lib/control.js';
+import { gatewayOwner, TabletActivation, toolIdentity } from './lib/activation.js';
 import { AndroidDevice } from './lib/device.js';
 import { backgroundRpc } from './lib/background.js';
 import { registerGateway } from './lib/gateway.js';
@@ -30,10 +30,15 @@ const parameters = { type: 'object', additionalProperties: false, required: ['ac
 } };
 
 export function phoneTaskTool(ctx, call, phone) {
-  if (!ctx.sessionKey || !ctx.sessionId || ctx.sandboxed) return null;
+  if (!ctx.sessionKey || !ctx.sessionId || ctx.sandboxed || isGroupSession(ctx.sessionKey)) return null;
   const identity = toolIdentity(ctx);
-  if ((!identity.runId && !identity.senderIsOwner) || (phone && !phone.directOwner(identity) && !phone.isWake(identity))) return null;
-  // Some loaders have no local service. The executing service always authenticates the turn.
+  if (phone) {
+    if (!phone.directOwner(identity) && !phone.isWake(identity)) return null;
+  } else if (!identity.senderIsOwner) {
+    const personal = identity.requesterSenderId && identity.requesterSenderId !== gatewayOwner;
+    if (!identity.runId || (!personal && !isWakeRunId(identity.runId))) return null;
+  }
+  // In a separate loader, only the executing service can verify a personal binding or retained wake grant.
   return {
     name: 'vivic_phone_task', label: '虚拟平板任务', description, parameters,
     async execute(_callId, params, signal) {
