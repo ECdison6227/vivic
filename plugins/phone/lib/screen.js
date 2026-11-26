@@ -2,6 +2,18 @@ import { createHash } from 'node:crypto';
 
 export const digest = data => createHash('sha256').update(data).digest('hex');
 export const isHome = name => name === 'com.android.launcher3' || name === 'com.google.android.apps.nexuslauncher';
+export const systemUi = 'com.android.systemui';
+// Native resource names from the API 35 tablet image. Bubbles containing messages
+// are not education views. A launcher widget can supply arbitrary text and view IDs.
+function tutorialTree(app, nodes) {
+  if (!isHome(app) && app !== systemUi) return false;
+  return nodes.some(n => {
+    const id = n.viewId?.startsWith(app + ':id/') && n.viewId.split('/')[1];
+    if (isHome(app)) return /^(?:swipe_animation|taskbar_edu_\w+)$/.test(id) ||
+      [n.text, n.contentDescription].some(v => /^(?:缓慢上滑即可显示任务栏|slow-swipe up to show the taskbar)$/iu.test(v));
+    return /^(?:immersive_cling_(?:title|description)|(?:stack|user)_education_(?:title|description)|manage_education_view|letterbox_education_dialog_(?:container|title)|odi_captions_tooltip_view|tv_pip_menu_edu_text_container)$/.test(id);
+  });
+}
 // Mask only recognizable formatted values, within one accessibility label. A bare year,
 // short number, or word containing both letters and digits remains ambiguous.
 const formatted = [
@@ -99,13 +111,14 @@ export function diagnostic(rule, node) {
     bounds: Array.isArray(bounds) && bounds.length === 4 && bounds.every(Number.isSafeInteger) ? [...bounds] : null };
 }
 
-export function inspectSnapshot(s) {
+export function inspectSnapshot(s, verifiedTutorial = false) {
   if (typeof s?.package !== 'string' || !/^[a-zA-Z][\w.]{0,159}$/.test(s.package))
     return { sensitive: 'review', app: '当前应用', diagnostic: diagnostic('missing_package') };
-  const app = s.package, home = isHome(app);
+  const app = s.package;
+  let desktop = isHome(app) && !verifiedTutorial;
   const block = (reason, rule, node) => ({ app, sensitive: reason, diagnostic: diagnostic(rule, node) });
   // On HOME an incomplete or redacted widget can withhold this observation without changing ownership.
-  const withhold = (reason, rule, node) => home
+  const withhold = (reason, rule, node) => desktop
     ? { app, withholdWidgetText: true, diagnostic: diagnostic(rule, node) } : block(reason, rule, node);
   if (typeof s.snapshotId !== 'string' || !s.snapshotId || !Array.isArray(s.nodes) || !s.nodes.length ||
       s.windowTitle != null && typeof s.windowTitle !== 'string') return withhold('review', 'incomplete_snapshot');
@@ -115,7 +128,7 @@ export function inspectSnapshot(s) {
     if (value) labels.push({ value: value.normalize('NFKC'), node, truncated: value.length === 200 && value.endsWith('…') });
   };
   if (s.windowTitle !== app) addLabel(s.windowTitle);
-  let passwordField, codeField, notification;
+  let passwordField, codeField, notification, keyguard;
   const fields = [], codeLabels = new Set();
   const nodes = [];
   const labeled = new Set();
@@ -126,7 +139,8 @@ export function inspectSnapshot(s) {
         n.actions != null && !Array.isArray(n.actions)) return withhold('review', 'malformed_node', n);
     addLabel(n.text, n);
     addLabel(n.contentDescription, n);
-    if (/^com\.android\.systemui:id\/(?:notification|heads_up|keyguard)/i.test(n.viewId)) notification ??= n;
+    if (/^com\.android\.systemui:id\/(?:notification|heads_up|bubble_flyout_(?:text|name|message))/i.test(n.viewId)) notification ??= n;
+    if (/^com\.android\.systemui:id\/keyguard/i.test(n.viewId)) keyguard ??= n;
     const hints = [n.text, n.contentDescription, n.viewId?.split('/').at(-1)].filter(Boolean).map(normalizedLabel).join(' ');
     if (n.flags.editable === true || n.role === 'text_field' || n.actions?.includes('set_text')) {
       fields.push(n);
@@ -140,13 +154,20 @@ export function inspectSnapshot(s) {
     nodes.push(Object.fromEntries(['ref','parentRef','role','text','contentDescription','viewId','bounds','flags','actions']
       .filter(k => k in n).map(k => [k, n[k]])));
   }
-  if (/(?:^|\.)(?:sms|mms|messaging|systemui)(?:\.|$)/i.test(app)) return block('verification_code', 'private_package');
+  const tutorial = verifiedTutorial || tutorialTree(app, nodes);
+  desktop &&= !tutorial;
+  if (/(?:^|\.)(?:sms|mms|messaging)(?:\.|$)/i.test(app)) return block('verification_code', 'private_package');
   if (notification) return block('verification_code', 'notification_node', notification);
   const password = plaintextPassword(labels);
   if (password) return block('password', 'plaintext_password', password.node);
-  if (!home) codeField ??= fields.find(n => codeLabels.has(n.parentRef));
+  if (!desktop) codeField ??= fields.find(n => codeLabels.has(n.parentRef));
   if (codeField) return withhold('verification_code', 'code_field', codeField);
   if (passwordField) return withhold('password', 'password_field', passwordField);
+  if (keyguard) return block('overlay', 'keyguard_window', keyguard);
+  if (tutorial && fields.length) return block('overlay', 'overlay_input', fields[0]);
+  const embedded = tutorial && nodes.find(n => n.viewId?.includes(':id/') &&
+    !n.viewId.startsWith(app + ':id/') && !n.viewId.startsWith('android:id/'));
+  if (embedded) return block('overlay', 'other_visible_window', embedded);
   const text = labels.map(l => l.value).join('\n');
   const code = labels.find(l => !codeSpans(l.value).next().done);
   if (code) return withhold('verification_code', 'short_code', code.node);
@@ -159,7 +180,7 @@ export function inspectSnapshot(s) {
   const hidden = labels.find(l => l.value === '[redacted]' || l.truncated);
   if (hidden) return withhold('review', 'redacted_or_truncated', hidden.node);
   const captcha = /人机验证|captcha|verify.{0,12}human/i;
-  if (!home && (captcha.test(text) || nodes.some(n => /captcha/i.test(n.viewId))))
+  if (!desktop && (captcha.test(text) || nodes.some(n => /captcha/i.test(n.viewId))))
     return block('captcha', 'captcha', nodes.find(n => captcha.test(n.text) || captcha.test(n.contentDescription) || /captcha/i.test(n.viewId)));
 
   // Android emits parents first. A launcher layout may have no text of its own, or only a content description.
@@ -177,12 +198,12 @@ export function inspectSnapshot(s) {
     (n.role === 'web_view' || ['node','image'].includes(n.role) && !n.text?.trim() && area(n) > 0 && area(n) >= largest / 4));
   const snapshot = { snapshotId: s.snapshotId, package: app, windowTitle: s.windowTitle, nodes };
   if (opaque) {
-    if (!home) return block('review', 'opaque_region', opaque);
+    if (!desktop && !tutorial) return block('review', 'opaque_region', opaque);
     // A wallpaper or launcher layer has no accessible descendants. Its pixels are unverifiable,
     // but it does not invalidate the checked semantic labels and references on the rest of the desktop.
-    return { app, snapshot, semanticOnly: true, diagnostic: diagnostic('opaque_region', opaque) };
+    return { app, snapshot, tutorial, semanticOnly: true, diagnostic: diagnostic('opaque_region', opaque) };
   }
-  return { app, snapshot };
+  return { app, snapshot, tutorial };
 }
 
 const backLabel = /^(?:返回(?:上一级|上一页)?|向上导航|上一页|back|go back|navigate up|up|previous page|nav back|home as up)$/iu;
@@ -263,6 +284,12 @@ export function needsInputCheck(action, snapshot) {
   return target && backButton(target, controlCaptions(target, snapshot));
 }
 
+export function blankTutorialTap(action, snapshot) {
+  return action.type === 'tap' && !snapshot.nodes.some(n =>
+    (actionable(n) || n.text?.trim() || n.contentDescription?.trim()) &&
+    n.bounds[0] <= action.x && action.x < n.bounds[2] && n.bounds[1] <= action.y && action.y < n.bounds[3]);
+}
+
 export function actionFinding(action, s, semanticOnly = false, dialogWindow = false) {
   if (action.type === 'wait') return;
   if (action.type === 'global_action') {
@@ -274,7 +301,8 @@ export function actionFinding(action, s, semanticOnly = false, dialogWindow = fa
   }
   const target = targetOf(action, s);
   if (!target || !target.flags.enabled) return diagnostic('ambiguous_or_disabled_target', target);
-  if (semanticOnly && !['activate', 'scroll'].includes(action.type)) return diagnostic('unverified_desktop_target', target);
+  if (semanticOnly && !['activate', 'scroll'].includes(action.type) && !(action.type === 'set_text' && !isHome(s.package)))
+    return diagnostic(isHome(s.package) ? 'unverified_desktop_target' : 'unverified_visual_target', target);
   if (action.type === 'set_text') {
     if (!(target.role === 'text_field' && target.flags.editable && target.actions?.includes('set_text')))
       return diagnostic('unverified_text_input', target);

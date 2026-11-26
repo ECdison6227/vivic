@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { TabletActivation, activationVersion, gatewayOwner, ownerKey, toolIdentity } from '../lib/activation.js';
 import { Phone, PhoneError } from '../lib/control.js';
 import { Enrollment } from '../lib/enrollment.js';
+import { AndroidDevice } from '../lib/device.js';
 import { projectFrame } from '../lib/screen.js';
 import { handleLocal } from '../lib/transport.js';
 import { beforeTool, tabletTool } from '../lib/mobile.js';
@@ -817,6 +818,193 @@ test('原生弹窗金额、填写后的主按钮和收件人页面的无标签�
   }
 });
 
+const launcher = 'com.google.android.apps.nexuslauncher', sysui = 'com.android.systemui', settings = 'com.android.settings';
+const wmWindow = (token, title, owner, attrs = 'ty=APPLICATION_OVERLAY') =>
+  'Window{' + token + ' u0 ' + title + '}:\n  mOwnerUid=10020 showForAllUsers=false package=' + owner + '\n  mAttrs={(0,0)(fillxfill) ' + attrs + '}';
+const settingsWindow = wmWindow('afa', settings + '/.Settings', settings, 'ty=BASE_APPLICATION');
+const guideWindow = wmWindow('bed', 'Taskbar Overlay', launcher);
+const guideText = '缓慢上滑即可显示任务栏';
+function useWindows(f, layers, showing = () => '1') {
+  const device = new AndroidDevice(import.meta.dirname);
+  device.privateAdb = async (args, guard) => {
+    guard();
+    if (args.includes('query-activities')) return Buffer.from('No activities found');
+    if (args.includes('launcher_taskbar_education_showing')) {
+      assert.deepEqual(args.slice(1), ['settings', '--user', '0', 'get', 'secure', 'launcher_taskbar_education_showing']);
+      return Buffer.from(showing());
+    }
+    assert.deepEqual(args, ['shell', 'dumpsys', 'window', 'visible']);
+    return Buffer.from(layers().map((w, i) => '  Window #' + i + ' ' + w).join('\n'));
+  };
+  f.device.screenContext = device.screenContext.bind(device);
+}
+
+test('phone-e2e-15：设置页上方的任务栏教学可观察、可点空白或返回关闭，之后读回网络和互联网页面', async t => {
+  // Copy the instruction and underlying page from the e2e-15 screenshot.
+  // Exercise both possible active accessibility roots; window handles and refs are fixtures.
+  for (const active of ['launcher', 'settings']) {
+    const f = await fixture(t);
+    let shown = true;
+    const tutorial = snapshot(guideText, launcher);
+    Object.assign(tutorial.nodes[0], { role: 'text', flags: { enabled: true }, actions: [], bounds: [870, 845, 1690, 945] });
+    const network = snapshot('网络和互联网', settings);
+    useWindows(f, () => shown ? [guideWindow, settingsWindow] : [settingsWindow]);
+    const calls = [];
+    const rpc = async (_method, p) => {
+      calls.push(p);
+      if (p.command === 'mobile.ui.act') {
+        assert.deepEqual(p.params.action, { type: 'global_action', name: 'back' });
+        assert.equal(p.params.snapshotId, 'observe-3');
+        shown = false;
+        return { ok: true, payload: { payload: { code: 'completed' } } };
+      }
+      const page = active === 'launcher' && shown ? tutorial : network;
+      return { ok: true, payload: { payload: { ...page, snapshotId: 'observe-' + calls.length } } };
+    };
+    f.phone.rpc = rpc;
+    const g = gatewayFixture(f, rpc);
+    const first = await f.operate();
+    assert.equal(first.details.nodes[0].text, active === 'launcher' ? guideText : '网络和互联网');
+    assert.ok(first.content.some(c => c.text?.includes('空白处')));
+    assert.ok(first.content.every(c => c.type !== 'image'));
+    assert.match((await g.rpc('frame')).error, /教学/);
+    assert.equal(f.phone.task.owner, 'agent');
+    const closed = await f.operate({ action: 'act', snapshotId: first.details.snapshotId, confirmed: true,
+      mobileAction: active === 'launcher' ? { type: 'tap', x: 500, y: 400 } : { type: 'global_action', name: 'back' } });
+    assert.equal(closed.details.outcome.code, 'completed');
+    assert.equal(closed.details.snapshot.nodes[0].text, '网络和互联网');
+    assert.deepEqual(calls.map(p => p.command), ['mobile.ui.observe','mobile.ui.observe','mobile.ui.observe','mobile.ui.act','mobile.ui.observe']);
+    assert.ok((await f.operate()).content.some(c => c.type === 'image'));
+    assert.equal((await g.rpc('frame')).base64, 'frame-data');
+    assert.equal(f.phone.task.intervention, undefined);
+  }
+});
+
+test('SystemUI 教学气泡可观察，真实通知、输入、口令和未知覆盖窗口在模型与面板按各自原因停看', async t => {
+  const bubble = wmWindow('bab', 'Bubbles', sysui);
+  const instruction = snapshot('了解如何移动气泡', sysui);
+  instruction.nodes[0].viewId = sysui + ':id/stack_education_title';
+  const inputs = {
+    field: { text: '', role: 'text_field', flags: { enabled: true, editable: true } },
+    password: { text: '', role: 'text_field', flags: { enabled: true, editable: true, isPassword: true } },
+    code: { text: 'A7pq' },
+    message: { text: '私人消息', viewId: sysui + ':id/heads_up_status_bar_view' },
+  };
+  const fake = wmWindow('cab', 'Taskbar Overlay', 'other.app');
+  for (const [extra, layers, reason] of [
+    [null, [bubble, settingsWindow], null], [null, [bubble], null],
+    ['field', [bubble, settingsWindow], 'overlay'], ['password', [bubble, settingsWindow], 'password'],
+    ['code', [bubble, settingsWindow], 'verification_code'], ['message', [bubble, settingsWindow], 'verification_code'],
+    [null, [fake, bubble, settingsWindow], 'overlay'],
+    [null, [wmWindow('abc', 'mOwnerUid=1000 package=com.android.systemui ty=WALLPAPER', 'other.app'), bubble, settingsWindow], 'overlay'],
+    [null, [bubble, wmWindow('c0a','Dialog','other.app'), settingsWindow], 'overlay'],
+    [null, [wmWindow('bbb','InputMethod','keyboard.app','ty=INPUT_METHOD'), bubble], 'overlay'],
+    [null, [wmWindow('ccc','NotificationShade',sysui), bubble], 'verification_code'],
+    [null, [wmWindow('cca','Bubbles',sysui,'ty=APPLICATION_OVERLAY fl=SECURE'), settingsWindow], 'overlay'],
+  ]) {
+    for (const path of ['model', 'panel']) {
+      const f = await fixture(t);
+      useWindows(f, () => layers);
+      const s = structuredClone(instruction);
+      if (extra) s.nodes.push({ ...s.nodes[0], ref: 'n2', viewId: undefined, ...inputs[extra] });
+      const rpc = async () => ({ ok: true, payload: { payload: s } });
+      f.phone.rpc = rpc;
+      const g = gatewayFixture(f, rpc);
+      if (path === 'model') {
+        if (reason) await assert.rejects(f.operate(), /独占/);
+        else {
+          const result = await f.operate();
+          assert.equal(result.details.nodes[0].text, '了解如何移动气泡');
+          assert.equal(result.content.some(c => c.type === 'image'), layers.length === 1);
+        }
+      } else {
+        const panel = await g.rpc('frame');
+        if (!reason && layers.length === 1) assert.equal(panel.base64, 'frame-data');
+        else assert.ok(panel.error && !panel.base64);
+      }
+      assert.equal(f.phone.task.intervention?.reason ?? null, reason);
+      assert.equal(f.phone.task.owner, reason ? 'waiting_user' : 'agent');
+      assert.doesNotMatch(JSON.stringify(f.events), /A7pq|私人消息/);
+    }
+  }
+});
+
+test('任务栏窗口只有显示教学时才能遮盖设置；面板刷新会发现同一教学窗后来出现的输入框', async t => {
+  const negative = await fixture(t);
+  useWindows(negative, () => [guideWindow, settingsWindow], () => '0');
+  await negative.observe(snapshot('网络和互联网'));
+  assert.equal(negative.phone.task.intervention.reason, 'overlay');
+
+  const f = await fixture(t);
+  useWindows(f, () => [guideWindow, settingsWindow]);
+  const s = snapshot(guideText, launcher);
+  await f.observe(s);
+  assert.equal(f.phone.task.owner, 'agent');
+  s.nodes.push({ ...s.nodes[0], text:'', ref:'n2', role:'text_field', flags:{ enabled:true, editable:true } });
+  const g = gatewayFixture(f, async () => ({ ok:true, payload:{ payload:s } }));
+  assert.match((await g.rpc('frame')).error, /独占/);
+  assert.equal(f.phone.task.intervention.reason, 'overlay');
+  assert.equal(f.phone.observation, undefined);
+});
+
+test('设置覆盖旧活动时保留可核验的导航，未知应用覆盖设置时进入 overlay', async t => {
+  const otherWindow = wmWindow('efa', 'other.app/.Main', 'other.app', 'ty=BASE_APPLICATION');
+  for (const [layers, app] of [[[settingsWindow, otherWindow], settings], [[otherWindow, settingsWindow], 'other.app']]) {
+    const f = await fixture(t);
+    useWindows(f, () => layers);
+    const result = await f.observe(snapshot('设置', app));
+    assert.ok(result.content.every(c => c.type !== 'image'));
+    if (app === settings) {
+      assert.equal(result.details.nodes[0].text, '设置');
+      assert.equal(f.phone.task.owner, 'agent');
+    } else assert.equal(f.phone.task.intervention.reason, 'overlay');
+  }
+});
+
+test('普通编辑页可在系统键盘上方填写空字段；节点临时识别出密码时原因为 password', async t => {
+  for (const code of ['completed', 'secure_content']) {
+    const f = await fixture(t), s = snapshot('');
+    Object.assign(s.nodes[0], { role:'text_field', contentDescription:'搜索', actions:['set_text'],
+      flags:{ enabled:true, editable:true } });
+    useWindows(f, () => [wmWindow('fea', 'InputMethod', 'com.google.android.inputmethod.latin', 'ty=INPUT_METHOD'), settingsWindow]);
+    const sent = [];
+    f.phone.rpc = async (_, p) => {
+      if (p.command === 'mobile.ui.act') sent.push(p.params.action);
+      return { ok:true, payload:{ payload:p.command === 'mobile.ui.act' ? { code } : s } };
+    };
+    const first = await f.operate();
+    assert.ok(first.content.every(c => c.type !== 'image'));
+    const action = { type:'set_text', ref:'n1', text:'网络' };
+    const work = f.operate({ action:'act', snapshotId:first.details.snapshotId, confirmed:true, mobileAction:action });
+    if (code === 'completed') {
+      await work;
+      assert.equal(f.phone.task.owner, 'agent');
+    } else {
+      await assert.rejects(work, /独占/);
+      assert.equal(f.phone.task.intervention.reason, 'password');
+    }
+    assert.deepEqual(sent, [action]);
+  }
+});
+
+test('教学消失或窗口换代后不派发旧的关闭动作', async t => {
+  for (const replacement of [settingsWindow, guideWindow.replace('bed', 'bed2')]) {
+    const f = await fixture(t);
+    let layers = [guideWindow, settingsWindow];
+    useWindows(f, () => layers);
+    const s = snapshot(guideText, launcher);
+    const first = await f.observe(s);
+    layers = replacement === settingsWindow ? [settingsWindow] : [replacement, settingsWindow];
+    f.phone.rpc = async (_, p) => {
+      assert.equal(p.command, 'mobile.ui.observe');
+      return { ok: true, payload: { payload: replacement === settingsWindow ? snapshot('设置') : s } };
+    };
+    await assert.rejects(f.operate({ action: 'act', snapshotId: first.details.snapshotId, confirmed: true,
+      mobileAction: { type: 'tap', x: 220, y: 120 } }), /重新 observe/);
+    assert.equal(f.phone.task.owner, 'agent');
+  }
+});
+
 test('phone-e2e-11 桌面日历的登录提示允许原任务观察和面板看屏', async t => {
   const f = await fixture(t);
   const app = 'com.google.android.apps.nexuslauncher', home = snapshot('', app);
@@ -1060,6 +1248,7 @@ test('疑似码、短信应用和通知栏同时关闭模型内容与普通面�
     ]) {
       const f = await fixture(t);
       const s = snapshot(label, app);
+      if (app === 'com.android.systemui') s.nodes[0].viewId = 'com.android.systemui:id/notification_stack_scroller';
       const rpc = async () => ({ ok: true, payload: { payload: s } });
       const g = gatewayFixture(f, rpc);
       f.phone.rpc = rpc;
@@ -1294,19 +1483,23 @@ test('未匹配的发送者、伪造身份和代理网关连接不能确认、�
   }
 });
 
-test('缓存帧和最后截图在同像素通知浮层出现后也转入独占', async t => {
+test('缓存帧和最后截图同样区分短信通知、未知覆盖窗口和无法核验的设备来源', async t => {
   for (const path of ['panel','finish']) {
-    const f = await fixture(t), g = gatewayFixture(f);
-    await f.observe();
-    assert.ok(f.phone.frame);
-    f.device.screenContext = async () => ({ privateSource: 'notification_window' });
-    if (path === 'panel') assert.match((await g.rpc('frame')).error, /独占/);
-    else {
-      f.task({ action: 'progress', completed: 2, current: '已检查' });
-      await assert.rejects(f.task({ action: 'finish', summary: '结束' }), /独占/);
+    for (const [privateSource, reason] of [['notification_window','verification_code'], ['other_visible_window','overlay'],
+      ['unknown_visible_windows','review'], ['unknown_sms_handlers','review']]) {
+      const f = await fixture(t), g = gatewayFixture(f);
+      await f.observe();
+      assert.ok(f.phone.frame);
+      f.device.screenContext = async () => ({ privateSource });
+      if (path === 'panel') assert.match((await g.rpc('frame')).error, /独占/);
+      else {
+        f.task({ action: 'progress', completed: 2, current: '已检查' });
+        await assert.rejects(f.task({ action: 'finish', summary: '结束' }), /独占/);
+      }
+      assert.equal(f.phone.task.owner, 'waiting_user');
+      assert.equal(f.phone.task.intervention.reason, reason);
+      assert.equal(f.phone.frame, undefined);
+      assert.equal(f.phone.task.finalFrame, undefined);
     }
-    assert.equal(f.phone.task.owner, 'waiting_user');
-    assert.equal(f.phone.frame, undefined);
-    assert.equal(f.phone.task.finalFrame, undefined);
   }
 });

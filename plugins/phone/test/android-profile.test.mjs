@@ -27,7 +27,7 @@ test('专用平板拒绝其他 AVD 路径和非平板配置，保留已有平板
   assert.equal(await readFile(join(personal, 'config.ini'), 'utf8'), 'existing user AVD');
 });
 
-test('每次开机校准动画、电源、锁屏与首次引导，仅退出当前用户已安装的系统引导', async () => {
+test('每次开机校准动画、电源、锁屏与首次引导，仅退出当前用户已安装的系统引导', async t => {
   const values = new Map();
   const calls = [];
   const shell = async args => {
@@ -51,6 +51,7 @@ test('每次开机校准动画、电源、锁屏与首次引导，仅退出当�
     'global/animator_duration_scale': '0', 'global/auto_time_zone': '0', 'global/heads_up_notifications_enabled': '0',
     'global/stay_on_while_plugged_in': '15', 'system/screen_off_timeout': '2147483647',
     'global/device_provisioned': '1', 'secure/user_setup_complete': '1', 'secure/skip_first_use_hints': '1',
+    'secure/immersive_mode_confirmations': 'confirmed',
   });
   assert.deepEqual(calls.filter(cmd => !cmd.startsWith('settings ')), [
     'locksettings set-disabled --user 0 true', 'locksettings get-disabled --user 0',
@@ -60,6 +61,14 @@ test('每次开机校准动画、电源、锁屏与首次引导，仅退出当�
   values.set('global/window_animation_scale', '1');
   await prepareGuest(shell);
   assert.equal(values.get('global/window_animation_scale'), '0');
+  assert.equal(calls.filter(c => c.includes('put secure immersive_mode_confirmations')).length, 1);
+  assert.ok(!calls.some(c => /taskbar_edu|taskbar_education|test_harness/.test(c)));
+  const warnings = t.mock.method(console, 'warn', () => {});
+  await prepareGuest(async args => {
+    if (args.includes('immersive_mode_confirmations')) throw Error('unsupported');
+    return shell(args);
+  });
+  assert.match(warnings.mock.calls[0].arguments[0], /沉浸模式教学，继续启动/);
   await assert.rejects(prepareGuest(async args =>
     args[3] === 'get' && args[5] === 'transition_animation_scale' ? '1' : shell(args)), /transition_animation_scale/);
   await assert.rejects(prepareGuest(async args => args[1] === 'get-disabled' ? 'false' : shell(args)), /锁屏/);
@@ -312,9 +321,9 @@ test('从 Android 获取短信处理应用和可见通知窗，无法辨认窗�
   const device = new AndroidDevice(import.meta.dirname);
   for (const [handlers, windows, expected] of [
     ['example.app/.Sms','MainActivity','sms_handler'], ['com.vendor/.Sms','NotificationShade','notification_window'],
-    ['com.vendor/.Sms','HeadsUpWindow','notification_window'], ['No activities found','MainActivity',false],
+    ['com.vendor/.Sms','HeadsUpWindow','notification_window'], ['No activities found','example.app/.MainActivity',false],
     ['com.vendor/.Sms','com.vendor/.Incoming','other_visible_window'], ['com.vendor/.Sms','other.app/.Floating','other_visible_window'],
-    ['com.vendor/.Sms','example.app/.Activity',false], ['com.vendor/.Sms','MainActivity',false],
+    ['com.vendor/.Sms','example.app/.Activity',false], ['com.vendor/.Sms','MainActivity','unknown_visible_windows'],
     ['unexpected','MainActivity','unknown_sms_handlers'], ['No activities found','','unknown_visible_windows'],
   ]) {
     device.privateAdb = async args => {

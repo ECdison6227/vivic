@@ -38,6 +38,8 @@
 
 桌面的时间、日期、日历登录提示和普通应用的「登录」按钮均可观察。在系统桌面发现无法核验的绘制区域时，`observe` 可以仅返回已检查的界面树；普通取帧返回截图已隐藏的错误，客户端清除上一帧。桌面小部件含疑似码、脱敏文字或无法完整读取时，界面树和截图都隐藏。这些情况保持控制权，可刷新或主动接管。短信和可见通知浮层仍触发独占介入。普通应用中的密码或验证码输入框、疑似短码及不可读区域也触发独占介入。密码、口令或 passcode 等标签同行或相邻的明文值在普通应用和桌面都触发 `reason:"password"`；助手及普通面板同时停看。
 
+系统教学浮层出现时保持 `owner:"agent"`。任务栏教学和 SystemUI 教学气泡允许按返回或点空白处关闭。教学与底层应用同时可见且只能核验一层时，`observe` 返回该层的界面树和关闭提示，普通面板隐藏上一帧。关闭后重新观察，即可取得通过检查的新帧。未知窗口覆盖应用、浮层含普通输入框或受系统保护时，事件为 `action_required`，原因为 `overlay`。识别出密码、验证码或通知内容时仍使用相应的凭据原因。普通编辑页展开系统键盘时，助手仍可按元素引用填写空输入框，键盘候选词所在的整屏图片暂时隐藏。
+
 打开任务视图时调用 `vivic.phone.status` 并传入 `subscribe:true`。此连接随即收到定向事件 `vivic.phone.progress`，每条都携带完整状态、动作类别 `kind` 和版本号。成功完结事件另有 `finalSnapshot`，内容是最后截图的帧结构。等待介入时的事件只携带状态与介入入口。连接关闭或会话权限撤销会停止投递，`subscribe:false` 主动结束订阅。一条连接同一时刻订阅一个对话。
 
 另有轻量通知 `plugin.vivic-phone.progress`，供未打开视图的客户端发现更新。其载荷示例为
@@ -66,7 +68,7 @@
 | `owner` | `agent`、`user`、`waiting_user`。终态以 `phase` 为准。 |
 | `phase` | `idle` 表示这个会话没有任务。`awaiting_activation` 表示等待确认或重试，`starting` 表示正在启动、配对或清理桌面。等待 ready 后才开放观察、接管与普通帧。其余为 `running`、`completed`、`cancelled`、`stopped`。 |
 | `failureReason`、`notificationError` | 分别为启动失败原因、原对话通知投递失败的提示，可直接显示。在状态仍有失败原因时保留重试入口。 |
-| `intervention` | 等待用户介入时返回 `{id,app,reason,nodeId}`。原因有 `login`、`password`、`verification_code`、`captcha`，以及提交类动作、系统限制观察或无法核验操作时的 `review`。显示「需要采取行动」、具体站点或应用、原因及 `current` 中的操作提示。 |
+| `intervention` | 等待用户介入时返回 `{id,app,reason,nodeId}`。原因有 `login`、`password`、`verification_code`、`captcha`、可疑浮层的 `overlay`，以及提交类动作、系统限制观察或无法核验操作时的 `review`。显示「需要采取行动」、具体站点或应用、原因及 `current` 中的操作提示。 |
 | `summary`、`finalFrame` | 仅成功完结提供摘要和 `finalFrame:true`。以同一标识调用 `frame` 取得最后截图，用该静态图替代动画。结果文字和表格仍由原对话交付。 |
 
 服务在内存中保留最近 16 项任务。开始下一任务时撤下上项任务的完成截图。过期或服务重启后，入口失效。普通模型观察可包含图片；面板的独占帧通过私有接口传输。客户端可将正常完成摘要保留在原消息，敏感画面禁止缓存。

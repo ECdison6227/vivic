@@ -13,7 +13,7 @@ import { PhoneError } from './control.js';
 import { resetDesktop } from './desktop.js';
 import { startNodeLink } from './node-link.js';
 import { tabletName } from './node-policy.js';
-import { digest, projectFrame } from './screen.js';
+import { digest, isHome, projectFrame, systemUi } from './screen.js';
 import { timeZone, disabledControl, prepareGuest, quietUpdateChannels } from './android-profile.js';
 
 const exec = promisify(execFile);
@@ -23,6 +23,10 @@ export const appPackage = 'top.edsionc.vivic.debug';
 const service = appPackage + '/ai.openclaw.app.accessibility.OpenClawAccessibilityService';
 
 const keys = { back: 4, home: 3, enter: 66, recent: 187 };
+function activityLayer(w) {
+  return w.verifiedOwner && (w.type === 'BASE_APPLICATION' ||
+    w.type === 'APPLICATION' && w.title?.startsWith(w.owner + '/') && !/\bDIM_BEHIND\b/.test(w.flags));
+}
 
 // execFile errors can include the command and its arguments. Only expose our own
 // diagnostics, standard error categories and numeric exit codes to the client.
@@ -356,7 +360,7 @@ export class AndroidDevice {
     const shell = async args => (await this.privateAdb(['shell', ...args], guard, signal, { diagnostic: true })).toString();
     await resetDesktop(shell, guard, observe, appPackage, signal);
   }
-  async screenContext(app, guard) {
+  async screenContext(app, guard, observedTutorial = false) {
     // SENDTO handlers include the selected SMS app irrespective of its package name.
     // Read visible window names separately: rootInActiveWindow can miss a SystemUI overlay.
     const shell = async args => (await this.privateAdb(['shell', ...args], guard)).toString().trim();
@@ -370,26 +374,68 @@ export class AndroidDevice {
       if (!count || Number(count[1]) !== components.length) return { privateSource: 'unknown_sms_handlers' };
       if (components.some(component => component.split('/')[0] === app)) return { privateSource: 'sms_handler' };
     }
-    const windows = await shell(['dumpsys', 'window', 'visible']);
+    const dump = await shell(['dumpsys', 'window', 'visible']);
     guard();
-    const blocks = windows.split(/^[ \t]*Window #\d+ Window\{/m).slice(1);
+    const blocks = dump.split(/^[ \t]*Window #\d+ Window\{/m).slice(1);
     if (!blocks.length) return { privateSource: 'unknown_visible_windows' };
-    let dialogWindow;
-    for (const block of blocks) {
-      const line = block.split('\n', 1)[0];
-      if (/NotificationShade|NotificationPanel|HeadsUp|StatusBarExpanded/i.test(line)) return { privateSource: 'notification_window' };
-      const pkg = /\bu\d+ ([\w.]+)\//.exec(line)?.[1];
-      // A second app in split screen or a floating activity is outside the observed tree.
-      if (pkg && pkg !== app) return { privateSource: 'other_visible_window' };
-      // WindowManager lists top windows first. Native dialogs can have the same
-      // accessibility title and role as the host activity. Only inspect this app's window.
-      const owner = pkg ?? /\bmOwnerUid=\d+[^\n]*?\bpackage=([\w.]+)/.exec(block)?.[1];
-      if (owner === app && dialogWindow === undefined) {
-        dialogWindow = /^\s*mAttrs=\{[^\n]*\bty=APPLICATION_ATTACHED_DIALOG\b/m.test(block) ||
-          /^\s*(?:mAttrs=\{[^\n]*\b)?fl=[^\n]*\bDIM_BEHIND\b/m.test(block);
-      }
+    // WindowManager enumerates windows in Z order, highest first. Prefer its owner
+    // metadata over the display title, which is chosen by the window's creator.
+    const layers = blocks.map(block => {
+      const title = /\bu\d+ ([^}\n]+)\}/.exec(block.split('\n', 1)[0])?.[1];
+      const owner = /^[ \t]*mOwnerUid=\d+[^\n]*?\bpackage=([\w.]+)/m.exec(block)?.[1];
+      const type = /^[ \t]*mAttrs=\{[^\n]*?\bty=(\w+)/m.exec(block)?.[1];
+      const flags = /^[ \t]*(?:mAttrs=\{[^\n]*\b)?fl=([^\n}]*)/m.exec(block)?.[1] ?? '';
+      return { title, owner: owner ?? /^(\w+(?:\.\w+)+)\//.exec(title)?.[1], verifiedOwner: owner,
+        type, flags, token: block.split(/\s/, 1)[0] };
+    });
+    const keyboard = layers.find(w => w.type === 'INPUT_METHOD' &&
+      ['com.google.android.inputmethod.latin', 'com.android.inputmethod.latin'].includes(w.verifiedOwner));
+    for (const layer of layers) {
+      const { title, owner, type, flags } = layer;
+      if (type === 'NOTIFICATION_SHADE' || (!owner || owner === systemUi) &&
+          /^(?:NotificationShade|NotificationPanel|HeadsUp\w*|StatusBarExpanded)$/i.test(title))
+        return { privateSource: 'notification_window' };
+      if (type === 'INPUT_METHOD' && layer !== keyboard || type === 'INPUT_METHOD_DIALOG' || /\bSECURE\b/.test(flags) ||
+          owner === systemUi && /keyguard|bouncer/i.test(title)) return { privateSource: 'protected_window' };
     }
-    return { dialogWindow: dialogWindow === true };
+    const windows = layers.filter(w => !(w === keyboard || w.type === 'WALLPAPER' ||
+      w.owner === systemUi && /^(?:StatusBar|NavigationBar\d*|ScreenDecorOverlay\w*|GestureNav\w*)$/.test(w.title) ||
+      isHome(w.owner) && w.title === 'Taskbar'));
+    const top = windows[0];
+    if (!top) return { privateSource: 'unknown_visible_windows' };
+    const foreground = windows.find(w => w.owner === app);
+    let tutorial = top.verifiedOwner === app && observedTutorial &&
+      (isHome(app) && top.title === 'Taskbar Overlay' || app === systemUi);
+    // The node may still be observing Settings behind a non-active education
+    // window. The generic Taskbar Overlay title alone also covers non-tutorial UI.
+    if (!tutorial && foreground) {
+      if (isHome(top.verifiedOwner) && top.title === 'Taskbar Overlay')
+        tutorial = await shell(['settings', '--user', '0', 'get', 'secure', 'launcher_taskbar_education_showing']) === '1';
+      else tutorial = top.verifiedOwner === systemUi && top.title === 'ImmersiveModeConfirmation';
+      guard();
+    }
+    if (tutorial) {
+      if (keyboard) return { privateSource: 'protected_window' };
+      // An underlying application's activities are explained by the tutorial.
+      // Its pixels and those of the overlay are composited, but mobile.ui.observe
+      // describes just one of them. Do not release an uninspected layer.
+      const underlay = windows.slice(1);
+      if (!underlay.every(activityLayer)) return { privateSource: 'other_visible_window' };
+      return { tutorial: top.token, tutorialOwner: top.owner,
+        semanticOnly: !!underlay.length, dialogWindow: false };
+    }
+    if (top.verifiedOwner === systemUi && /^(?:Bubbles|BubbleBar|BubbleExpandedView)$/.test(top.title))
+      return { privateSource: 'notification_window' };
+    if (foreground && top !== foreground || windows.some(w => w.owner && w.owner !== app)) {
+      // A verified Settings or HOME activity may briefly cover the activity it
+      // replaced. Only expose the checked tree while other activities are visible.
+      if (top === foreground && (app === 'com.android.settings' || isHome(app)) && windows.every(activityLayer))
+        return { semanticOnly: true, dialogWindow: false };
+      return { privateSource: 'other_visible_window' };
+    }
+    if (windows.some(w => !w.owner)) return { privateSource: 'unknown_visible_windows' };
+    const dialogWindow = top.type === 'APPLICATION_ATTACHED_DIALOG' || /\bDIM_BEHIND\b/.test(top.flags);
+    return keyboard ? { dialogWindow, keyboardVisible: true, semanticOnly: true } : { dialogWindow };
   }
   async privateScreenshot(guard) {
     return projectFrame(await this.privateAdb(['exec-out', 'screencap', '-p'], guard));

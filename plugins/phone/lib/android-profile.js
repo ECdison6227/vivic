@@ -29,6 +29,17 @@ export async function prepareGuest(shell) {
       throw new PhoneError('专用虚拟平板系统设置未生效：' + key);
   }
 
+  // Android 15 ImmersiveModeConfirmation.loadSetting reads this exact string.
+  // This optional hint must not make a restricted image fail to boot.
+  const immersive = ['secure', 'immersive_mode_confirmations'];
+  try {
+    if (await shell(['settings', '--user', '0', 'get', ...immersive]) !== 'confirmed') {
+      await shell(['settings', '--user', '0', 'put', ...immersive, 'confirmed']);
+      if (await shell(['settings', '--user', '0', 'get', ...immersive]) !== 'confirmed')
+        throw new PhoneError('设置未生效');
+    }
+  } catch { console.warn('[vivic-phone] 此镜像未能预先关闭沉浸模式教学，继续启动'); }
+
   // Existing PINs are never cleared. A protected guest cannot silently become ready.
   await shell(['locksettings', 'set-disabled', '--user', '0', 'true']);
   if (await shell(['locksettings', 'get-disabled', '--user', '0']) !== 'true') throw new PhoneError('虚拟平板锁屏仍启用');

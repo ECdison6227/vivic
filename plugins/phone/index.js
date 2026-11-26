@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { definePluginEntry, buildJsonPluginConfigSchema } from 'openclaw/plugin-sdk/plugin-entry';
 import { resolveGatewayPort } from 'openclaw/plugin-sdk/gateway-config-runtime';
 import manifest from './openclaw.plugin.json' with { type: 'json' };
-import { Phone } from './lib/control.js';
+import { Phone, reasons } from './lib/control.js';
 import { TabletActivation, toolIdentity } from './lib/activation.js';
 import { AndroidDevice } from './lib/device.js';
 import { backgroundRpc } from './lib/background.js';
@@ -24,7 +24,7 @@ const parameters = { type: 'object', additionalProperties: false, required: ['ac
   action: choice(['begin', 'status', 'progress', 'request_user', 'finish']),
   taskId: string, intent: string, plan: { type: 'array', items: string, minItems: 1, maxItems: 24 },
   completed: { type: 'integer', minimum: 0, maximum: 24 }, current: string, app: string,
-  reason: choice(['login', 'password', 'verification_code', 'captcha', 'review']),
+  reason: choice(reasons),
   snapshotId: string, ref: string,
   summary: { type: 'string', minLength: 1, maxLength: 320 },
 } };

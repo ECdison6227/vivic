@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { actionFinding, diagnostic, inspectSnapshot, isHome, needsInputCheck, pressInstruction } from './screen.js';
+import { actionFinding, blankTutorialTap, diagnostic, inspectSnapshot, isHome, needsInputCheck, pressInstruction } from './screen.js';
 import { NodePermits } from './node-policy.js';
 import { activationNotice, activationVersion, gatewayOwnerKey, resolveOwner } from './activation.js';
 
@@ -12,7 +12,23 @@ export function line(s, max = 160) {
   requirePhone(typeof s === 'string' && s.trim() && s.length <= max && !/[\x00-\x1f`|]/.test(s));
   return s.trim();
 }
-const reasons = ['login', 'password', 'verification_code', 'captcha', 'review'];
+export const reasons = ['login', 'password', 'verification_code', 'captcha', 'overlay', 'review'];
+function sourceReason(rule) {
+  if (['sms_handler', 'notification_window'].includes(rule)) return 'verification_code';
+  if (['other_visible_window', 'protected_window'].includes(rule)) return 'overlay';
+  return 'review';
+}
+const interventionText = reason => reason === 'overlay' ? '请在独占画面核对并关闭浮层，再交还平板' :
+  reason === 'review' ? '需要用户在独占画面核对当前页面' : '需要用户在独占画面完成验证';
+const tutorialHint = '系统教学提示，可按返回或点空白处关闭，然后重新观察。';
+const tutorialFrameHint = '无障碍只能核验教学浮层与底层应用中的一层，本次截图已隐藏。';
+const keyboardFrameHint = '系统键盘已展开，本次隐藏截图，可通过界面树中的输入框继续。';
+function frameHint(page) {
+  if (page.tutorial) return tutorialFrameHint;
+  if (page.keyboardVisible) return keyboardFrameHint;
+  return isHome(page.app) ? '桌面有无法核验的绘制区域，本次截图已隐藏。可用界面树中的桌面图标继续。' :
+    '当前页面下方还有可见窗口，本次隐藏截图，可通过已核验的界面树继续。';
+}
 const wakePrefix = 'vivic-phone-wake-';
 export function newWakeRunId() { return wakePrefix + randomUUID(); }
 const outcomes = new Set(['completed','accepted_but_unverified','target_stale','target_not_found','action_not_supported',
@@ -248,7 +264,7 @@ export class Phone {
     const pkg = typeof app === 'string' && /^(?:android|[a-zA-Z]\w*(?:\.[a-zA-Z]\w*)+)$/.test(app) ? app : 'unknown';
     console.info('[vivic-phone] ' + JSON.stringify({ ...finding, package: pkg }));
   }
-  protect(app, reason, node, finding, instruction = '需要采取行动') {
+  protect(app, reason, node, finding, instruction = interventionText(reason)) {
     this.logProtection(this.task.app, finding);
     delete this.task.otherNode;
     const intervention = { id: randomUUID(), app: line(app), reason, nodeId: node };
@@ -259,6 +275,10 @@ export class Phone {
     t.current = instruction;
     this.touch();
     this.event('action_required');
+  }
+  stopViewing(app, reason, node, finding) {
+    this.protect(app, reason, node, finding);
+    throw new PhoneError(interventionText(reason));
   }
   exclusive(work, externalGuard = () => {}) {
     requirePhone(!this.busy, '虚拟平板正在完成上一步');
@@ -298,7 +318,7 @@ export class Phone {
       requirePhone(this.directOwner(ctx) || this.isWake(ctx), '唤醒授权已失效');
     };
     const identity = { ...ctx, attempt: randomUUID() };
-    const { node, inputPage } = await this.beforeMobile(identity, p, check);
+    const { node, inputPage, action } = await this.beforeMobile(identity, p, check);
     const flight = this.flightFor(identity);
     const current = () => { guard(); requirePhone(flight && this.mobileFlight === flight && !flight.cancelled, '平板操作已中断'); };
     const rpc = (method, params) => this.rpc(method, params, t.life.signal);
@@ -312,23 +332,20 @@ export class Phone {
           // old value. Recheck the current tree while holding this task's exclusive flight.
           const page = await this.inspectScreen(await this.nodeValue(rpc, node, 'mobile.ui.observe', {}, current), node, current);
           current();
-          if (page.sensitive) {
-            this.protect(page.app, page.sensitive, node, page.diagnostic);
-            throw new PhoneError('需要用户在独占画面完成验证');
-          }
-          requirePhone(inputPage.package === page.app, '应用已变化，请重新 observe');
-          this.checkMobileAction(p.mobileAction, page, node);
-          requirePhone(inputPage.windowTitle === page.snapshot.windowTitle && isDeepStrictEqual(inputPage.nodes, page.snapshot.nodes),
-            '页面或输入目标已变化，请重新 observe');
+          if (page.sensitive) this.stopViewing(page.app, page.sensitive, node, page.diagnostic);
+          requirePhone(inputPage.snapshot.package === page.app, '应用已变化，请重新 observe');
+          requirePhone(inputPage.tutorial === page.tutorial, '教学浮层已变化，请重新 observe');
+          this.checkMobileAction(action, page, node);
+          // An instructional animation may advance during observe. Dismissal is
+          // bound to the same WindowManager window and never dispatches coordinates.
+          if (!page.tutorial) requirePhone(inputPage.snapshot.windowTitle === page.snapshot.windowTitle &&
+            isDeepStrictEqual(inputPage.snapshot.nodes, page.snapshot.nodes), '页面或输入目标已变化，请重新 observe');
           snapshotId = page.snapshot.snapshotId;
         }
-        outcome = await this.nodeValue(rpc, node, 'mobile.ui.act', { snapshotId, action: p.mobileAction }, current,
-          10000 + (p.mobileAction.durationMs ?? p.mobileAction.ms ?? 0));
+        outcome = await this.nodeValue(rpc, node, 'mobile.ui.act', { snapshotId, action }, current,
+          10000 + (action.durationMs ?? action.ms ?? 0));
         requirePhone(outcomes.has(outcome?.code), '节点结果未知，请重新观察并核实');
-        if (outcome.code === 'secure_content') {
-          this.protect('当前应用', 'review', node, diagnostic('secure_content'));
-          throw new PhoneError('需要用户在独占画面完成验证');
-        }
+        if (outcome.code === 'secure_content') this.stopViewing(t.app || '当前应用', 'password', node, diagnostic('secure_content'));
       }
       const snapshot = await this.nodeValue(rpc, node, 'mobile.ui.observe', {}, current);
       return await this.mobileResult(identity, outcome ? { outcome, snapshot,
@@ -365,18 +382,22 @@ export class Phone {
     const node = p.node ?? this.device.nodeId;
     requirePhone(node && (node === this.device.nodeId || node === t.otherNode), '只能操作专用平板。其他节点须由用户在原任务中明确指定');
     requirePhone(!this.busy, '请等待上一次平板操作结束');
-    let inputPage;
+    let inputPage, action;
     if (p.action === 'act') {
-      requirePhone(!t.needsFreshFrame, '交还后请先用 vivic_tablet.observe 获取专用平板的新截图');
       const o = this.observation;
+      requirePhone(!t.needsFreshFrame || o?.tutorial, '交还后请先用 vivic_tablet.observe 获取专用平板的新截图');
       requirePhone(o && o.node === node && o.runId === ctx.runId && o.snapshot.snapshotId === p.snapshotId, '快照失效，请重新 observe');
-      const action = mobileAction(p.mobileAction);
+      action = mobileAction(p.mobileAction);
       if (action.type === 'global_action' && action.name === 'notifications') {
         this.protect(o.snapshot.package, 'verification_code', node, diagnostic('open_notifications'));
         throw new PhoneError('通知可能含验证码，需要用户介入');
       }
+      if (o.tutorial && action.type !== 'wait') {
+        if (blankTutorialTap(action, o.snapshot)) action = { type: 'global_action', name: 'back' };
+        requirePhone(action.type === 'global_action' && action.name === 'back', tutorialHint);
+      }
       this.checkMobileAction(action, o, node);
-      if (needsInputCheck(action, o.snapshot)) inputPage = o.snapshot;
+      if (needsInputCheck(action, o.snapshot)) inputPage = o;
       requirePhone(action.type === 'wait' || p.confirmed === true, '改动操作须带 confirmed=true');
     } else requirePhone(p.action === 'observe', '只支持 observe 和 act');
     this.observation = undefined;
@@ -398,7 +419,7 @@ export class Phone {
       requirePhone(this.mobileFlight === flight && flight.epoch === this.epoch, '操作已中断');
       requirePhone(!flight.delegated || this.isWake(ctx), '本任务的唤醒授权已失效');
       this.touch();
-      return { node, inputPage };
+      return { node, inputPage, action };
     } catch (e) { this.clearFlight(flight); throw e; }
   }
   clearFlight(f) {
@@ -434,28 +455,27 @@ export class Phone {
     try {
       guard();
       requirePhone(!value?.outcome || outcomes.has(value.outcome.code), '节点结果未知，请重新观察并核实');
-      if (value?.outcome?.code === 'secure_content') {
-        this.protect('当前应用', 'review', f.node, diagnostic('secure_content')); throw new PhoneError('需要用户介入');
-      }
-      const { snapshot, sensitive, app, semanticOnly, dialogWindow, diagnostic: finding } = await this.inspectScreen(value?.snapshot ?? value, f.node, guard);
+      if (value?.outcome?.code === 'secure_content') this.stopViewing(this.task.app || '当前应用', 'password', f.node, diagnostic('secure_content'));
+      const { snapshot, sensitive, app, semanticOnly, tutorial, keyboardVisible, dialogWindow, diagnostic: finding } = await this.inspectScreen(value?.snapshot ?? value, f.node, guard);
       guard();
-      if (sensitive) { this.protect(app, sensitive, f.node, finding); throw new PhoneError('需要用户在独占画面完成验证'); }
+      if (sensitive) this.stopViewing(app, sensitive, f.node, finding);
       if (f.before && !semanticOnly) {
         const frame = await this.device.privateScreenshot(guard);
         guard();
         if (frame.signature === f.before) {
-          this.frame = { ...frame, app, displayFrameId: randomUUID() };
+          this.frame = { ...frame, app, tutorial, displayFrameId: randomUUID() };
           delete this.task.needsFreshFrame;
         } else this.logProtection(app, diagnostic('frame_changed'));
       }
-      if (!value?.requiresReobserve) this.observation = { node: f.node, runId: f.runId, snapshot, semanticOnly, dialogWindow };
+      if (!value?.requiresReobserve) this.observation = { node: f.node, runId: f.runId, snapshot, semanticOnly, tutorial, dialogWindow };
       this.task.current = value?.outcome ? '已执行一步，请核实结果' : '查看平板界面';
       this.event('progress');
       // Only reconstruct known result fields. Never forward raw errors or duplicate unfiltered text blocks.
       const details = value?.outcome ? { outcome: { code: value.outcome.code }, snapshot,
         requiresReobserve: value.requiresReobserve === true } : snapshot;
       const content = [{ type: 'text', text: JSON.stringify(details) }];
-      if (semanticOnly) content.push({ type: 'text', text: '桌面有无法核验的绘制区域，已隐藏截图。可用界面树中的桌面图标继续。' });
+      if (tutorial || semanticOnly) content.push({ type: 'text', text: (tutorial ? tutorialHint : '') +
+        (semanticOnly ? frameHint({ app, tutorial, keyboardVisible }) : '') });
       if (this.frame) content.push({ type: 'image', mimeType: 'image/jpeg', data: this.frame.base64 });
       return { content, details };
     } finally { this.clearFlight(f); }
@@ -470,24 +490,30 @@ export class Phone {
   }
   async inspectScreen(raw, node, guard) {
     guard();
-    const page = inspectSnapshot(raw);
+    let page = inspectSnapshot(raw);
     this.task.app = page.app;
     if (page.sensitive) return page;
     // Only the dedicated device exposes its package resolver and visible windows.
-    const { privateSource, dialogWindow } = node === this.device.nodeId ? await this.device.screenContext(page.app, guard) :
+    const { privateSource, dialogWindow, tutorial, tutorialOwner, semanticOnly, keyboardVisible } = node === this.device.nodeId ? await this.device.screenContext(page.app, guard, page.tutorial) :
       { privateSource: page.app !== 'com.android.settings' && !isHome(page.app) && 'unverified_external_source' };
     guard();
-    if (privateSource) return { sensitive: 'verification_code', app: page.app, diagnostic: diagnostic(privateSource) };
+    if (privateSource) return { sensitive: sourceReason(privateSource), app: page.app, diagnostic: diagnostic(privateSource) };
+    if (tutorialOwner === page.app && !page.tutorial) {
+      page = inspectSnapshot(raw, true);
+      if (page.sensitive) return page;
+    }
     if (page.diagnostic) this.logProtection(page.app, page.diagnostic);
     if (page.withholdWidgetText) throw new PhoneError('桌面文字含疑似短码或无法完整核验，已隐藏本次画面和文字。可刷新或在任务面板接管查看');
-    return { ...page, dialogWindow };
+    return { ...page, tutorial, semanticOnly: semanticOnly || page.semanticOnly, keyboardVisible, dialogWindow };
   }
   async checkFrameSource(frame, guard) {
-    const { privateSource } = await this.device.screenContext(frame.app, guard);
+    const { privateSource, semanticOnly, tutorial } = await this.device.screenContext(frame.app, guard, !!frame.tutorial);
     guard();
-    if (privateSource) {
-      this.protect(frame.app, 'verification_code', this.device.nodeId, diagnostic(privateSource));
-      throw new PhoneError('需要用户在独占画面查看');
+    if (privateSource) this.stopViewing(frame.app, sourceReason(privateSource), this.device.nodeId, diagnostic(privateSource));
+    if (semanticOnly || tutorial !== frame.tutorial) {
+      this.frame = undefined;
+      this.observation = undefined;
+      throw new PhoneError('当前窗口已变化，请重新 observe');
     }
   }
   async currentFrame(check) {
@@ -642,22 +668,24 @@ export class Phone {
       }
       // Native observe advances the node's generation. Only refresh a changed image,
       // and retire the old model references before requesting a new generation.
+      const previous = this.observation;
       this.observation = undefined;
       this.frame = undefined;
       const s = await this.inspectScreen(await this.nodeValue(rpc, this.device.nodeId, 'mobile.ui.observe', {}, guard, 4000), this.device.nodeId, guard);
       guard();
-      if (s.sensitive) {
-        this.protect(s.app, s.sensitive, this.device.nodeId, s.diagnostic);
-        throw new PhoneError('需要用户在独占画面完成验证');
-      }
-      requirePhone(!s.semanticOnly, '桌面有无法核验的绘制区域，本次截图已隐藏，可在独占画面查看');
+      if (s.sensitive) this.stopViewing(s.app, s.sensitive, this.device.nodeId, s.diagnostic);
+      // Dismissing a tutorial always re-observes before dispatch and uses no
+      // node refs. Keep that option available while the client polls its animation.
+      if (s.tutorial && s.tutorial === previous?.tutorial && previous.node === this.device.nodeId &&
+          s.app === previous.snapshot.package) this.observation = previous;
+      requirePhone(!s.semanticOnly, frameHint(s) + (s.tutorial ? tutorialHint : ''));
       const after = await this.device.privateScreenshot(guard);
       guard();
       if (before !== after.signature) {
         this.logProtection(s.app, diagnostic('frame_changed'));
         throw new PhoneError('画面正在变化，请刷新');
       }
-      this.frame = { ...after, app: s.app, displayFrameId: randomUUID() };
+      this.frame = { ...after, app: s.app, tutorial: s.tutorial, displayFrameId: randomUUID() };
       return publicFrame(this.frame);
     }, check);
     this.panelRead = read;
