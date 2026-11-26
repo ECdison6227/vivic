@@ -356,7 +356,7 @@ export class AndroidDevice {
     const shell = async args => (await this.privateAdb(['shell', ...args], guard, signal, { diagnostic: true })).toString();
     await resetDesktop(shell, guard, observe, appPackage, signal);
   }
-  async privateScreenSource(app, guard) {
+  async screenContext(app, guard) {
     // SENDTO handlers include the selected SMS app irrespective of its package name.
     // Read visible window names separately: rootInActiveWindow can miss a SystemUI overlay.
     const shell = async args => (await this.privateAdb(['shell', ...args], guard)).toString().trim();
@@ -367,20 +367,29 @@ export class AndroidDevice {
       const lines = handlers.split('\n').map(line => line.trim());
       const count = /^(\d+) activit(?:y|ies) found:$/i.exec(lines[0]);
       const components = lines.filter(line => /^[\w.]+\/[\w.$]+$/.test(line));
-      if (!count || Number(count[1]) !== components.length) return 'unknown_sms_handlers';
-      if (components.some(component => component.split('/')[0] === app)) return 'sms_handler';
+      if (!count || Number(count[1]) !== components.length) return { privateSource: 'unknown_sms_handlers' };
+      if (components.some(component => component.split('/')[0] === app)) return { privateSource: 'sms_handler' };
     }
     const windows = await shell(['dumpsys', 'window', 'visible']);
     guard();
-    const headers = windows.split('\n').filter(line => /^\s*Window #\d+ Window\{/.test(line));
-    if (!headers.length) return 'unknown_visible_windows';
-    for (const line of headers) {
-      if (/NotificationShade|NotificationPanel|HeadsUp|StatusBarExpanded/i.test(line)) return 'notification_window';
+    const blocks = windows.split(/^[ \t]*Window #\d+ Window\{/m).slice(1);
+    if (!blocks.length) return { privateSource: 'unknown_visible_windows' };
+    let dialogWindow;
+    for (const block of blocks) {
+      const line = block.split('\n', 1)[0];
+      if (/NotificationShade|NotificationPanel|HeadsUp|StatusBarExpanded/i.test(line)) return { privateSource: 'notification_window' };
       const pkg = /\bu\d+ ([\w.]+)\//.exec(line)?.[1];
       // A second app in split screen or a floating activity is outside the observed tree.
-      if (pkg && pkg !== app) return 'other_visible_window';
+      if (pkg && pkg !== app) return { privateSource: 'other_visible_window' };
+      // WindowManager lists top windows first. Native dialogs can have the same
+      // accessibility title and role as the host activity. Only inspect this app's window.
+      const owner = pkg ?? /\bmOwnerUid=\d+[^\n]*?\bpackage=([\w.]+)/.exec(block)?.[1];
+      if (owner === app && dialogWindow === undefined) {
+        dialogWindow = /^\s*mAttrs=\{[^\n]*\bty=APPLICATION_ATTACHED_DIALOG\b/m.test(block) ||
+          /^\s*(?:mAttrs=\{[^\n]*\b)?fl=[^\n]*\bDIM_BEHIND\b/m.test(block);
+      }
     }
-    return false;
+    return { dialogWindow: dialogWindow === true };
   }
   async privateScreenshot(guard) {
     return projectFrame(await this.privateAdb(['exec-out', 'screencap', '-p'], guard));

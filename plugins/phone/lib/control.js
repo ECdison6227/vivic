@@ -317,7 +317,7 @@ export class Phone {
             throw new PhoneError('需要用户在独占画面完成验证');
           }
           requirePhone(inputPage.package === page.app, '应用已变化，请重新 observe');
-          this.checkMobileAction(p.mobileAction, page.snapshot, page.semanticOnly, node);
+          this.checkMobileAction(p.mobileAction, page, node);
           requirePhone(inputPage.windowTitle === page.snapshot.windowTitle && isDeepStrictEqual(inputPage.nodes, page.snapshot.nodes),
             '页面或输入目标已变化，请重新 observe');
           snapshotId = page.snapshot.snapshotId;
@@ -335,8 +335,8 @@ export class Phone {
         requiresReobserve: ['target_stale','target_not_found','package_changed'].includes(outcome.code) } : snapshot, current);
     } finally { if (flight) this.clearFlight(flight); }
   }
-  checkMobileAction(action, snapshot, semanticOnly, node) {
-    const finding = actionFinding(action, snapshot, semanticOnly);
+  checkMobileAction(action, { snapshot, semanticOnly, dialogWindow }, node) {
+    const finding = actionFinding(action, snapshot, semanticOnly, dialogWindow);
     if (!finding) return;
     const instruction = pressInstruction(action, snapshot, finding);
     this.protect(snapshot.package, 'review', node, finding, instruction);
@@ -375,7 +375,7 @@ export class Phone {
         this.protect(o.snapshot.package, 'verification_code', node, diagnostic('open_notifications'));
         throw new PhoneError('通知可能含验证码，需要用户介入');
       }
-      this.checkMobileAction(action, o.snapshot, o.semanticOnly, node);
+      this.checkMobileAction(action, o, node);
       if (needsInputCheck(action, o.snapshot)) inputPage = o.snapshot;
       requirePhone(action.type === 'wait' || p.confirmed === true, '改动操作须带 confirmed=true');
     } else requirePhone(p.action === 'observe', '只支持 observe 和 act');
@@ -437,7 +437,7 @@ export class Phone {
       if (value?.outcome?.code === 'secure_content') {
         this.protect('当前应用', 'review', f.node, diagnostic('secure_content')); throw new PhoneError('需要用户介入');
       }
-      const { snapshot, sensitive, app, semanticOnly, diagnostic: finding } = await this.inspectScreen(value?.snapshot ?? value, f.node, guard);
+      const { snapshot, sensitive, app, semanticOnly, dialogWindow, diagnostic: finding } = await this.inspectScreen(value?.snapshot ?? value, f.node, guard);
       guard();
       if (sensitive) { this.protect(app, sensitive, f.node, finding); throw new PhoneError('需要用户在独占画面完成验证'); }
       if (f.before && !semanticOnly) {
@@ -448,7 +448,7 @@ export class Phone {
           delete this.task.needsFreshFrame;
         } else this.logProtection(app, diagnostic('frame_changed'));
       }
-      if (!value?.requiresReobserve) this.observation = { node: f.node, runId: f.runId, snapshot, semanticOnly };
+      if (!value?.requiresReobserve) this.observation = { node: f.node, runId: f.runId, snapshot, semanticOnly, dialogWindow };
       this.task.current = value?.outcome ? '已执行一步，请核实结果' : '查看平板界面';
       this.event('progress');
       // Only reconstruct known result fields. Never forward raw errors or duplicate unfiltered text blocks.
@@ -474,19 +474,19 @@ export class Phone {
     this.task.app = page.app;
     if (page.sensitive) return page;
     // Only the dedicated device exposes its package resolver and visible windows.
-    const privateSource = node === this.device.nodeId ? await this.device.privateScreenSource(page.app, guard) :
-      page.app !== 'com.android.settings' && !isHome(page.app) && 'unverified_external_source';
+    const { privateSource, dialogWindow } = node === this.device.nodeId ? await this.device.screenContext(page.app, guard) :
+      { privateSource: page.app !== 'com.android.settings' && !isHome(page.app) && 'unverified_external_source' };
     guard();
     if (privateSource) return { sensitive: 'verification_code', app: page.app, diagnostic: diagnostic(privateSource) };
     if (page.diagnostic) this.logProtection(page.app, page.diagnostic);
     if (page.withholdWidgetText) throw new PhoneError('桌面文字含疑似短码或无法完整核验，已隐藏本次画面和文字。可刷新或在任务面板接管查看');
-    return page;
+    return { ...page, dialogWindow };
   }
   async checkFrameSource(frame, guard) {
-    const sensitive = await this.device.privateScreenSource(frame.app, guard);
+    const { privateSource } = await this.device.screenContext(frame.app, guard);
     guard();
-    if (sensitive) {
-      this.protect(frame.app, 'verification_code', this.device.nodeId, diagnostic(sensitive));
+    if (privateSource) {
+      this.protect(frame.app, 'verification_code', this.device.nodeId, diagnostic(privateSource));
       throw new PhoneError('需要用户在独占画面查看');
     }
   }

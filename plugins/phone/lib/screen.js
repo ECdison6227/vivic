@@ -187,18 +187,83 @@ export function inspectSnapshot(s) {
 
 const backLabel = /^(?:返回(?:上一级|上一页)?|向上导航|上一页|back|go back|navigate up|up|previous page|nav back|home as up)$/iu;
 const hasExistingText = node => node.text !== null && node.text !== '';
-const filledField = s => s.nodes.find(n => (visible(n) || n.flags.focused) && (n.flags.editable || n.role === 'text_field' ||
-  n.actions?.includes('set_text')) && hasExistingText(n));
+const isInput = n => n.flags.editable || n.role === 'text_field' || n.actions?.includes('set_text');
+const activeInput = n => (visible(n) || n.flags.focused) && isInput(n);
+const filledField = s => s.nodes.find(n => activeInput(n) && hasExistingText(n));
 
-function backButton(target) {
-  return target && nodeLabels(target).some(v => backLabel.test(normalizedLabel(v)));
+const captions = n => [n.text, n.contentDescription].filter(v => v?.trim());
+const resource = n => normalizedLabel(n.viewId?.split('/').at(-1));
+
+// The Android collector emits parents before children. Text on a non-clickable
+// child labels a composite button; a nested clickable control has its own action.
+function subtree(nodes, root, ownCaption = false) {
+  const refs = new Set([root.ref]);
+  const result = [root];
+  for (const n of nodes) {
+    if (!refs.has(n.parentRef) || ownCaption && actionable(n)) continue;
+    refs.add(n.ref);
+    if (visible(n)) result.push(n);
+  }
+  return result;
+}
+
+const modal = /\b(?:dialog|alertdialog|bottom\s*(?:sheet|popup)|action\s*sheet|modal|popup\s*window|parent\s*panel)\b|对话框|底部弹窗|底部面板/iu;
+const modalContainerId = /\b(?:dialog|bottom\s*(?:sheet|popup)|action\s*sheet|sheet container|modal|popup\s*window|parent\s*panel)(?:\s+(?:container|layout|root|panel|content|view))*$/iu;
+const amount = /(?:\p{Sc}|人民币|\b(?:CNY|RMB|USD|EUR|GBP|JPY|HKD))\s*[-+]?\s*\d|\d\s*(?:\p{Sc}|元|人民币|美元|欧元|英镑|(?:CNY|RMB|USD|EUR|GBP|JPY|HKD)\b)|(?:金额|应付|合计|总[价额]|\b(?:amount|total|balance due)\b)\s*[:：]?\s*\d/iu;
+const hasAmount = text => amount.test(text.normalize('NFKC'));
+const recipient = /^(?:收件人|收款人|接收者|抄送|密送)(?:\s|[:：]|$)|^(?:recipients?|payee|to|cc|bcc)(?:\s*[:：].*|\s+(?:field|input|address|chip|name))?$/iu;
+const recipientId = /\b(?:recipients?|payee|cc|bcc)\b|\b(?:to (?:field|address|input)|(?:field|input|address) to)\b/iu;
+const transaction = /结[账帐]|收银|支付|付款|转[账帐]|确认订单|发送|写邮件|撰写邮件|\b(?:checkout|check out|payment|pay|send|compose|transfer)\b/iu;
+const primaryCaption = /^(?:确定|确认|完成|保存|继续|下一步|应用|好|好的|ok|yes|confirm|done|save|continue|next|finish|apply|proceed)$/iu;
+const primaryId = /\b(?:primary|positive|submit|confirm|save|done|finish|cta|button1)\b/iu;
+
+function dialogFinding(s, target, dialogWindow) {
+  const byRef = new Map(s.nodes.map(n => [n.ref, n]));
+  const ancestors = new Set();
+  for (let n = target; n && !ancestors.has(n); n = byRef.get(n.parentRef)) ancestors.add(n);
+  const containers = s.nodes.filter(n => modal.test(normalizedLabel(n.role)) ||
+    modalContainerId.test(resource(n)) || !actionable(n) && captions(n).some(v => /^(?:dialog|bottom sheet|对话框|底部弹窗)$/iu.test(v)));
+  const wholeWindow = dialogWindow || s.windowTitle !== s.package && modal.test(normalizedLabel(s.windowTitle)) ||
+    (!containers.length && s.nodes.some(n => visible(n) && /^android:id\/(?:alertTitle|buttonPanel|button[123])$/.test(n.viewId)));
+  // An embedded sheet can coexist with unrelated page controls in the tree.
+  const container = containers.find(n => ancestors.has(n));
+  if (!wholeWindow && !container) return;
+  const scope = wholeWindow ? s.nodes.filter(visible) : subtree(s.nodes, container);
+  const labels = scope.flatMap(captions);
+  if (wholeWindow && s.windowTitle !== s.package && s.windowTitle) labels.push(s.windowTitle);
+  if (labels.some(manualVerb) || hasAmount(labels.join(' '))) return diagnostic('manual_dialog', target);
+}
+
+function transactionPage(s) {
+  const title = s.windowTitle !== s.package && s.windowTitle;
+  if (title && (hasAmount(title) || transaction.test(normalizedLabel(title)))) return true;
+  const nodes = s.nodes.filter(visible);
+  return hasAmount(nodes.flatMap(captions).join(' ')) || nodes.some(n =>
+    captions(n).some(v => recipient.test(v.trim())) || recipientId.test(resource(n)) ||
+    isInput(n) && (resource(n).toLowerCase() === 'to' || [...captions(n), resource(n)].some(v => /金额|\bamount\b/iu.test(v))) ||
+    !actionable(n) && (/\b(?:title|heading)\b/iu.test(resource(n)) || n.role === 'heading') && captions(n).some(v => transaction.test(v)));
+}
+
+function formPrimary(target, labels) {
+  const id = resource(target);
+  if (isInput(target) || /^(?:tab|checkbox|radio|switch)$/iu.test(target.role) ||
+      /\b(?:secondary|negative|neutral|button[23]|tab)\b/iu.test(id)) return false;
+  return labels.some(v => primaryCaption.test(v.trim())) || primaryId.test(id) || submission.test(id);
+}
+
+const controlCaptions = (target, s) => subtree(s.nodes, target, true).flatMap(captions);
+function backButton(target, labels) {
+  return target && (backLabel.test(resource(target)) ||
+    labels.some(v => backLabel.test(normalizedLabel(v))));
 }
 export function needsInputCheck(action, snapshot) {
-  return action.type === 'set_text' || action.type === 'global_action' && action.name === 'back' ||
-    ['activate', 'tap'].includes(action.type) && backButton(targetOf(action, snapshot));
+  if (action.type === 'set_text' || action.type === 'global_action' && action.name === 'back') return true;
+  if (!['activate', 'tap'].includes(action.type)) return false;
+  const target = targetOf(action, snapshot);
+  return target && backButton(target, controlCaptions(target, snapshot));
 }
 
-export function actionFinding(action, s, semanticOnly = false) {
+export function actionFinding(action, s, semanticOnly = false, dialogWindow = false) {
   if (action.type === 'wait') return;
   if (action.type === 'global_action') {
     if (action.name === 'back') {
@@ -209,8 +274,7 @@ export function actionFinding(action, s, semanticOnly = false) {
   }
   const target = targetOf(action, s);
   if (!target || !target.flags.enabled) return diagnostic('ambiguous_or_disabled_target', target);
-  // Keep the ordinary navigation/icon checks below. Without pixels only a semantic activation can target a view.
-  if (semanticOnly && action.type !== 'activate') return diagnostic('unverified_desktop_target', target);
+  if (semanticOnly && !['activate', 'scroll'].includes(action.type)) return diagnostic('unverified_desktop_target', target);
   if (action.type === 'set_text') {
     if (!(target.role === 'text_field' && target.flags.editable && target.actions?.includes('set_text')))
       return diagnostic('unverified_text_input', target);
@@ -219,16 +283,17 @@ export function actionFinding(action, s, semanticOnly = false) {
   if (action.type === 'scroll') return target.flags.scrollable && target.actions?.includes('scroll_' + action.direction) &&
     !nodeLabels(target).some(manualVerb) ? undefined : diagnostic('unverified_scroll', target);
   if (!['activate', 'tap'].includes(action.type) || !actionable(target)) return diagnostic('unverified_action', target);
-  if (backButton(target)) {
+  const labels = controlCaptions(target, s);
+  if (backButton(target, labels)) {
     const field = filledField(s);
     if (field) return diagnostic('back_with_existing_text', field);
   }
-  if (s.windowTitle !== s.package && manualVerb(s.windowTitle)) return diagnostic('manual_window_action');
-  const manual = s.nodes.find(n => visible(n) && nodeLabels(n).some(manualVerb));
-  if (manual) return diagnostic('manual_button_or_dialog', manual);
-  const labels = [target.text, target.contentDescription].filter(Boolean).map(v => v.trim());
-  if (labels.length && !s.nodes.some(n => n.parentRef === target.ref) && labels.every(v => navigation.test(v))) return;
-  if (!(isHome(s.package) && target.viewId?.endsWith(':id/icon') && labels.length)) return diagnostic('unverified_button', target);
+  if (labels.some(manualVerb)) return diagnostic('manual_button', target);
+  const dialog = dialogFinding(s, target, dialogWindow);
+  if (dialog) return dialog;
+  if (formPrimary(target, labels) && s.nodes.some(n => activeInput(n) && n.text?.length))
+    return diagnostic('filled_form_primary', target);
+  if (!labels.length && transactionPage(s)) return diagnostic('unlabeled_transaction_action', target);
 }
 
 // Copy a short button caption only. Form values, recipients and instructions embedded
@@ -238,9 +303,9 @@ export function pressInstruction(action, snapshot, finding) {
   if (finding?.rule === 'back_with_existing_text') return '页面中有已填写的输入框，返回可能保存或丢弃内容。请你核对后自己按「返回」，再交还平板。';
   const target = snapshot && targetOf(action, snapshot);
   if (target && actionable(target)) {
-    for (const label of [target.text, target.contentDescription].map(normalizedLabel)) {
+    for (const label of controlCaptions(target, snapshot).map(normalizedLabel)) {
       const verb = manualVerb(label);
-      const neutral = navigation.test(label) || /^(?:好|好的|确定|确认|继续|完成|允许|OK|Yes|Confirm|Continue|Next|Done|Allow)$/iu.test(label);
+      const neutral = navigation.test(label) || primaryCaption.test(label) || /^(?:允许|allow)$/iu.test(label);
       const button = neutral ? label : verb?.index === 0 && verb[0];
       if (button) return '请核对独占画面，请你自己按「' + button + '」完成，再交还平板。';
     }

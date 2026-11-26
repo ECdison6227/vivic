@@ -325,7 +325,20 @@ test('从 Android 获取短信处理应用和可见通知窗，无法辨认窗�
       assert.deepEqual(args, ['shell','dumpsys','window','visible']);
       return Buffer.from(windows && '  Window #0 Window{0123 u0 ' + windows + '}:');
     };
-    assert.equal(await device.privateScreenSource('example.app', () => {}), expected);
+    assert.deepEqual(await device.screenContext('example.app', () => {}), expected ? { privateSource: expected } : { dialogWindow: false });
+  }
+});
+
+test('从最上层同包窗口识别原生弹窗，底层弹窗和系统栏的属性不影响当前页面', async () => {
+  const device = new AndroidDevice(import.meta.dirname);
+  const activity = 'Window #2 Window{be12 u0 example.app/.Main}:\n  mAttrs={(0,0)(fillxfill) ty=BASE_APPLICATION fl=LAYOUT_IN_SCREEN}';
+  const popup = 'Window #1 Window{7b42 u0 Dialog}:\n  mOwnerUid=10163 showForAllUsers=false package=example.app\n' +
+    '  mAttrs={(0,0)(wrapxwrap) sim={adjust=pan} ty=APPLICATION\n    fl=DIM_BEHIND LAYOUT_IN_SCREEN}';
+  const status = 'Window #0 Window{12ac u0 StatusBar}:\n  mOwnerUid=1000 package=com.android.systemui\n  mAttrs={fl=DIM_BEHIND}';
+  for (const [windows, expected] of [[[status, activity, popup], false], [[status, popup, activity], true],
+    [[popup.replace('ty=APPLICATION','ty=APPLICATION_ATTACHED_DIALOG').replace('DIM_BEHIND',''), activity], true]]) {
+    device.privateAdb = async args => Buffer.from(args.includes('query-activities') ? 'No activities found' : windows.join('\n'));
+    assert.deepEqual(await device.screenContext('example.app', () => {}), { dialogWindow:expected });
   }
 });
 

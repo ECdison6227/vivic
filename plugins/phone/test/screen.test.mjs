@@ -70,48 +70,97 @@ test('只提供桌面界面树时仍核验目标，支持无资源名的设置�
   assert.equal(actionFinding(activate, s, true), undefined);
   assert.equal(actionFinding({ type: 'tap', x: 2, y: 2 }, s, true).rule, 'unverified_desktop_target');
   s.nodes[0].text = '发送';
-  assert.equal(actionFinding(activate, s, true).rule, 'manual_button_or_dialog');
+  assert.equal(actionFinding(activate, s, true).rule, 'manual_button');
 });
 
-test('提交和破坏性按钮、资源标识及弹窗文字在点按和激活前均要求人工操作', () => {
+const activate = { type: 'activate', ref: 'button' }, tap = { type: 'tap', x: 2, y: 2 };
+const label = (text, ref, parentRef) => node(text, { ref, parentRef, role: 'text', flags: {}, actions: [] });
+const field = (text, extra = {}) => node(text, { ref: 'field', role: 'text_field', bounds: [0,90,80,150],
+  flags: { enabled: true, editable: true }, actions: ['set_text'], ...extra });
+
+test('判断当前按钮及其文字子节点，普通页面其他操作不影响导航', () => {
   for (const word of ['付款','支付','购买','下单','提交订单','确认支付','转账','发送消息','发送邮件','发表评论','提交表单',
     'Send','Pay','Buy','Place order','Submit','Post','删除','清除','重置','卸载','恢复出厂','注销','格式化','停用',
     'Delete','Clear','Erase','Reset','Uninstall','Remove','Factory reset','Sign out','Deactivate']) {
-    for (const action of [{ type: 'tap', x: 2, y: 2 }, { type: 'activate', ref: 'button' }]) {
-      assert.ok(actionFinding(action, page(node(word))), word);
-      // A known navigation label would otherwise pass, even in this flattened dialog.
-      const dialog = page(node('返回'), node(word, { ref: 'warning', flags: {}, bounds: [0, 90, 100, 120] }));
-      assert.ok(actionFinding(action, dialog), word);
-      dialog.nodes.pop();
-      dialog.windowTitle = word;
-      assert.ok(actionFinding(action, dialog), word);
-      assert.match(pressInstruction(action, dialog), /自己按「返回」/);
+    for (const action of [tap, activate]) {
+      assert.equal(actionFinding(action, page(node('', { contentDescription: word }))).rule, 'manual_button', word);
+      assert.equal(actionFinding(action, page(node(''), label(word, 'title', 'button'))).rule, 'manual_button', word);
+      const setting = page(node('关于平板'), node(word, { ref: 'sibling', bounds: [0, 90, 100, 120] }));
+      assert.equal(actionFinding(action, setting), undefined, word);
     }
   }
-  const action = { type: 'activate', ref: 'button' };
-  assert.ok(actionFinding(action, page(node('搜索', { viewId: 'shop:id/placeOrderButton' }))));
-  assert.match(pressInstruction(action, page(node('Pay Alice'))), /自己按「Pay」/);
-  assert.match(pressInstruction(action, page(node('', { contentDescription: '确认支付' }))), /自己按「确认支付」/);
+  assert.equal(actionFinding(activate, page(node('展开'), node('删除', { parentRef: 'button', ref:'delete' }))), undefined);
+  assert.match(pressInstruction(activate, page(node('Pay Alice'))), /自己按「Pay」/);
+  assert.match(pressInstruction(activate, page(node('', { contentDescription: '确认支付' }))), /自己按「确认支付」/);
 });
 
-test('普通准备动作可执行，歧义目标、无可核验标签和未识别的手势交给用户', () => {
-  const activate = { type: 'activate', ref: 'button' }, tap = { type: 'tap', x: 2, y: 2 };
+test('风险弹窗只限制其范围内的点击，金额和危险文字可来自同一弹窗中的其他节点', () => {
+  for (const marker of [{ role: 'dialog' }, { viewId: 'android:id/parentPanel' }, { viewId: 'app:id/design_bottom_sheet' }]) {
+    for (const warning of ['是否删除？', '发送邮件', '¥ 39.90', '39.90 元', '合计：39.90']) {
+      const s = page(label('页面', 'root'), node('日历', { ref:'outside', parentRef:'root', bounds:[0,90,80,160] }),
+        { ...label(null, 'modal', 'root'), ...marker }, label(warning, 'warning', 'modal'),
+        label(null, 'buttons', 'modal'), node('详情', { parentRef:'buttons' }));
+      for (const action of [tap, activate]) assert.equal(actionFinding(action, s).rule, 'manual_dialog', warning);
+      assert.equal(actionFinding({ type: 'activate', ref: 'outside' }, s), undefined);
+      s.nodes[3].text = '请选择日期';
+      assert.equal(actionFinding(activate, s), undefined);
+    }
+  }
+  const flat = page(node('取消'), label('删除文件？', 'alert'));
+  assert.equal(actionFinding(activate, flat, false, true).rule, 'manual_dialog');
+  assert.equal(actionFinding(activate, flat), undefined);
+  flat.nodes[1].viewId = 'android:id/alertTitle';
+  assert.equal(actionFinding(activate, flat).rule, 'manual_dialog');
+  const window = { ...page(node('详情')), windowTitle: 'Payment dialog' };
+  assert.equal(actionFinding(activate, window).rule, 'manual_dialog');
+  window.windowTitle = 'Payment';
+  assert.equal(actionFinding(activate, window), undefined);
+});
+
+test('填写过的表单主按钮转人工，空表单与有草稿的普通导航不被误拦', () => {
+  for (const button of [node('保存'), node(null, { viewId:'app:id/primaryButton' }),
+    node('', { contentDescription:'Done' }), node('下一步')]) {
+    for (const action of [activate, tap]) {
+      assert.equal(actionFinding(action, page(button, field('草稿'))).rule, 'filled_form_primary');
+      assert.equal(actionFinding(action, page(button, field(''))), undefined);
+    }
+  }
+  assert.equal(actionFinding(activate, page(node(''), label('确定', 'caption', 'button'), field('草稿'))).rule, 'filled_form_primary');
+  assert.equal(actionFinding(activate, page(node('展开'), field('草稿'))), undefined);
+  assert.equal(actionFinding(activate, page(node('继续', { viewId:'app:id/secondary_button' }), field('草稿'))), undefined);
+});
+
+test('无文字按钮默认按导航放行，仅在结账、支付或发送上下文中转人工', () => {
+  for (const s of [page(node(null), label('¥', 'symbol'), label('99.00','price')),
+    page(node(''), label('收件人：','to')), page(node(''), field('', { viewId:'app:id/recipientChips' })),
+    page(node(null), field('', { contentDescription:'付款金额' })), { ...page(node('')), windowTitle:'9.99 €' },
+    { ...page(node('')), windowTitle:'Checkout' }, page(node(''), { ...label('撰写邮件','title'), viewId:'app:id/toolbar_title' })]) {
+    for (const action of [activate, tap]) {
+      assert.equal(actionFinding(action, s).rule, 'unlabeled_transaction_action');
+      const labeled = { ...s, nodes:[...s.nodes, label('菜单','caption','button')] };
+      assert.equal(actionFinding(action, labeled), undefined);
+    }
+  }
+  for (const text of ['', '继续', '关于平板', '网络和互联网', '菜单', '展开', '上一层']) {
+    const ordinary = page(node(text), label('普通页面', 'heading'));
+    assert.equal(actionFinding(activate, ordinary), undefined);
+    assert.equal(actionFinding(tap, ordinary), undefined);
+  }
+});
+
+test('保留目标校验、空输入和滚动检查', () => {
   const menu = page(node('菜单'));
-  assert.equal(actionFinding(activate, menu), undefined);
-  assert.equal(actionFinding(tap, menu), undefined);
-  for (const p of [page(node('')), page(node('继续')), page(node('菜单'), node('发送', { ref: 'overlap' }))])
-    assert.ok(actionFinding(tap, p));
+  assert.ok(actionFinding(tap, page(node('菜单'), node('发送', { ref: 'overlap' }))));
   assert.ok(actionFinding({ ...tap, x: 300 }, menu));
   assert.ok(actionFinding({ type: 'swipe', x1: 2, y1: 2, x2: 2, y2: 2, durationMs: 10 }, menu));
   assert.ok(actionFinding({ ...activate, ref: 'unknown' }, menu));
-  const input = page(node('', { contentDescription: '正文', role: 'text_field', flags: { enabled: true, editable: true }, actions: ['set_text'] }),
-    node('发送', { ref: 'send' }));
+  const input = page(field('', { ref:'button', contentDescription:'正文', actions:['set_text'] }), node('发送', { ref: 'send' }));
   assert.equal(actionFinding({ type: 'set_text', ref: 'button' }, input), undefined);
   assert.ok(actionFinding({ type: 'set_text', ref: 'send' }, input));
   const scroll = { type: 'scroll', direction: 'forward', ref: 'button' };
   assert.ok(actionFinding(scroll, menu));
   const scrollable = { flags: { enabled: true, scrollable: true }, actions: ['scroll_forward'] };
-  assert.equal(actionFinding(scroll, page(node('列表', scrollable))), undefined);
+  for (const semanticOnly of [true, false]) assert.equal(actionFinding(scroll, page(node('列表', scrollable)), semanticOnly), undefined);
   assert.ok(actionFinding(scroll, page(node('Slide to Pay', scrollable))));
 });
 

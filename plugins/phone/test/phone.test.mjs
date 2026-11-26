@@ -30,7 +30,7 @@ async function fixture(t, activation = { confirmed: true }, initial = ctx) {
   }
   const events = [], log = [];
   const device = { nodeId: dedicated, life: new AbortController(), state: 'ready', starts: 0, stops: 0, captures: 0,
-    signature: 'initial', async privateScreenSource() { return false; }, async resetDesktop(guard) { guard(); }, async start() { this.starts++; }, async stop() { this.stops++; },
+    signature: 'initial', async screenContext() { return {}; }, async resetDesktop(guard) { guard(); }, async start() { this.starts++; }, async stop() { this.stops++; },
     async frameSignature(check) { check(); this.captures++; return this.signature; },
     async privateScreenshot(check) { check(); this.captures++; return { width: 1280, height: 800,
       nativeWidth: 2560, nativeHeight: 1600, base64: 'frame-data', signature: this.signature, format: 'jpeg' }; },
@@ -752,6 +752,71 @@ test('顶层操作工具内部派发、过滤并释放，独占和核心工具�
   assert.equal(calls.length, 3);
 });
 
+test('phone-e2e-14 桌面预测的设置图标 → 设置列表滚动 → 关于平板 → 读取安卓版本', async t => {
+  const f = await fixture(t), launcher = 'com.google.android.apps.nexuslauncher';
+  // Node n51 is the actual observe result from phone-e2e-14. Other pages model the Pixel Settings list.
+  const icon = { ref:'n51', parentRef:'n46', role:'button', text:'设置', contentDescription:'预测的应用：设置', viewId:null,
+    bounds:[1909,1398,2041,1538], flags:{ clickable:true, editable:false, scrollable:false, enabled:true, focused:false },
+    actions:['activate','long_press','focus'] };
+  const home = snapshot('', launcher);
+  home.nodes = [{ ref:'wallpaper', role:'node', bounds:[0,0,2560,1600], flags:{ enabled:true } },
+    { ref:'n46', parentRef:'n40', role:'node', text:null, contentDescription:null, viewId:null, bounds:[1029,1398,2260,1538],
+      flags:{ clickable:false, editable:false, scrollable:false, enabled:true, focused:false }, actions:[] }, icon];
+  const settings = snapshot('设置');
+  const list = { ref:'list', role:'list', bounds:[0,0,1400,1600], flags:{ enabled:true, scrollable:true }, actions:['scroll_forward'] };
+  settings.nodes.push(list);
+  const scrolled = { ...settings, snapshotId:randomUUID(), nodes:[...settings.nodes,
+    { ...icon, ref:'about', parentRef:'list', text:null, contentDescription:null, bounds:[40,860,1000,1010] },
+    { ref:'title', parentRef:'about', role:'text', text:'关于平板', flags:{ enabled:true }, bounds:[50,870,680,980] },
+    { ...icon, ref:'reset', parentRef:'list', text:'重置选项', contentDescription:null, bounds:[40,1010,1000,1160] }] };
+  const about = snapshot('关于平板');
+  about.nodes.push({ ref:'version', role:'text', text:'Android 版本', bounds:[60,400,460,450], flags:{} },
+    { ref:'value', role:'text', text:'15', bounds:[60,450,460,500], flags:{} });
+  const pages = [home, settings, scrolled, about];
+  const sent = [];
+  f.phone.rpc = async (method, p) => {
+    assert.equal(method, 'node.invoke');
+    assert.equal(p.nodeId, dedicated);
+    if (p.command === 'mobile.ui.observe') return { ok:true, payload:{ payload:pages[sent.length] } };
+    assert.equal(p.command, 'mobile.ui.act');
+    assert.equal(p.params.snapshotId, pages[sent.length].snapshotId);
+    sent.push(p.params.action);
+    return { ok:true, payload:{ payload:{ code:'completed' } } };
+  };
+  const tool = tabletTool(ctx, b => handleLocal(f.phone, b, () => {}));
+  let result = await tool.execute('home', { action:'observe' });
+  assert.ok(result.content.every(item => item.type === 'text'));
+  const actions = [{ type:'activate', ref:'n51' }, { type:'scroll', ref:'list', direction:'forward' }, { type:'activate', ref:'about' }];
+  let current = result.details;
+  for (const action of actions) {
+    result = await tool.execute(action.ref, { action:'act',confirmed:true,snapshotId:current.snapshotId,mobileAction:action });
+    current = result.details.snapshot;
+    assert.equal(f.phone.task.owner, 'agent');
+  }
+  assert.equal(current.package, 'com.android.settings');
+  assert.deepEqual(current.nodes.slice(-2).map(n => n.text), ['Android 版本','15']);
+  assert.deepEqual(sent, actions);
+  assert.ok(!f.events.some(e => e.kind === 'action_required'));
+});
+
+test('原生弹窗金额、填写后的主按钮和收件人页面的无标签按钮都在节点派发前交接', async t => {
+  for (const kind of ['dialog','form','compose']) {
+    const f = await fixture(t), s = snapshot(kind === 'dialog' ? '取消' : kind === 'form' ? '完成' : '');
+    const value = kind === 'dialog' ? '¥ 99.00' : kind === 'form' ? '未交付的草稿' : '收件人：';
+    s.nodes.push({ ref:'other', text:value, role:kind === 'form' ? 'text_field' : 'text', bounds:[0,120,100,160],
+      flags:{ enabled:true, editable:kind === 'form' } });
+    f.device.screenContext = async () => ({ dialogWindow:kind === 'dialog' });
+    const commands = [];
+    f.phone.rpc = async (_method, p) => { commands.push(p.command); return { ok:true, payload:{ payload:s } }; };
+    const seen = await f.operate();
+    await assert.rejects(f.operate({action:'act',snapshotId:seen.details.snapshotId,confirmed:true,mobileAction:{type:'activate',ref:'n1'}}), /自己按/);
+    assert.deepEqual(commands, ['mobile.ui.observe']);
+    assert.equal(f.phone.task.intervention.reason, 'review');
+    assert.equal(f.phone.task.owner, 'waiting_user');
+    assert.ok(!JSON.stringify(f.events).includes(value));
+  }
+});
+
 test('phone-e2e-11 桌面日历的登录提示允许原任务观察和面板看屏', async t => {
   const f = await fixture(t);
   const app = 'com.google.android.apps.nexuslauncher', home = snapshot('', app);
@@ -777,7 +842,7 @@ test('phone-e2e-11 桌面日历的登录提示允许原任务观察和面板看�
   assert.equal(f.phone.frame, undefined);
   assert.equal(f.phone.observation, undefined);
 
-  f.device.privateScreenSource = async () => 'notification_window';
+  f.device.screenContext = async () => ({ privateSource: 'notification_window' });
   await assert.rejects(f.operate(), /独占/);
   assert.equal(f.phone.task.intervention.reason, 'verification_code');
 });
@@ -847,7 +912,7 @@ test('模型、面板、主动接管、动作与桌面停看的诊断仅含固�
       await f.operate();
       await assert.rejects(f.operate({ action: 'act', snapshotId: page.snapshotId, confirmed: true,
         mobileAction: { type: 'activate', ref: n.ref } }), /自己按/);
-      expected = ['manual_button_or_dialog','button',n.bounds];
+      expected = ['manual_button','button',n.bounds];
     }
     const message = log.mock.calls.at(-1).arguments[0];
     assert.match(message, /^\[vivic-phone\] /);
@@ -998,7 +1063,7 @@ test('疑似码、短信应用和通知栏同时关闭模型内容与普通面�
       const rpc = async () => ({ ok: true, payload: { payload: s } });
       const g = gatewayFixture(f, rpc);
       f.phone.rpc = rpc;
-      f.device.privateScreenSource = async (pkg, guard) => { guard(); assert.equal(pkg, app); return privateSource && 'sms_handler'; };
+      f.device.screenContext = async (pkg, guard) => { guard(); assert.equal(pkg, app); return { privateSource: privateSource && 'sms_handler' }; };
       if (path === 'model') await assert.rejects(f.operate(), /独占/);
       else assert.ok((await g.rpc('frame')).error);
       assert.equal(f.phone.task.intervention.reason, 'verification_code');
@@ -1234,7 +1299,7 @@ test('缓存帧和最后截图在同像素通知浮层出现后也转入独占',
     const f = await fixture(t), g = gatewayFixture(f);
     await f.observe();
     assert.ok(f.phone.frame);
-    f.device.privateScreenSource = async () => 'notification_window';
+    f.device.screenContext = async () => ({ privateSource: 'notification_window' });
     if (path === 'panel') assert.match((await g.rpc('frame')).error, /独占/);
     else {
       f.task({ action: 'progress', completed: 2, current: '已检查' });
