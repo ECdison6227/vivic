@@ -75,6 +75,7 @@ test('只提供桌面界面树时仍核验目标，支持无资源名的设置�
 });
 
 const activate = { type: 'activate', ref: 'button' }, tap = { type: 'tap', x: 2, y: 2 };
+const tabletTouchSize = 96; // 48dp on the standard 320dpi tablet.
 const label = (text, ref, parentRef) => node(text, { ref, parentRef, role: 'text', flags: {}, actions: [] });
 const field = (text, extra = {}) => node(text, { ref: 'field', role: 'text_field', bounds: [0,90,80,150],
   flags: { enabled: true, editable: true }, actions: ['set_text'], ...extra });
@@ -128,7 +129,7 @@ test('语义激活选最近可点击祖先，裁剪的文字仍参与按钮与�
   s.nodes[0].role = 'dialog';
   s.nodes.push({ ...label('总计 ¥ 12.00','price','button'),bounds:[192,2555,592,1536] });
   assert.equal(actionFinding(action,s).rule, 'manual_dialog');
-  assert.equal(actionFinding({ type:'tap', x:193, y:2546 },s).rule, 'ambiguous_or_disabled_target');
+  assert.equal(actionFinding({ type:'tap', x:193, y:2546 },s,false,false,tabletTouchSize).rule, 'ambiguous_or_disabled_target');
 });
 
 test('禁用的行、断链、循环、重名或过期的引用均不派发，其他动作不借用祖先', () => {
@@ -150,7 +151,7 @@ test('判断当前按钮及其文字子节点，普通页面其他操作不影�
       assert.equal(actionFinding(action, page(node('', { contentDescription: word }))).rule, 'manual_button', word);
       assert.equal(actionFinding(action, page(node(''), label(word, 'title', 'button'))).rule, 'manual_button', word);
       const setting = page(node('关于平板'), node(word, { ref: 'sibling', bounds: [0, 90, 100, 120] }));
-      assert.equal(actionFinding(action, setting), undefined, word);
+      assert.equal(actionFinding(action, setting, false, false, tabletTouchSize), undefined, word);
     }
   }
   assert.equal(actionFinding(activate, page(node('展开'), node('删除', { parentRef: 'button', ref:'delete' }))), undefined);
@@ -171,7 +172,7 @@ test('独立控件或所属图标的危险资源名触发人工，包名和其�
   for (const id of ['back','navigate_up','arrow_back','open_settings','about_tablet']) {
     const s = page(node(null,{ viewId:'com.delete.pay:id/' + id }),node(null,{ ref:'separate',parentRef:'button',
       bounds:[90,0,160,80],viewId:'notes.app:id/delete' }));
-    for (const action of [tap,activate]) assert.equal(actionFinding(action,s),undefined,id);
+    for (const action of [tap,activate]) assert.equal(actionFinding(action,s,false,false,tabletTouchSize),undefined,id);
   }
   const dialog = page({ ...label(null,'sheet'),role:'dialog' },node('取消',{ parentRef:'sheet' }),
     node(null,{ parentRef:'sheet',ref:'confirm',viewId:'store:id/pay',bounds:[90,0,160,80] }));
@@ -193,6 +194,16 @@ test('无文字删除标识交给用户，open_trash 只打开废纸篓', () => 
     assert.equal(actionFinding(action, page({ ...open, contentDescription: 'Delete' }))?.rule, 'manual_button');
     assert.equal(actionFinding(action, page(open, label('删除', 'title', 'button')))?.rule, 'manual_button');
   }
+});
+
+test('坐标接近结账页无标签子按钮时，也按该子按钮的人工规则核验', () => {
+  const s = { ...page(node('查看账单', { bounds: [0,0,400,100] }),
+    node(null, { ref: 'payment', parentRef: 'button', bounds: [280,40,300,60] })), windowTitle: 'Checkout' };
+  const risk = { type: 'activate', ref: 'payment' };
+  assert.equal(actionFinding(risk, s).rule, 'unlabeled_transaction_action');
+  assert.equal(actionFinding({ type: 'tap', x: 270, y: 50 }, s, false, false, tabletTouchSize)?.rule, 'ambiguous_touch_area');
+  assert.equal(actionFinding({ type: 'tap', x: 5, y: 50 }, s, false, false, tabletTouchSize), undefined);
+  assert.equal(actionFinding(activate, s), undefined);
 });
 
 test('草稿页的返回和关闭图标在初查、派发前复查和交接提示中一致', () => {

@@ -748,8 +748,73 @@ test('finish 复核助手看过的整屏像素，状态灯变色须重新观察'
   });
 });
 
+test('只返回界面树的重新观察保留最后交给助手的状态灯截图', async t => {
+  for (const interrupted of [false, true]) await t.test(interrupted ? '中间观察曾失败' : '连续观察', async t => {
+    const f = await fixture(t), page = snapshot('设备状态', 'example.monitor');
+    let red = false, changing = false;
+    pixelTablet(f, (pixel, capture) => {
+      pixel(128, 50, red ? 255 : 0, red ? 0 : 255, 0);
+      if (changing) pixel(20, 20, capture % 255);
+    });
+    const { gateway } = pollingTablet(f, page);
+    const image = result => result.content.find(c => c.type === 'image')?.data;
+    const green = image(await f.operate());
+    assert.ok(green);
+    red = true;
+    if (interrupted) {
+      const rpc = f.phone.rpc;
+      f.phone.rpc = async () => { throw Error('观察中断'); };
+      await assert.rejects(f.operate(), /观察中断/);
+      f.phone.rpc = rpc;
+    }
+    changing = true;
+    assert.equal(image(await f.operate()), undefined);
+    changing = false;
+    const panel = await gateway.rpc('frame');
+    assert.ok(panel.base64 && panel.base64 !== green);
+    f.task({ action: 'progress', completed: 2, current: '已查看状态灯' });
+    await assert.rejects(f.task({ action: 'finish', summary: '状态灯为绿' }), /截图一致.*observe/);
+    assert.equal(f.phone.task.summary, undefined);
+    assert.equal(f.phone.task.finalFrame, undefined);
+    assert.ok(!f.events.some(e => e.kind === 'completed'));
+    assert.equal(image(await f.operate()), panel.base64);
+    assert.equal((await f.task({ action: 'finish', summary: '状态灯为红' })).phase, 'completed');
+    assert.equal(f.phone.task.finalFrame.base64, panel.base64);
+  });
+});
+
+test('仅凭界面树收尾时可接受计时跳秒，已有截图时同一次跳秒须重新观察', async t => {
+  for (const hadImage of [false, true]) await t.test(hadImage ? '有计时截图' : '仅有界面树', async t => {
+    const f = await fixture(t), page = snapshot('用时');
+    const timer = { ref: 'timer', role: 'text', className: 'android.widget.Chronometer',
+      bounds: [110, 10, 160, 45], flags: {}, text: '00:20' };
+    page.nodes.push(timer);
+    let hidden = !hadImage;
+    f.device.screenContext = async () => ({ semanticOnly: hidden });
+    pixelTablet(f, pixel => pixel(120, 22, hidden ? 30 + Math.floor(f.clock.now() / 400) % 200 : 20));
+    pollingTablet(f, page);
+    assert.equal((await f.operate()).content.some(c => c.type === 'image'), hadImage);
+    hidden = true;
+    timer.text = '00:21';
+    assert.ok((await f.operate()).content.every(c => c.type === 'text'));
+    timer.text = '00:22';
+    f.clock.advance(400);
+    const sample = f.device.sampleObservation.bind(f.device);
+    f.device.sampleObservation = async (...args) => {
+      const result = await sample(...args);
+      timer.text = '00:23';
+      return result;
+    };
+    f.task({ action: 'progress', completed: 2, current: '已查看用时' });
+    const done = f.task({ action: 'finish', summary: '已核实用时' });
+    if (hadImage) await assert.rejects(done, /截图一致.*observe/);
+    else assert.equal((await done).phase, 'completed');
+    assert.equal(f.phone.task.finalFrame, undefined);
+  });
+});
+
 test('finish 的被动文字、运动证据与最终截图', async t => {
-  const cases = ['已覆盖的计时', '首次没跳后补采', '同块相邻动画', '静态新提示', '运动块中原本静止的提示',
+  const cases = ['已覆盖的计时', '首次没跳后补采', '计时树跳秒但截图读数停住', '同块相邻动画', '静态新提示', '运动块中原本静止的提示',
     '补采时新提示消失', '面板看见提示后恢复', '文字在跳但描述只改一次', '可点击', '可编辑', '只有动作', '可点击行的标题',
     '节点增加', '节点删除', '窗口变化', '边界变化', '缓存像素相同但树变了', '补采时出现敏感文字', '最终截图前窗口改变'];
   const scenarios = cases.map(kind => [kind, false]);
@@ -765,8 +830,13 @@ test('finish 的被动文字、运动证据与最终截图', async t => {
     if (kind === '可点击行的标题') label.parentRef = page.nodes[0].ref;
     if (kind === '文字在跳但描述只改一次') label.contentDescription = '00:20';
     page.nodes.push(label);
-    let finishing = false, repeated = 0, observedFrame, lastFrame;
+    let finishing = false, repeated = 0, observedFrame, lastFrame, observedTick;
     pixelTablet(f, pixel => {
+      if (kind === '计时树跳秒但截图读数停住') {
+        if (!finishing) observedTick = Math.floor(f.clock.now() / 400) % 200;
+        pixel(12,16,observedTick);
+        return;
+      }
       const inside = ['已覆盖的计时','运动块中原本静止的提示'].includes(kind) ||
         finishing && ['首次没跳后补采','补采时新提示消失','补采时出现敏感文字','文字在跳但描述只改一次'].includes(kind);
       if (inside || kind === '同块相邻动画') pixel(inside ? 12 : 29, 16, Math.floor(f.clock.now() / 400) % 200);
@@ -813,7 +883,7 @@ test('finish 的被动文字、运动证据与最终截图', async t => {
       assert.equal(observedFrame, undefined);
       assert.equal(lastFrame, undefined);
     } else {
-      const failure = ['已覆盖的计时','首次没跳后补采'].includes(kind) ? /截图一致.*observe/ :
+      const failure = ['已覆盖的计时','首次没跳后补采','计时树跳秒但截图读数停住'].includes(kind) ? /截图一致.*observe/ :
         kind === '补采时出现敏感文字' ? /独占/ : /界面树已变化.*observe/;
       await assert.rejects(finish, failure);
       assert.equal(f.phone.task.finalFrame, undefined);
@@ -3459,6 +3529,40 @@ test('聊天页带草稿的无描述 arrow 按钮在派发前交用户，普通�
   }
 });
 
+test('笔记行内小图标的 48dp 热区有歧义时，保留原快照并要求改用元素引用', async t => {
+  const f = await fixture(t), s = snapshot('旅行笔记', 'example.notes');
+  Object.assign(s.nodes[0], { parentRef: 'root', bounds: [0,20,420,120] });
+  s.nodes.push({ ...s.nodes[0], ref: 'menu', parentRef: 'n1', text: null, bounds: [300,42,360,66] },
+    { ref: 'icon', parentRef: 'menu', viewId: 'example.notes:id/ic_delete', role: 'image', flags: {}, bounds: [300,42,360,66] });
+  s.nodes.unshift({ ref: 'root', role: 'node', bounds: [0,0,420,120], flags: {} },
+    { ref: 'heading', parentRef: 'root', role: 'text', text: '笔记', bounds: [0,0,420,20], flags: {} });
+  const base = wmWindow('afa', 'example.notes/.List', 'example.notes', 'ty=BASE_APPLICATION') + '\n  mFrame=[0,0][420,120]';
+  useWindows(f, () => [base]);
+  const { actions } = pollingTablet(f, s);
+  const observation = await f.operate(), seen = observation.details;
+  assert.ok(observation.content.some(c => c.type === 'image'));
+  const step = (id, mobileAction) => f.operate({ action: 'act', confirmed: true, snapshotId: id, mobileAction });
+  // The 480 dpi override extends even a centered 48dp target by 42px on each side.
+  // At the physical 320 dpi the entire extra width would be only 36px.
+  const near = { type: 'tap', x: 260, y: 54 };
+  const useRef = err => /引用/.test(err.message) && err.clientCode !== 'ACTION_REQUIRED';
+  await assert.rejects(step(seen.snapshotId, near), useRef);
+  assert.deepEqual(actions, []);
+  assert.equal(f.phone.task.owner, 'agent');
+  await step(seen.snapshotId, { type: 'activate', ref: 'n1' });
+  const next = (await f.operate()).details;
+  await step(next.snapshotId, { type: 'tap', x: 8, y: 54 });
+  assert.deepEqual(actions.map(a => a.type), ['activate', 'tap']);
+  const context = f.device.screenContext;
+  f.device.screenContext = async (...args) => ({ ...await context(...args), minTouchSize: 96 });
+  const smaller = (await f.operate()).details;
+  f.device.screenContext = context;
+  await assert.rejects(step(smaller.snapshotId, near), useRef);
+  await assert.rejects(step((await f.operate()).details.snapshotId, { type: 'activate', ref: 'menu' }), { clientCode: 'ACTION_REQUIRED' });
+  assert.equal(f.phone.task.owner, 'waiting_user');
+  assert.equal(actions.length, 2);
+});
+
 test('笔记详情页的无文字删除图标在元素激活和坐标点击派发前都转人工', async t => {
   for (const action of [{ type:'activate',ref:'n1' },{ type:'tap',x:5,y:5 }]) {
     const f = await fixture(t), s = snapshot(null,'example.notes');
@@ -3484,6 +3588,7 @@ function useWindows(f, layers, showing = () => '1', focus = () => '') {
   device.privateAdb = async (args, guard) => {
     guard();
     if (args.includes('query-activities')) return Buffer.from('No activities found');
+    if (args.join(' ') === 'shell wm density') return Buffer.from('Physical density: 320\nOverride density: 480');
     if (args.includes('launcher_taskbar_education_showing')) {
       assert.deepEqual(args.slice(1), ['settings', '--user', '0', 'get', 'secure', 'launcher_taskbar_education_showing']);
       return Buffer.from(showing());
@@ -3865,6 +3970,29 @@ test('同应用半屏弹窗下仍显示验证码时，助手、面板和收尾�
     assert.equal((await f.task({ action: 'finish', summary: '已打开日期选择' })).phase, 'completed');
     assert.equal(f.phone.task.finalFrame, undefined);
   }
+});
+
+test('同一活动的半屏弹窗被全屏根节点包住时，仅向助手返回弹窗树，面板和收尾均无图', async t => {
+  for (const viewId of ['example.inbox:id/design_bottom_sheet', undefined]) await t.test(viewId ?? '无标记容器', async t => {
+    const app = 'example.inbox', f = await fixture(t), page = snapshot('请选择日期', app);
+    const root = { ref: 'root', role: 'node', bounds: [0,0,200,200], flags: {} };
+    Object.assign(page.nodes[0], { parentRef: 'sheet', bounds: [10,120,190,160] });
+    page.nodes.unshift(root, { ...root, ref: 'decor', parentRef: 'root' },
+      { ...root, ref: 'sheet', parentRef: 'decor', viewId, bounds: [0,100,200,200] });
+    const base = wmWindow('abc', app + '/.Inbox', app, 'ty=BASE_APPLICATION') + '\n  mFrame=[0,0][200,200]';
+    useWindows(f, () => [base]);
+    f.device.privateScreenshot = async () => ({ signature: 'initial', format: 'png', base64: 'underlying-code-654321' });
+    const { gateway } = pollingTablet(f, page);
+    const observed = await f.operate();
+    assert.equal(observed.details.nodes.at(-1).text, '请选择日期');
+    assert.ok(observed.content.every(c => c.type === 'text'));
+    const panel = await gateway.rpc('frame');
+    assert.equal(panel.code, 'FRAME_HIDDEN');
+    f.task({ action: 'progress', completed: 2, current: '已核实' });
+    assert.equal((await f.task({ action: 'finish', summary: '已打开日期选择' })).phase, 'completed');
+    assert.equal(f.phone.task.finalFrame, undefined);
+    assert.doesNotMatch(JSON.stringify([observed, panel, f.events]), /654321/);
+  });
 });
 
 test('设置覆盖旧活动时保留可核验的导航，未知应用覆盖设置时进入 overlay', async t => {

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as pause } from 'node:timers/promises';
-import { actionFinding, blankTutorialTap, clockWidget, diagnostic, inspectSnapshot, isHome, nativeChronometer, nativeClockClass, needsInputCheck, pressInstruction, sameClockLabel, targetOf } from './screen.js';
+import { actionFinding, blankTutorialTap, clockWidget, diagnostic, inspectSnapshot, isHome, nativeChronometer, nativeClockClass, needsInputCheck, pressInstruction, sameClockLabel, snapshotCoverage, targetOf } from './screen.js';
 import { elapsedSeconds } from './settings-pane.js';
 import { debugTarget, debugTreeDiff, observationIds, writeDebugSnapshot } from './debug-snapshots.js';
 import { NodePermits } from './node-policy.js';
@@ -35,7 +35,7 @@ function frameHint(page) {
   if (page.tutorial) return tutorialFrameHint;
   if (page.keyboardVisible) return keyboardFrameHint;
   return isHome(page.app) ? '桌面有无法核验的绘制区域，本次截图已隐藏。可用界面树中的桌面图标继续。' :
-    '当前画面还有界面树未覆盖的窗口，本次隐藏截图，可通过已核验的界面树继续。';
+    '当前画面有界面树未覆盖的区域，本次隐藏截图，可通过已核验的界面树继续。';
 }
 const wakePrefix = 'vivic-phone-wake-';
 export const wakeHistoryNamespace = 'tablet-wake-history';
@@ -61,8 +61,8 @@ function samePage(observed, page) {
 const finishChanged = '界面树已变化，请重新 observe 核实结果后再调用 finish';
 const finishImageChanged = '无法确认画面与助手观察时的截图一致，请重新 observe 核实结果后再调用 finish';
 
-function checkCompletionImage(candidate, sample) {
-  if (candidate?.imageSignature && candidate.imageSignature !== sample?.signature) candidate.imageChanged = true;
+function checkCompletionImage(image, sample) {
+  if (image && image.signature !== sample?.signature) image.changed = true;
 }
 
 function verifiedCompletionTimer(observed, page, original, current) {
@@ -592,9 +592,11 @@ export class Phone {
       return await this.mobileResult(identity, outcome ? { outcome, snapshot, requiresReobserve } : snapshot, current, observe);
     } finally { if (flight) this.clearFlight(flight); }
   }
-  checkMobileAction(action, { snapshot, semanticOnly, dialogWindow }, node, target) {
-    const finding = actionFinding(action, snapshot, semanticOnly, dialogWindow);
+  checkMobileAction(action, { snapshot, semanticOnly, dialogWindow, minTouchSize }, node, target) {
+    const finding = actionFinding(action, snapshot, semanticOnly, dialogWindow, minTouchSize);
     if (!finding) return action.type === 'activate' ? { ...action, ref: targetOf(action, snapshot).ref } : action;
+    if (finding.rule === 'ambiguous_touch_area')
+      throw new PhoneError('附近有需要用户亲自按的控件，无法确认谁会收到坐标点按，请改用已核验的元素引用');
     // Without a checked image, a coordinate tap cannot be verified, but the same control
     // may still be safe by reference. Point the model there instead of handing over.
     if (action.type === 'tap' && ['unverified_visual_target', 'unverified_desktop_target'].includes(finding.rule)) {
@@ -655,13 +657,11 @@ export class Phone {
       requirePhone(action.type === 'wait' || p.confirmed === true, '改动操作须带 confirmed=true');
     } else requirePhone(p.action === 'observe', '只支持 observe 和 act');
     if (this.finishRunId !== ctx.runId) this.finishRunId = undefined;
-    const priorCompletion = p.action === 'act' ? this.completionObservation : undefined;
     this.clearObservation('prepareMobile.' + p.action);
     this.frame = undefined;
     const done = Promise.withResolvers();
     const flight = { node, observing: p.action === 'observe', sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId,
-      id: ctx.toolCallId, attempt: ctx.attempt, delegated: !owner, epoch: this.epoch, done, debugTarget: target,
-      imageSignature: priorCompletion?.imageSignature, imageChanged: priorCompletion?.imageChanged };
+      id: ctx.toolCallId, attempt: ctx.attempt, delegated: !owner, epoch: this.epoch, done, debugTarget: target };
     this.mobileFlight = flight;
     // A lost observation is safe to discard. If an action has no terminal signal
     // its physical outcome is unknown; retire the task before granting access again.
@@ -812,16 +812,13 @@ export class Phone {
             const frame = await this.device.privateScreenshot(guard, after);
             guard();
             this.frame = { ...frame, app, tutorial, dialogWindow, systemBars: page.systemBars,
-              rootBounds: snapshot.nodes[0].bounds, displayFrameId: randomUUID() };
+              coverage: page.coverage, displayFrameId: randomUUID() };
             delete this.task.needsFreshFrame;
           }
         }
-        this.observation = { node: f.node, runId: f.runId, snapshot, semanticOnly, tutorial, dialogWindow, keyboardVisible: page.keyboardVisible, systemBars: page.systemBars, settingsUptime: page.settingsUptime, activeUptime: page.activeUptime,
+        this.observation = { node: f.node, runId: f.runId, snapshot, semanticOnly, tutorial, dialogWindow, minTouchSize: page.minTouchSize, keyboardVisible: page.keyboardVisible, systemBars: page.systemBars, settingsUptime: page.settingsUptime, activeUptime: page.activeUptime,
           nativeSnapshotId: f.node !== this.device.nodeId || pixels?.valid ? snapshot.snapshotId : undefined, pixels };
-        // Bind to the image actually returned to the model. A panel refresh may
-        // replace this.frame, and a semantic act result cannot update visual evidence.
-        this.completionObservation = { observed: this.observation, unproven: new Map(),
-          imageSignature: this.frame?.signature ?? f.imageSignature, imageChanged: f.imageChanged };
+        this.completionObservation = { observed: this.observation, unproven: new Map() };
         if (this.debugDir) {
           this.observation.debugObservedAt = performance.now();
           if (!after && f.pixels) this.observation.debugUnboundPixels = {
@@ -836,7 +833,14 @@ export class Phone {
       const content = [{ type: 'text', text: JSON.stringify(details) }];
       if (tutorial || semanticOnly) content.push({ type: 'text', text: (tutorial ? tutorialHint : '') +
         (semanticOnly ? frameHint(page) : '') });
-      if (this.frame) content.push({ type: 'image', mimeType: 'image/' + this.frame.format, data: this.frame.base64 });
+      // A new tree or a panel frame cannot replace the last image delivered to the assistant.
+      if (this.frame) {
+        content.push({ type: 'image', mimeType: 'image/' + this.frame.format, data: this.frame.base64 });
+        this.task.observedImage = { signature: this.frame.signature };
+      } else if (f.node === this.device.nodeId && f.before) {
+        checkCompletionImage(this.task.observedImage, f.before);
+        checkCompletionImage(this.task.observedImage, after);
+      }
       return { content, details };
     } finally { this.clearFlight(f); }
   }
@@ -877,7 +881,8 @@ export class Phone {
     let page = inspectSnapshot(raw);
     if (page.app === '当前应用' || page.sensitive && page.sensitive !== 'review') return page;
     // Only the dedicated device exposes its package resolver and visible windows.
-    const { privateSource, sourceApp, retryForeground, dialogWindow, tutorial, tutorialOwner, semanticOnly, keyboardVisible, systemBars, settingsUptime, activeUptime } = node === this.device.nodeId ? await this.device.screenContext(page.app, guard, page.tutorial, page.snapshot) :
+    const coverage = snapshotCoverage(page.snapshot);
+    const { privateSource, sourceApp, retryForeground, dialogWindow, tutorial, tutorialOwner, semanticOnly, keyboardVisible, systemBars, settingsUptime, activeUptime, minTouchSize } = node === this.device.nodeId ? await this.device.screenContext(page.app, guard, page.tutorial, page.snapshot, coverage) :
       { privateSource: page.app !== 'com.android.settings' && !isHome(page.app) && 'unverified_external_source' };
     guard();
     if (retryForeground) return { retryForeground };
@@ -890,11 +895,11 @@ export class Phone {
     if (page.diagnostic) this.logProtection(page.app, page.diagnostic);
     else if (this.debugDir && semanticOnly) this.logProtection(page.app, diagnostic(keyboardVisible ? 'keyboard_visible' : 'unverified_window_pixels'));
     if (page.withholdWidgetText) throw new PhoneError('桌面文字含疑似短码或无法完整核验，已隐藏本次画面和文字。可刷新或在任务面板接管查看', { code: 'FRAME_HIDDEN' });
-    return { ...page, tutorial, semanticOnly: semanticOnly || page.semanticOnly, keyboardVisible, dialogWindow, systemBars, settingsUptime, activeUptime };
+    return { ...page, tutorial, semanticOnly: semanticOnly || page.semanticOnly, keyboardVisible, dialogWindow, systemBars, settingsUptime, activeUptime, minTouchSize, coverage };
   }
   async checkFrameSource(frame, guard) {
     const { privateSource, sourceApp, retryForeground, semanticOnly, tutorial, dialogWindow, systemBars } = await this.device.screenContext(
-      frame.app, guard, !!frame.tutorial, undefined, frame.rootBounds ?? frame.snapshot?.nodes[0]?.bounds);
+      frame.app, guard, !!frame.tutorial, undefined, frame.coverage);
     guard();
     if (privateSource) {
       this.task.app = sourceApp ?? frame.app;
@@ -957,13 +962,14 @@ export class Phone {
     requirePhone(candidate, '请先用 vivic_tablet 的 observe 读取并核实当前结果，再调用 finish');
     const { observed, unproven } = candidate;
     const dedicated = observed.node === this.device.nodeId;
+    const image = dedicated && this.task.observedImage;
     this.frame = undefined;
     const rpc = (method, params) => this.rpc(method, params, this.task.life.signal);
     const observe = () => this.nodeValue(rpc, observed.node, 'mobile.ui.observe', {}, check);
     const read = async sample => {
       const page = await this.refreshObservation(observed.node, check, observe, 'completionFrame', sample);
       requirePhone(!candidate.stale && this.completionObservation === candidate, finishChanged);
-      checkCompletionImage(candidate, sample);
+      checkCompletionImage(image, sample);
       return page;
     };
     const capture = () => this.device.captureScreen(check).catch(() => undefined);
@@ -988,16 +994,18 @@ export class Phone {
           sample.pixels.sampledTextMotion(original.bounds), finishChanged);
       }
     }
-    if (!before || page.semanticOnly || this.task.needsFreshFrame) {
-      requirePhone(!candidate.imageSignature, finishImageChanged);
+    // Only a tree-only completion can use the verified timer exception.
+    if (candidate.changed || !before || this.task.needsFreshFrame) {
+      requirePhone(!image, finishImageChanged);
       return;
     }
+    if (page.semanticOnly && !image) return;
     const after = await capture();
     check();
-    requirePhone(await this.checkFrameSource(page, check), finishChanged);
-    checkCompletionImage(candidate, after);
-    requirePhone(!candidate.imageChanged, finishImageChanged);
-    if (before.signature !== after?.signature) return;
+    if (!page.semanticOnly) requirePhone(await this.checkFrameSource(page, check), finishChanged);
+    checkCompletionImage(image, after);
+    requirePhone(!image?.changed, finishImageChanged);
+    if (page.semanticOnly || before.signature !== after?.signature) return;
     const frame = await this.device.privateScreenshot(check, after).catch(() => undefined);
     check();
     if (frame) return publicFrame({ ...frame, displayFrameId: randomUUID() });
@@ -1161,8 +1169,8 @@ export class Phone {
     const read = this.exclusive(async guard => {
       const before = await this.device.captureScreen(guard);
       guard();
-      const candidate = this.completionObservation?.observed.node === this.device.nodeId ? this.completionObservation : undefined;
-      checkCompletionImage(candidate, before);
+      const image = this.task.observedImage;
+      checkCompletionImage(image, before);
       const pixels = this.observation?.pixels; // External nodes have no dedicated-screen samples.
       pixels?.check(before, 'watch.beforeTree');
       if (this.frame?.signature === before.signature) {
@@ -1175,7 +1183,7 @@ export class Phone {
       requirePhone(!s.semanticOnly, frameHint(s) + (s.tutorial ? tutorialHint : ''), 'FRAME_HIDDEN');
       const after = await this.device.captureScreen(guard);
       guard();
-      checkCompletionImage(candidate, after);
+      checkCompletionImage(image, after);
       if (before.signature !== after.signature) {
         pixels?.check(after, 'watch.afterTree');
         this.logProtection(s.app, diagnostic('frame_changed'));
@@ -1184,7 +1192,7 @@ export class Phone {
       const frame = await this.device.privateScreenshot(guard, after);
       guard();
       this.frame = { ...frame, app: s.app, tutorial: s.tutorial, dialogWindow: s.dialogWindow, systemBars: s.systemBars,
-        rootBounds: s.snapshot.nodes[0].bounds, displayFrameId: randomUUID() };
+        coverage: s.coverage, displayFrameId: randomUUID() };
       return publicFrame(this.frame);
     }, check);
     this.panelRead = read;
@@ -1201,6 +1209,7 @@ export class Phone {
   }
   end(phase) {
     this.resetAccess('end');
+    delete this.task.observedImage;
     if (this.mobileFlight) this.mobileFlight.cancelled = true;
     delete this.task.otherNode;
     delete this.task.intervention;

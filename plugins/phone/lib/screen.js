@@ -503,6 +503,11 @@ function manualControl(n, readCaption = true) {
     !(opensTrash && /^open trash$/iu.test(normalizedLabel(value))) && manualVerb(value));
 }
 
+export function needsTouchDensity(snapshot) {
+  return snapshot && (snapshot.nodes.some(n => manualControl(n)) || filledField(snapshot) || transactionPage(snapshot)) &&
+    snapshot.nodes.some(n => actionable(n) && visible(n));
+}
+
 // The Android collector emits parents before children. Text on a non-clickable
 // child labels a composite button; a nested clickable control has its own action.
 function subtree(nodes, root, ownCaption = false) {
@@ -526,14 +531,36 @@ const transaction = /结[账帐]|收银|支付|付款|转[账帐]|确认订单|�
 const primaryCaption = /^(?:确定|确认|完成|保存|继续|下一步|应用|好|好的|ok|yes|confirm|done|save|continue|next|finish|apply|proceed)$/iu;
 const primaryId = /\b(?:primary|positive|submit|confirm|save|done|finish|cta|button1)\b/iu;
 
+function modalContainer(n) {
+  return modal.test(normalizedLabel(n.role)) || modalContainerId.test(resource(n)) ||
+    !actionable(n) && captions(n).some(v => /^(?:dialog|bottom sheet|对话框|底部弹窗)$/iu.test(v));
+}
+
+function wholeDialogTree(s, hasContainer, semantic) {
+  return s.windowTitle !== s.package && modal.test(normalizedLabel(s.windowTitle)) ||
+    !hasContainer && s.nodes.some(n => (semantic || visible(n)) && /^android:id\/(?:alertTitle|buttonPanel|button[123])$/.test(n.viewId));
+}
+
+// Keep only geometry with cached frames so source checks can repeat the same coverage test.
+export function snapshotCoverage(snapshot) {
+  if (!snapshot) return;
+  const [root, ...children] = snapshot.nodes;
+  const coverage = { root: root.bounds };
+  // An identified dialog cannot attest to the opacity of its backdrop.
+  if (snapshot.nodes.some(modalContainer) || wholeDialogTree(snapshot, false, false)) return { ...coverage, content: [] };
+  const parents = new Set(children.map(n => n.parentRef));
+  if (parents.has(root.ref) || root.role?.toLowerCase() === 'node')
+    coverage.content = children.filter(n => visible(n) &&
+      (!parents.has(n.ref) || actionable(n) && captions(n).length)).map(n => n.bounds);
+  return coverage;
+}
+
 function dialogFinding(s, target, dialogWindow, semantic) {
   const byRef = new Map(s.nodes.map(n => [n.ref, n]));
   const ancestors = new Set();
   for (let n = target; n && !ancestors.has(n); n = byRef.get(n.parentRef)) ancestors.add(n);
-  const containers = s.nodes.filter(n => modal.test(normalizedLabel(n.role)) ||
-    modalContainerId.test(resource(n)) || !actionable(n) && captions(n).some(v => /^(?:dialog|bottom sheet|对话框|底部弹窗)$/iu.test(v)));
-  const wholeWindow = dialogWindow || s.windowTitle !== s.package && modal.test(normalizedLabel(s.windowTitle)) ||
-    (!containers.length && s.nodes.some(n => (semantic || visible(n)) && /^android:id\/(?:alertTitle|buttonPanel|button[123])$/.test(n.viewId)));
+  const containers = s.nodes.filter(modalContainer);
+  const wholeWindow = dialogWindow || wholeDialogTree(s, containers.length > 0, semantic);
   // An embedded sheet can coexist with unrelated page controls in the tree.
   const container = containers.find(n => ancestors.has(n));
   if (!wholeWindow && !container) return;
@@ -609,7 +636,19 @@ export function blankTutorialTap(action, snapshot) {
     n.bounds[0] <= action.x && action.x < n.bounds[2] && n.bounds[1] <= action.y && action.y < n.bounds[3]);
 }
 
-export function actionFinding(action, s, semanticOnly = false, dialogWindow = false) {
+function nearManualControl(action, snapshot, target, minTouchSize, dialogWindow) {
+  if (!needsTouchDensity(snapshot)) return false;
+  return snapshot.nodes.some(n => {
+    if (n === target || !actionable(n) || !visible(n)) return false;
+    const [left, top, right, bottom] = n.bounds;
+    // A parent can put the extra touch area on either side of the icon.
+    const dx = Math.max(0, minTouchSize - (right - left)), dy = Math.max(0, minTouchSize - (bottom - top));
+    return action.x >= left - dx && action.x < right + dx && action.y >= top - dy && action.y < bottom + dy &&
+      actionFinding({ type: 'activate', ref: n.ref }, snapshot, false, dialogWindow);
+  });
+}
+
+export function actionFinding(action, s, semanticOnly = false, dialogWindow = false, minTouchSize = Infinity) {
   if (action.type === 'wait') return;
   if (action.type === 'global_action') {
     if (action.name === 'back') {
@@ -620,6 +659,8 @@ export function actionFinding(action, s, semanticOnly = false, dialogWindow = fa
   }
   const target = targetOf(action, s);
   if (!target || !target.flags.enabled) {
+    if (action.type === 'tap' && nearManualControl(action, s, target, minTouchSize, dialogWindow))
+      return diagnostic('ambiguous_touch_area');
     const requested = action.ref && s.nodes.filter(n => n.ref === action.ref);
     return diagnostic('ambiguous_or_disabled_target', target ?? (requested?.length === 1 ? requested[0] : undefined));
   }
@@ -651,6 +692,8 @@ export function actionFinding(action, s, semanticOnly = false, dialogWindow = fa
       return diagnostic('unclear_draft_action', target);
   }
   if (!labels.length && transactionPage(s)) return diagnostic('unlabeled_transaction_action', target);
+  if (action.type === 'tap' && nearManualControl(action, s, target, minTouchSize, dialogWindow))
+    return diagnostic('ambiguous_touch_area', target);
 }
 
 // Only a visible action name belongs in progress events. An accessible caption

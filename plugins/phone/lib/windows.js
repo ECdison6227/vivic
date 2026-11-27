@@ -67,7 +67,23 @@ function focusInfo(dump) {
   };
 }
 
-export async function windowContext(dump, observed, observedTutorial, shell, rootBounds) {
+function uncoveredTree(frame, coverage, bars) {
+  if (!coverage) return false;
+  const appArea = bars.reduce((parts, bar) => parts.flatMap(rect => outsideRect(rect, bar.bounds)), [frame ?? coverage.root]);
+  if (appArea.some(rect => outsideRect(rect, coverage.root).length)) return true;
+  if (!coverage.content) return false;
+  // An unmarked sheet can sit inside several window-sized layout wrappers.
+  // Only bounded content below them can account for the exposed app pixels.
+  let remaining = appArea;
+  for (const bounds of coverage.content) {
+    if (appArea.every(rect => !outsideRect(rect, bounds).length)) continue;
+    remaining = remaining.flatMap(rect => outsideRect(rect, bounds));
+    if (!remaining.length) return false;
+  }
+  return true;
+}
+
+export async function windowContext(dump, observed, observedTutorial, shell, coverage) {
   const layers = dump.split(/^[ \t]*Window #\d+ Window\{/m).slice(1).map(readWindow).filter(w => !w.hidden);
   // screencap reads the default display. Only WMS ownership, type and the
   // visible window's actual frame authorize ignoring these pixels.
@@ -100,8 +116,7 @@ export async function windowContext(dump, observed, observedTutorial, shell, roo
   const top = windows[0];
   // A sheet can also be the accessible root inside a single activity window.
   // Only the verified system bars may extend beyond that root.
-  const uncovered = rootBounds && top.frame && systemBars.reduce(
-    (regions, bar) => regions.flatMap(rect => outsideRect(rect, bar.bounds)), outsideRect(top.frame, rootBounds)).length > 0;
+  const uncovered = uncoveredTree(top.frame, coverage, systemBars);
   let tutorial = false;
   if (isHome(top.verifiedOwner) && top.title === 'Taskbar Overlay')
     tutorial = observed === top.owner && observedTutorial ||
