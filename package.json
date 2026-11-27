@@ -5,8 +5,13 @@
   "workspaces": [
     "plugins/*"
   ],
+  "dependencies": {
+    "qrcode": "^1.5.4"
+  },
   "scripts": {
-    "test": "node scripts/check-licensed-assets.mjs && npm run test:display && node scripts/check-display-dist.mjs && npm test --workspaces --if-present",
+    "setup": "node scripts/setup.mjs",
+    "pair": "node scripts/pair.mjs",
+    "test": "node scripts/check-licensed-assets.mjs && npm run test:display && node scripts/check-display-dist.mjs && node --test test/setup.test.mjs && npm test --workspaces --if-present",
     "test:display": "cd space-web && pnpm run typecheck && pnpm --dir apps/web test && pnpm --dir apps/web build:display"
   }
 }
