@@ -91,15 +91,17 @@ Vivic 部署使用 `gateway.tls.enabled: true` 和 `gateway.tls.autoGenerate: tr
 
 | 字段 | 客户端处理 |
 | --- | --- |
-| `device`、`app` | 当前设备可能为 `starting`、`ready`、`stopping`、`off`。已有正常观察时，`app` 标识最近观察的应用。 |
+| `device`、`app`、`appName` | 当前设备可能为 `starting`、`ready`、`stopping`、`off`。已有观察时，`app` 标识最近观察的应用。可选字符串 `appName` 是该应用的显示名称，如「Chrome」或「设置」。名称未取得时省略，客户端显示 `app`。 |
 | `nodeId`、`explicitlyAllowedNode` | 前者为专用平板的完整配对 ID，后者仅在用户明确授权另一节点时出现。省略目标的模型调用始终使用专用平板。 |
 | `activation` | `required` 时展示当前版本提醒，`starting` 表示已受理确认，`confirmed` 表示该版本启用记录已保存。待启用阶段没有节点 ID 或介入令牌。 |
 | `owner` | `agent`、`user`、`waiting_user`。终态以 `phase` 为准。 |
 | `phase` | `idle` 表示这个会话没有任务。`awaiting_activation` 表示等待确认或重试，`starting` 表示正在启动、配对或核验前台桌面。等待 ready 后才开放观察、接管与普通帧。其余为 `running`、`completed`、`cancelled`、`stopped`。 |
 | `failureReason`、`notificationError` | 分别为启动失败原因、原对话通知投递失败的提示，可直接显示。按钮依据 `retryActions` 展示。 |
 | `retryActions` | 按会话查询、定向事件及返回完整状态的方法均提供字符串数组。`[]` 表示当前连接无可重试操作。`retryActivation` 允许管理员重新阅读提醒后调用 `confirmActivation`。`retryNotification` 允许调用同名网关方法。任务发现仍只返回五个摘要字段。 |
-| `intervention` | 等待用户介入时返回 `{id,app,reason,nodeId,prompt?}`。有 `prompt` 时直接展示，例如「请你自己按『确认付款』」。按钮交接时，将目标按钮的完整文案做 Unicode NFKC 规范化，去除首尾空白、合并内部空白，英文匹配忽略大小写。只有整句等于固定白名单操作名时才引用完整名称，最多 20 字。按钮文字、无障碍描述和所属子标签提供的非空文案须一致。例如「发送」可提示具体按钮，「取消发送」「不发送」「撤销发送」「Pay Alice」或带金额的文案均使用通用提示。收件人、表单内容、用途不明或只有资源标识的控件、过期引用统一返回「请打开画面，亲自完成最后一步」。从已填写表单返回时提示「返回可能丢失或保存草稿，请你自己决定」。登录和凭据介入使用固定中文提示。原因有 `login`、`password`、`verification_code`、`captcha`、可疑浮层的 `overlay`，以及提交类动作、系统限制观察或无法核验操作时的 `review`。显示「需要采取行动」、具体站点或应用和原因；缺少 `prompt` 时显示 `current`。 |
+| `intervention` | 等待用户介入时返回 `{id,app,appName?,reason,nodeId,prompt?}`。有 `prompt` 时直接展示，例如「请你自己按『确认付款』」。按钮交接时，将目标按钮的完整文案做 Unicode NFKC 规范化，去除首尾空白、合并内部空白，英文匹配忽略大小写。只有整句等于固定白名单操作名时才引用完整名称，最多 20 字。按钮文字、无障碍描述和所属子标签提供的非空文案须一致。例如「发送」可提示具体按钮，「取消发送」「不发送」「撤销发送」「Pay Alice」或带金额的文案均使用通用提示。收件人、表单内容、用途不明或只有资源标识的控件、过期引用统一返回「请打开画面，亲自完成最后一步」。从已填写表单返回时提示「返回可能丢失或保存草稿，请你自己决定」。登录和凭据介入使用固定中文提示。原因有 `login`、`password`、`verification_code`、`captcha`、可疑浮层的 `overlay`，以及提交类动作、系统限制观察或无法核验操作时的 `review`。显示「需要采取行动」、具体站点或应用和原因；缺少 `prompt` 时显示 `current`。 |
 | `summary`、`finalFrame` | 成功完结提供摘要。有最后截图时附 `finalFrame:true`，加密或本机回环直连的客户端可用同一任务标识调用 `frame` 取得静态图。该字段缺省时只展示摘要。结果文字和表格仍由原对话交付。 |
+
+状态和介入各自使用对应包名的显示名称。专用平板在后台读取安卓软件包标签，每项任务对同一包名只查询一次。名称稍后取得时通过原任务的进度事件更新。Chrome、设置和系统界面有常用名称可直接显示。
 
 服务在内存中保留最近 16 项任务。开始下一任务时撤下上项任务的完成截图。过期或服务重启后，入口失效。普通模型观察可包含图片；面板的独占帧通过私有接口传输。客户端可将正常完成摘要保留在原消息，敏感画面禁止缓存。
 
@@ -132,7 +134,7 @@ Vivic 部署使用 `gateway.tls.enabled: true` 和 `gateway.tls.autoGenerate: tr
 
 ## 最小画面与人工输入
 
-就绪和交还通知要求助手在原会话直接调用顶层 `vivic_tablet`。观察传 `{"action":"observe"}`，一步动作传 `{"action":"act","snapshotId":"…","confirmed":true,"mobileAction":{"type":"activate","ref":"n1"}}`。原版 Code Mode 将此工具保留在顶层。核心 `mobile_ui` 的顶层和目录入口访问专用节点时均提示改用新工具，其他已配对设备沿用宿主策略。
+就绪、启动失败和交还时，原对话显示一句状态提示。唤醒轮次的顶层工具说明引导助手查询原任务、解释启动失败原因，或在就绪和交还后调用 `vivic_tablet` 观察画面。观察传 `{"action":"observe"}`，一步动作传 `{"action":"act","snapshotId":"…","confirmed":true,"mobileAction":{"type":"activate","ref":"n1"}}`。原版 Code Mode 将此工具保留在顶层。核心 `mobile_ui` 的顶层和目录入口访问专用节点时均提示改用新工具，其他已配对设备沿用宿主策略。
 
 正常画面在面板可见时每秒请求一次 `vivic.phone.frame`。等待前一请求返回后再发下一次。助手已在等待或正在操作时，新的刷新请求返回 `TASK_BUSY`，客户端跳过本次刷新。像素变化或没有缓存帧时，服务重新核验控件和窗口来源。
 
@@ -202,6 +204,6 @@ Vivic 部署使用 `gateway.tls.enabled: true` 和 `gateway.tls.autoGenerate: tr
 
 同页其他位置的危险按钮不会阻止普通导航。动作仍须绑定当前快照和可操作目标。
 
-1. 收到 `action_required` 或重查到 `owner:"waiting_user"` 后，客户端显示 `intervention.app` 和 `intervention.prompt`（如「请你自己按『发送』」），缺少短提示时展示 `current`。目标无法辨认时提示用户在独占画面核对，用户自行决定是否继续。
+1. 收到 `action_required` 或重查到 `owner:"waiting_user"` 后，客户端优先显示 `intervention.appName`，缺省时显示 `intervention.app`，并展示 `intervention.prompt`（如「请你自己按『发送』」），缺少短提示时展示 `current`。目标无法辨认时提示用户在独占画面核对，用户自行决定是否继续。
 2. 用户进入原任务，带 `intervention.id` 调用 `vivic.phone.takeover`，在独占画面查看实际金额、所有收件人或表单内容，亲自操作。用户也可以放弃这一步。助手和普通面板在此期间停看。
 3. 用户点「完成并交还」后，客户端调用 `vivic.phone.completeIntervention`。助手在原对话重新观察结果，再继续或收尾。交还只恢复控制权，业务是否成功以应用画面为准。

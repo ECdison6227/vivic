@@ -3,7 +3,7 @@ import { PhoneError } from './errors.js';
 import { isHome } from './screen.js';
 export { isHome };
 
-const packageName = /^(?:android|[A-Za-z]\w*(?:\.[A-Za-z]\w*)+)$/;
+export const packageName = /^(?:android|[A-Za-z]\w*(?:\.[A-Za-z]\w*)+)$/;
 const userComponent = /\bu0\s+([\w.]+)\//;
 function foreground(dump) {
   // Prefer the top-resumed activity to older per-stack resumed records.

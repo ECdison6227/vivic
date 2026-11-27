@@ -331,6 +331,94 @@ test('网关取消后无法再接管、完成、看屏；连接撤权使私有�
   assert.ok((await g.privateRequest(token, { action: 'frame' })).error);
 });
 
+test('普通接管交还仅发送用户状态，重复交还沿用同一授权轮次', async t => {
+  const f = await fixture(t), g = gatewayFixture(f);
+  await g.rpc('takeover');
+  await g.rpc('release', { safeToResume: true });
+  await f.phone.task.resume.work;
+  await g.rpc('release', { safeToResume: true });
+  const sends = g.calls.filter(c => c.method === 'chat.send');
+  assert.deepEqual(sends.map(c => c.params), [{ sessionKey: ctx.sessionKey, sessionId: ctx.sessionId,
+    idempotencyKey: f.phone.task.resume.key, message: '你已把虚拟平板交还给助手，助手将继续处理任务。' }]);
+  assert.equal(f.phone.isWake({ ...ctx, runId: f.phone.task.resume.key }), true);
+});
+
+test('任务和介入按各自的包名显示标签，后台读取一次，读不到时省略 appName', async t => {
+  const f = await fixture(t), g = gatewayFixture(f);
+  await g.rpc('status', { subscribe: true });
+  const pending = Promise.withResolvers(), calls = [];
+  f.device.readAppName = async app => {
+    calls.push(app);
+    if (app === 'org.example.notes') return pending.promise;
+    throw Error('标签不可用');
+  };
+  const page = { ...snapshot('笔记列表', 'org.example.notes'), windowTitle: '私人笔记标题' };
+  await f.observe(page);
+  await f.observe(page);
+  const waiting = f.task({ action: 'request_user', reason: 'login', app: page.package });
+  assert.equal(waiting.owner, 'waiting_user');
+  assert.ok(!Object.hasOwn(waiting, 'appName') && !Object.hasOwn(waiting.intervention, 'appName'));
+  assert.deepEqual(calls, [page.package]);
+  pending.resolve('笔记本');
+  await new Promise(resolve => setImmediate(resolve));
+  for (const state of [g.pushes.at(-1).payload, await g.rpc('status')]) {
+    assert.deepEqual([state.app, state.appName, state.intervention.app, state.intervention.appName],
+      [page.package, '笔记本', page.package, '笔记本']);
+    assert.doesNotMatch(JSON.stringify(state), /私人笔记标题/);
+  }
+  const interventionId = waiting.intervention.id;
+  await g.rpc('takeover', { interventionId });
+  await g.rpc('completeIntervention', { interventionId, safeToResume: true });
+  await f.phone.task.resume.work;
+  await f.observe(snapshot('设置列表'));
+  const next = f.task({ action: 'request_user', reason: 'login', app: 'com.android.chrome' });
+  assert.deepEqual([next.app, next.appName, next.intervention.app, next.intervention.appName],
+    ['com.android.settings', '设置', 'com.android.chrome', 'Chrome']);
+});
+
+test('软件包标签来自专用安卓读取器，空值、包名回退及异常标签不进入任务卡', async () => {
+  const device = new AndroidDevice('.');
+  device.life = new AbortController();
+  const signal = new AbortController().signal, pkg = 'org.example.notes';
+  let response, calls = 0;
+  device.privateAdb = async (args, guard, deadline, opts) => {
+    guard();
+    assert.equal(deadline.aborted, false);
+    assert.equal(opts.diagnostic, true);
+    assert.equal(opts.stdin.subarray(0, 3).toString(), 'dex');
+    assert.match(args[2], /app_process \/ vivic\.phone\.AppLabel org\.example\.notes$/);
+    calls++;
+    return Buffer.from(JSON.stringify(response));
+  };
+  assert.equal(await device.readAppName('org.example.notes;id', signal), undefined);
+  assert.equal(calls, 0);
+  for (const value of [null, '', pkg, '标题\n另一行', 'x'.repeat(161), ' 我的笔记 ']) {
+    response = value;
+    assert.equal(await device.readAppName(pkg, signal), value === ' 我的笔记 ' ? '我的笔记' : undefined);
+  }
+});
+
+test('切换应用或节点后，迟到的名称只属于原平板上的原包', async t => {
+  const f = await fixture(t), g = gatewayFixture(f);
+  await g.rpc('status', { subscribe: true });
+  const pkg = 'org.example.reader', pending = Promise.withResolvers(), calls = [];
+  f.device.readAppName = async app => { calls.push(app); return app === pkg ? pending.promise : undefined; };
+  await f.observe(snapshot('阅读器', pkg));
+  await f.observe(snapshot('设置列表'));
+  assert.equal((await g.rpc('status')).appName, '设置');
+  f.phone.selectOther(other);
+  await f.observe(snapshot('阅读器', pkg), other);
+  const waiting = await g.rpc('status');
+  assert.deepEqual([waiting.intervention.nodeId, waiting.app, waiting.intervention.app], [other, pkg, pkg]);
+  const revision = waiting.revision;
+  pending.resolve('专用平板阅读器');
+  await new Promise(resolve => setImmediate(resolve));
+  const state = await g.rpc('status');
+  assert.equal(state.revision, revision);
+  assert.ok(!Object.hasOwn(state, 'appName') && !Object.hasOwn(state.intervention, 'appName'));
+  assert.deepEqual(calls, [pkg, 'com.android.settings']);
+});
+
 test('交还和叫停立即回执，网关通知延迟及客户端断开不阻塞它们', { timeout: 3000 }, async t => {
   const f = await fixture(t), sent = Promise.withResolvers(), aborted = Promise.withResolvers();
   const g = gatewayFixture(f, (method) => method === 'chat.send' ? sent.promise : aborted.promise);
@@ -1120,10 +1208,10 @@ test('首次确认立即返回，冷启动及配对跨请求与连接断开继�
   assert.deepEqual(g.backgroundCalls, ['node.list','chat.send']);
   const sent = g.calls.at(-1).params;
   assert.deepEqual([sent.sessionKey,sent.sessionId], [ctx.sessionKey,ctx.sessionId]);
-  assert.match(sent.message, /已就绪.*继续执行/);
+  assert.equal(sent.message, '虚拟平板已就绪，助手将继续处理任务。');
 });
 
-test('启动失败后事件、状态及原对话均可见原因；同一任务可重试，旧确认不持久化', async t => {
+test('启动失败后原对话收到重试提示，事件和状态保留原因；同一任务可重试，旧确认不持久化', async t => {
   const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const f = await fixture(t, new TabletActivation(dir)), g = gatewayFixture(f);
@@ -1140,7 +1228,9 @@ test('启动失败后事件、状态及原对话均可见原因；同一任务�
   assert.match(failed.failureReason, /5661 已被占用/);
   assert.equal(new TabletActivation(dir).confirmed, false);
   assert.equal(g.pushes.find(x => x.payload.kind === 'startup_failed').payload.failureReason, failed.failureReason);
-  assert.match(g.calls.at(-1).params.message, /告诉用户原因.*5661 已被占用/);
+  assert.equal(g.calls.at(-1).params.message, '虚拟平板启动失败，可在任务面板查看原因并重试。');
+  const wake = { ...ctx, senderIsOwner: false, runId: g.calls.at(-1).params.idempotencyKey };
+  assert.equal(f.phone.taskAction(wake, { action: 'status' }).failureReason, failed.failureReason);
   f.device.start = async () => {};
   f.device.enrollment = { async enroll() {} };
   await g.rpc('confirmActivation', params);
@@ -4296,6 +4386,8 @@ test('安卓私聊启用和交还后，只有本任务登记的 CLI 唤醒能发
   const wake = () => webTurn({ ...app, runId: g.calls.findLast(c => c.method === 'chat.send').params.idempotencyKey,
     requesterSenderId: 'cli', senderIsOwner: false, requester: undefined });
   const first = wake();
+  assert.doesNotMatch(tablet(webTurn(app)).description, /本轮收到平板任务通知/);
+  assert.match(tablet(first).description, /本轮收到平板任务通知.*status.*failureReason.*vivic_tablet.*observe/);
   async function observe(c) {
     assert.equal((await task(c).execute('status', { action: 'status' })).details.taskId, f.taskId);
     assert.equal((await tablet(c).execute('observe', { action: 'observe' })).details.snapshotId, about.snapshotId);
@@ -4316,6 +4408,8 @@ test('安卓私聊启用和交还后，只有本任务登记的 CLI 唤醒能发
   assert.equal((await rpc('completeIntervention', { interventionId, safeToResume: true })).owner, 'agent');
   await f.phone.task.resume.work;
   const second = wake();
+  assert.equal(g.calls.findLast(c => c.method === 'chat.send').params.message, '你已把虚拟平板交还给助手，助手将继续处理任务。');
+  assert.match(tablet(second).description, /observe，核实当前画面后继续或收尾/);
   assert.notEqual(first.runId, second.runId);
   assert.equal(tablet(first), null);
   const discovered = tablet(second);

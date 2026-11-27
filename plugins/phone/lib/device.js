@@ -10,7 +10,7 @@ import { connect, createServer } from 'node:net';
 import { setTimeout as pause } from 'node:timers/promises';
 import { markAdbOwner, reapAdbServers } from './adb-server.js';
 import { PhoneError } from './control.js';
-import { resetDesktop } from './desktop.js';
+import { packageName, resetDesktop } from './desktop.js';
 import { startNodeLink } from './node-link.js';
 import { tabletName } from './node-policy.js';
 import { sampleMotion, ScreenSample } from './pixels.js';
@@ -435,13 +435,24 @@ export class AndroidDevice {
   }
   async readSettingsPane(bounds, guard, active = false) {
     // Android 15's stock uiautomator dump suppresses the paired service. Run
-    // a read-only coexisting UiAutomation client under shell, with no APK
-    // installation. The fixed script takes only WMS-validated integers.
+    // a read-only coexisting UiAutomation client under shell.
+    return this.runShellReader('SettingsPane ' + bounds.join(' ') + (active ? ' active' : ''), guard, this.life.signal);
+  }
+  async readAppName(app, taskSignal) {
+    if (!packageName.test(app)) return;
+    const signal = AbortSignal.any([this.life.signal, taskSignal, AbortSignal.timeout(3000)]);
+    const name = await this.runShellReader('AppLabel ' + app, () => signal.throwIfAborted(), signal);
+    if (typeof name !== 'string' || name.length > 160 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name)) return;
+    const label = name.trim();
+    if (label && label !== app) return label;
+  }
+  async runShellReader(entry, guard, signal) {
+    // Callers supply only a validated package name or WMS-validated integers.
     const reader = await readFile(new URL('./settings-pane.dex', import.meta.url));
     const cmd = 'umask 077; d=$(mktemp -d /data/local/tmp/vivic-pane.XXXXXXXX) || exit 1; ' +
       `trap 'rm -f "$d/reader.dex"; rmdir "$d"' EXIT; cat > "$d/reader.dex" && chmod 400 "$d/reader.dex" && ` +
-      'CLASSPATH="$d/reader.dex" app_process / vivic.phone.SettingsPane ' + bounds.join(' ') + (active ? ' active' : '');
-    const bytes = await this.privateAdb(['shell', '-T', cmd], guard, this.life.signal,
+      'CLASSPATH="$d/reader.dex" app_process / vivic.phone.' + entry;
+    const bytes = await this.privateAdb(['shell', '-T', cmd], guard, signal,
       { diagnostic: true, stdin: reader, maxBuffer: 256 * 1024 });
     return JSON.parse(bytes.toString());
   }

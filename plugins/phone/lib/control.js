@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as pause } from 'node:timers/promises';
 import { actionFinding, blankTutorialTap, clockWidget, diagnostic, inspectSnapshot, isHome, nativeChronometer, nativeClockClass, needsInputCheck, pressInstruction, sameClockLabel, targetOf } from './screen.js';
 import { elapsedSeconds } from './settings-pane.js';
+import { packageName } from './desktop.js';
 import { debugTarget, debugTreeDiff, observationIds, writeDebugSnapshot } from './debug-snapshots.js';
 import { NodePermits } from './node-policy.js';
 import { inputNode } from './pixels.js';
@@ -18,6 +19,9 @@ export function line(s, max = 160, field = '文字') {
   return s.trim();
 }
 export const reasons = ['login', 'password', 'verification_code', 'captcha', 'overlay', 'review'];
+const knownAppNames = new Map([
+  ['com.android.chrome', 'Chrome'], ['com.android.settings', '设置'], ['com.android.systemui', '系统界面'],
+]);
 function sourceReason(rule) {
   if (['sms_handler', 'notification_window'].includes(rule)) return 'verification_code';
   if (['other_visible_window', 'protected_window'].includes(rule)) return 'overlay';
@@ -277,7 +281,7 @@ export class Phone {
     const historyOwner = { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, senderIsOwner: ctx.senderIsOwner === true,
       requesterSenderId: ctx.requesterSenderId ?? null, messageChannel: ctx.messageChannel ?? null, agentAccountId: ctx.agentAccountId ?? null };
     this.task = { id: randomUUID(), ownerId, life: new AbortController(), sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId, originRunId: ctx.runId,
-      historyOwner, retiredRuns: new Set([ctx.runId]), intent, plan, completed: 0, current: enabled ? '正在准备虚拟平板' : '等待用户确认首次启用',
+      historyOwner, retiredRuns: new Set([ctx.runId]), appNames: new Map(), intent, plan, completed: 0, current: enabled ? '正在准备虚拟平板' : '等待用户确认首次启用',
       phase: enabled ? 'starting' : 'awaiting_activation', owner: enabled ? 'agent' : 'waiting_user', revision: 0 };
     this.history.set(this.task.id, this.task);
     if (this.history.size > 16) this.history.delete(this.history.keys().next().value);
@@ -334,17 +338,39 @@ export class Phone {
     const t = [...this.history.values()].reverse().find(t => t.sessionKey === ctx.sessionKey && t.sessionId === ctx.sessionId && resolveOwner(t.ownerId, sender));
     return this.status(t ?? null);
   }
+  cacheAppName(t, app, node) {
+    if (!node || node !== this.device.nodeId || !this.device.readAppName || !packageName.test(app) || t.appNames.has(app)) return;
+    // Reserve the package before starting I/O. Misses and pending reads are cached too.
+    t.appNames.set(app, undefined);
+    void this.device.readAppName(app, t.life.signal).then(name => {
+      if (!name || t.life.signal.aborted || t !== this.task) return;
+      t.appNames.set(app, name);
+      if (name !== knownAppNames.get(app) && (t.app === app && t.appNode === node ||
+          t.intervention?.app === app && t.intervention.nodeId === node)) this.event('progress');
+    }).catch(() => {});
+  }
+  setObservedApp(app, node) {
+    const t = this.task;
+    t.app = app;
+    t.appNode = node;
+    this.cacheAppName(t, app, node);
+  }
   status(t = this.task) {
     const status = this.activation.confirmed ? 'confirmed' : t?.phase === 'starting' ? 'starting' : 'required';
     const activation = { status, version: activationVersion, canConfirm: false, ...(status === 'required' && { notice: activationNotice }) };
     if (!t) return { phase: 'idle', activation };
+    const label = (app, node) => {
+      const appName = (node === this.device.nodeId && t.appNames.get(app)) || knownAppNames.get(app);
+      return appName ? { appName } : {};
+    };
     const { id: taskId, originRunId, intent, plan, completed, current, phase, owner, revision, intervention, summary, finalFrame } = t;
     return { taskId, originRunId, intent, plan, completed, current, phase, owner, revision, activation,
       ...(phase === 'running' && { nodeId: this.device.nodeId }),
       ...(t === this.task && this.device.state && { device: phase === 'starting' ? 'starting' : this.device.state }),
       ...(t.failureReason && { failureReason: t.failureReason }),
-      ...(t.notificationError && { notificationError: t.notificationError }), ...(t.app && { app: t.app }),
-      ...(intervention && { intervention }), ...(t.otherNode && { explicitlyAllowedNode: t.otherNode }),
+      ...(t.notificationError && { notificationError: t.notificationError }), ...(t.app && { app: t.app, ...label(t.app, t.appNode) }),
+      ...(intervention && { intervention: { ...intervention, ...label(intervention.app, intervention.nodeId) } }),
+      ...(t.otherNode && { explicitlyAllowedNode: t.otherNode }),
       ...(summary && { summary }), ...(finalFrame && { finalFrame: true }) };
   }
   async startTask(t, guard = () => {}) {
@@ -424,7 +450,7 @@ export class Phone {
   }
   logProtection(app, finding, target = this.mobileFlight?.debugTarget) {
     // app comes from an observation, never from the model's request_user display name.
-    const pkg = typeof app === 'string' && /^(?:android|[a-zA-Z]\w*(?:\.[a-zA-Z]\w*)+)$/.test(app) ? app : 'unknown';
+    const pkg = typeof app === 'string' && packageName.test(app) ? app : 'unknown';
     const entry = { ...finding, package: pkg };
     if (this.debugDir) {
       try {
@@ -446,6 +472,7 @@ export class Phone {
     this.resetAccess('protect');
     t.owner = 'waiting_user';
     t.intervention = intervention;
+    this.cacheAppName(t, intervention.app, node);
     t.current = instruction?.current ?? interventionText(reason);
     this.touch();
     this.event('action_required');
@@ -839,7 +866,7 @@ export class Phone {
       if (this.debugDir) this.debugRaw = node === this.device.nodeId ? raw : undefined;
       const page = await this.classifyScreen(raw, node, guard);
       guard();
-      this.task.app = page.retryForeground ?? page.app;
+      this.setObservedApp(page.retryForeground ?? page.app, node);
       const missingPackage = page.diagnostic?.rule === 'missing_package' &&
         (raw?.package == null || typeof raw.package === 'string' && !raw.package.trim());
       if (!page.retryForeground && !missingPackage) return page;
@@ -880,7 +907,7 @@ export class Phone {
     const { privateSource, sourceApp, retryForeground, semanticOnly, tutorial, dialogWindow, systemBars } = await this.device.screenContext(frame.app, guard, !!frame.tutorial);
     guard();
     if (privateSource) {
-      this.task.app = sourceApp ?? frame.app;
+      this.setObservedApp(sourceApp ?? frame.app, this.device.nodeId);
       this.stopViewing(this.task.app, sourceReason(privateSource), this.device.nodeId, diagnostic(privateSource));
     }
     if (retryForeground || semanticOnly || tutorial !== frame.tutorial || Boolean(dialogWindow) !== Boolean(frame.dialogWindow) ||

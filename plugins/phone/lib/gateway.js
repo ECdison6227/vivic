@@ -9,7 +9,6 @@ import { newWakeRunId, PhoneError, requirePhone } from './control.js';
 import { clientError, readJson, sendError, sendJson } from './transport.js';
 import { sharedHistoryMessage } from './session-policy.js';
 
-const resumeInstruction = '请直接调用顶层工具 vivic_tablet，用 observe 观察新画面后继续执行。';
 const sessionPolicy = { scope: 'operator.write', sessionAccess: { mode: 'write', requiredTool: 'vivic_phone_task' } };
 const privatePath = '/vivic-phone/private';
 const insecureTransport = { code: 'INSECURE_TRANSPORT', message: '无法核实此连接的加密入口。平板画面和接管需要加密连接或本机回环直连，请直连网关 TLS 后重试' };
@@ -274,9 +273,9 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod,
             (e?.cause ?? e)?.name === 'TimeoutError' ? '等待专用节点配对或连接超时' : '专用平板配对未完成，请检查节点连接和配对设置');
         }
         const message = t.failureReason
-          ? '虚拟平板启动失败。请告诉用户原因：' + t.failureReason + '。可回到原任务面板重试。'
-          : '虚拟平板已就绪。请查询原任务。' + resumeInstruction;
-        await notify(phone, t, startup, message + ' 任务 ' + t.id, rpc, guard, retain);
+          ? '虚拟平板启动失败，可在任务面板查看原因并重试。'
+          : '虚拟平板已就绪，助手将继续处理任务。';
+        await notify(phone, t, startup, message, rpc, guard, retain);
       } finally { signal.removeEventListener('abort', revoked); }
     }).catch(revoked).finally(() => finishNotice(phone, t, startup));
     return phone.status(t);
@@ -359,7 +358,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod,
     if (!receipt.sent && !receipt.work) {
       const current = () => phone.task === t && t.resume === receipt && phone.epoch === receipt.epoch;
       receipt.work = scheduleAccepted(scheduler, t.life.signal, c.auth, serviceRpc, false, (rpc, check, _signal, retain) =>
-        notify(phone, t, receipt, '用户已交还虚拟平板。请查询任务 ' + t.id + '，观察画面核实用户操作的结果，再继续或收尾。' + resumeInstruction, rpc, () => {
+        notify(phone, t, receipt, '你已把虚拟平板交还给助手，助手将继续处理任务。', rpc, () => {
           check(); requirePhone(current(), '交还入口已失效', 'TAKEOVER_EXPIRED');
         }, retain)).catch(() => {
           if (current()) {
