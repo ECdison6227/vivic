@@ -3529,10 +3529,10 @@ test('聊天页带草稿的无描述 arrow 按钮在派发前交用户，普通�
   }
 });
 
-test('笔记行内小图标的 48dp 热区有歧义时，保留原快照并要求改用元素引用', async t => {
+test('笔记行旁小图标的触摸范围有歧义时，按当前密度复查并要求改用元素引用', async t => {
   const f = await fixture(t), s = snapshot('旅行笔记', 'example.notes');
   Object.assign(s.nodes[0], { parentRef: 'root', bounds: [0,20,420,120] });
-  s.nodes.push({ ...s.nodes[0], ref: 'menu', parentRef: 'n1', text: null, bounds: [300,42,360,66] },
+  s.nodes.push({ ...s.nodes[0], ref: 'menu', parentRef: 'root', text: null, bounds: [300,42,360,66] },
     { ref: 'icon', parentRef: 'menu', viewId: 'example.notes:id/ic_delete', role: 'image', flags: {}, bounds: [300,42,360,66] });
   s.nodes.unshift({ ref: 'root', role: 'node', bounds: [0,0,420,120], flags: {} },
     { ref: 'heading', parentRef: 'root', role: 'text', text: '笔记', bounds: [0,0,420,20], flags: {} });
@@ -3561,6 +3561,25 @@ test('笔记行内小图标的 48dp 热区有歧义时，保留原快照并要�
   await assert.rejects(step((await f.operate()).details.snapshotId, { type: 'activate', ref: 'menu' }), { clientCode: 'ACTION_REQUIRED' });
   assert.equal(f.phone.task.owner, 'waiting_user');
   assert.equal(actions.length, 2);
+});
+
+test('点击含删除控件的笔记行须改用引用，远离图标也不派发坐标', async t => {
+  const f = await fixture(t), page = snapshot('旅行笔记', 'example.notes');
+  Object.assign(page.nodes[0], { bounds: [0,0,600,144] });
+  page.nodes.push({ ref: 'tools', parentRef: 'n1', role: 'node', bounds: [456,0,600,144], flags: {} },
+    { ...page.nodes[0], ref: 'menu', parentRef: 'tools', text: null, bounds: [456,0,600,144] },
+    { ref: 'icon', parentRef: 'menu', role: 'image', viewId: 'example.notes:id/ic_delete', bounds: [500,40,550,90], flags: {} },
+    { ...page.nodes[0], ref: 'details', parentRef: 'n1', text: '详情', bounds: [100,0,220,144] });
+  f.device.screenContext = async () => ({ minTouchSize: 144 });
+  const { actions } = pollingTablet(f, page);
+  const seen = (await f.operate()).details;
+  const step = mobileAction => f.operate({ action: 'act', confirmed: true, snapshotId: seen.snapshotId, mobileAction });
+  await assert.rejects(step({ type: 'tap', x: 12, y: 72 }), /已核验的元素引用/);
+  await assert.rejects(step({ type: 'tap', x: 130, y: 72 }), /已核验的元素引用/);
+  assert.equal(f.phone.task.owner, 'agent');
+  assert.deepEqual(actions, []);
+  await step({ type: 'activate', ref: 'n1' });
+  assert.deepEqual(actions, [{ nodeId: dedicated, type: 'activate', ref: 'n1' }]);
 });
 
 test('笔记详情页的无文字删除图标在元素激活和坐标点击派发前都转人工', async t => {
@@ -3992,6 +4011,36 @@ test('同一活动的半屏弹窗被全屏根节点包住时，仅向助手返�
     assert.equal((await f.task({ action: 'finish', summary: '已打开日期选择' })).phase, 'completed');
     assert.equal(f.phone.task.finalFrame, undefined);
     assert.doesNotMatch(JSON.stringify([observed, panel, f.events]), /654321/);
+  });
+});
+
+test('半屏面板上方的关闭遮罩不算内容覆盖，助手、普通面板和收尾均无图', async t => {
+  const app = 'example.inbox';
+  for (const [name, mask, flat] of [
+    ['带说明的 scrim', { viewId: app + ':id/scrim_view', contentDescription: '背景' }],
+    ['可点击的 touch_outside', { viewId: app + ':id/touch_outside', text: '返回' }],
+    ['变暗背景', { viewId: app + ':id/dimBackground', role: 'node', text: '背景' }],
+    ['仅有关闭提示', { text: '点击关闭' }],
+    ['轻触空白处取消', { text: '轻触空白处取消' }],
+    ['只读出背景的布局', { role: 'node', contentDescription: '背景' }],
+    ['无文字按钮', {}],
+    ['无内容的可点击布局', { role: 'node', className: 'android.widget.FrameLayout' }],
+    ['无内容的可点击视图', { role: 'node', className: 'android.view.View' }],
+    ['只有全屏遮罩和面板两个节点', { role: 'node', className: 'android.widget.FrameLayout', bounds: [0,0,200,200] }, true],
+  ]) await t.test(name, async t => {
+    const f = await fixture(t), page = snapshot('请选择日期', app);
+    Object.assign(page.nodes[0], { parentRef: flat ? undefined : 'root', bounds: [0,100,200,200] });
+    page.nodes.unshift({ ...page.nodes[0], ref: 'backdrop', text: null, bounds: [0,0,200,100], ...mask });
+    if (!flat) page.nodes.unshift({ ref: 'root', role: 'node', bounds: [0,0,200,200], flags: {} });
+    useWindows(f, () => [wmWindow('abc', app + '/.Inbox', app, 'ty=BASE_APPLICATION') + '\n  mFrame=[0,0][200,200]']);
+    const { gateway } = pollingTablet(f, page);
+    const observed = await f.operate();
+    assert.equal(observed.details.nodes.at(-1).text, '请选择日期');
+    const panel = await gateway.rpc('frame');
+    f.task({ action: 'progress', completed: 2, current: '已核实' });
+    assert.equal((await f.task({ action: 'finish', summary: '已打开日期选择' })).phase, 'completed');
+    assert.deepEqual([observed.content.some(c => c.type === 'image'), panel.code, f.phone.task.finalFrame !== undefined],
+      [false, 'FRAME_HIDDEN', false]);
   });
 });
 

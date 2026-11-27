@@ -170,7 +170,7 @@ test('独立控件或所属图标的危险资源名触发人工，包名和其�
     }
   }
   for (const id of ['back','navigate_up','arrow_back','open_settings','about_tablet']) {
-    const s = page(node(null,{ viewId:'com.delete.pay:id/' + id }),node(null,{ ref:'separate',parentRef:'button',
+    const s = page(node(null,{ viewId:'com.delete.pay:id/' + id }),node(null,{ ref:'separate',
       bounds:[90,0,160,80],viewId:'notes.app:id/delete' }));
     for (const action of [tap,activate]) assert.equal(actionFinding(action,s,false,false,tabletTouchSize),undefined,id);
   }
@@ -193,6 +193,26 @@ test('无文字删除标识交给用户，open_trash 只打开废纸篓', () => 
     assert.equal(actionFinding(action, page({ ...open, contentDescription: 'Open trash' })), undefined);
     assert.equal(actionFinding(action, page({ ...open, contentDescription: 'Delete' }))?.rule, 'manual_button');
     assert.equal(actionFinding(action, page(open, label('删除', 'title', 'button')))?.rule, 'manual_button');
+  }
+});
+
+test('删除按钮的坐标保护覆盖四周 16dp 和居中 64dp，普通按钮仍可按引用激活', () => {
+  for (const scale of [1, 2, 3]) {
+    for (const size of [16, 48, 80]) {
+      const bounds = [100, 100, 100 + size, 100 + size];
+      const s = page(node('笔记', { bounds: [0,0,300 * scale,300 * scale] }), node('删除', {
+        ref: 'delete', bounds: bounds.map(v => v * scale),
+      }));
+      const [l, t, r, b] = bounds, pad = Math.max(16, (64 - size) / 2);
+      for (const [x,y] of [[l - 4, t + 5], [l - pad, t + 5], [r + pad - 1, t + 5],
+        [l + 5, t - pad], [l + 5, b + pad - 1]]) {
+        const action = { type: 'tap', x: x * scale, y: y * scale };
+        assert.equal(actionFinding(action, s, false, false, 48 * scale)?.rule, 'ambiguous_touch_area',
+          JSON.stringify({ size, scale, x, y }));
+      }
+      assert.equal(actionFinding(activate, s), undefined);
+      assert.equal(actionFinding({ type: 'tap', x: 4 * scale, y: 4 * scale }, s, false, false, 48 * scale), undefined);
+    }
   }
 });
 

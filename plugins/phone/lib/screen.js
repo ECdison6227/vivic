@@ -310,9 +310,14 @@ function manualVerb(value) {
   return destructive.exec(label) ?? submission.exec(label);
 }
 const navigation = /^(?:设置|返回|主页|菜单|打开菜单|更多选项|上一页|下一页|搜索|展开|折叠|收起|settings|back|home|menu|open menu|more options|previous page|next page|search|expand|collapse)$/iu;
+const area = n => Math.max(0, n.bounds[2] - n.bounds[0]) * Math.max(0, n.bounds[3] - n.bounds[1]);
 const visible = n => n.bounds[2] > n.bounds[0] && n.bounds[3] > n.bounds[1];
 const clickable = n => n.flags.clickable || n.actions?.includes('activate');
 const actionable = n => n.flags.enabled && clickable(n);
+function tapInBounds({ x, y }, [left, top, right, bottom], dx = 0, dy = 0) {
+  return x >= left - dx && x < right + dx && y >= top - dy && y < bottom + dy;
+}
+
 export function targetOf(action, s) {
   if (action.type === 'activate') {
     // Android retains references for text and clickable nodes even when their bounds are clipped.
@@ -331,7 +336,7 @@ export function targetOf(action, s) {
     return;
   }
   const matches = s.nodes.filter(n => visible(n) && (action.type === 'tap' ?
-    actionable(n) && n.bounds[0] <= action.x && action.x < n.bounds[2] && n.bounds[1] <= action.y && action.y < n.bounds[3] :
+    actionable(n) && tapInBounds(action, n.bounds) :
     n.ref === action.ref));
   if (matches.length === 1) return matches[0];
 }
@@ -458,7 +463,6 @@ export function inspectSnapshot(s, verifiedTutorial = false) {
   if (embedded) return block('review', 'unverified_embedded_content', embedded);
 
   // Android emits parents first. A launcher layout may have no text of its own, or only a content description.
-  const area = n => Math.max(0, n.bounds[2] - n.bounds[0]) * Math.max(0, n.bounds[3] - n.bounds[1]);
   const largest = Math.max(...nodes.map(area));
   for (const n of nodes.toReversed()) {
     if (n.text?.trim() || n.contentDescription?.trim()) labeled.add(n.ref);
@@ -468,14 +472,19 @@ export function inspectSnapshot(s, verifiedTutorial = false) {
     }
   }
   if (!labeled.size) return withhold('review', 'unlabeled_tree');
-  const opaque = nodes.find(n => /(?:SurfaceView|TextureView)$/i.test(n.role || '') || !hasLabeledChild.has(n.ref) &&
+  const unreadable = s.nodes.filter(n => /(?:SurfaceView|TextureView)$/i.test(n.role || '') || !hasLabeledChild.has(n.ref) &&
     (n.role === 'web_view' || ['node','image'].includes(n.role) && !n.text?.trim() && area(n) > 0 && area(n) >= largest / 4));
   const snapshot = { snapshotId: s.snapshotId, package: app, windowTitle, nodes };
-  if (opaque) {
-    if (!desktop && !tutorial) return block('review', 'opaque_region', opaque);
-    // A wallpaper or launcher layer has no accessible descendants. Its pixels are unverifiable,
-    // but it does not invalidate the checked semantic labels and references on the rest of the desktop.
-    return { app, snapshot, tutorial, semanticOnly: true, diagnostic: diagnostic('opaque_region', opaque) };
+  if (unreadable.length) {
+    // A dismiss layer can keep the checked tree usable. Any other unreadable app content still requires review.
+    const opaque = unreadable.find(n => {
+      if (!['node','image'].includes(n.role)) return true;
+      if (dismissLayer(n)) return false;
+      const layout = n.className ? ['android.view.View','android.widget.FrameLayout'].includes(n.className) : byRef.has(n.parentRef);
+      return !(layout && n.role === 'node' && clickable(n) && !captions(n).length);
+    });
+    if (opaque && !desktop && !tutorial) return block('review', 'opaque_region', opaque);
+    return { app, snapshot, tutorial, semanticOnly: true, diagnostic: diagnostic('opaque_region', opaque ?? unreadable[0]) };
   }
   if (hiddenIdentifier) return { app, snapshot, tutorial, semanticOnly: true, diagnostic: hiddenIdentifier };
   return { app, snapshot, tutorial };
@@ -496,12 +505,14 @@ function resource(n) {
   // Keep standard Android IDs such as button1 intact.
   return prefix && /^[a-z]/iu.test(id.slice(prefix.length)) ? prefix + ' ' + id.slice(prefix.length) : id;
 }
-function manualControl(n, readCaption = true) {
+function manualControl(n, readCaption = true, matches = manualVerb) {
   const id = resource(n);
   const opensTrash = /^open trash$/iu.test(id.replace(widgetPrefix, '').trimStart());
-  return !opensTrash && manualVerb(id) || readCaption && captions(n).some(value =>
-    !(opensTrash && /^open trash$/iu.test(normalizedLabel(value))) && manualVerb(value));
+  return !opensTrash && matches(id) || readCaption && captions(n).some(value =>
+    !(opensTrash && /^open trash$/iu.test(normalizedLabel(value))) && matches(value));
 }
+const destructiveVerb = value => destructive.test(normalizedLabel(value));
+const destructiveControl = n => manualControl(n, true, destructiveVerb);
 
 export function needsTouchDensity(snapshot) {
   return snapshot && (snapshot.nodes.some(n => manualControl(n)) || filledField(snapshot) || transactionPage(snapshot)) &&
@@ -541,17 +552,26 @@ function wholeDialogTree(s, hasContainer, semantic) {
     !hasContainer && s.nodes.some(n => (semantic || visible(n)) && /^android:id\/(?:alertTitle|buttonPanel|button[123])$/.test(n.viewId));
 }
 
+function dismissLayer(n) {
+  return /\b(?:scrim|touch outside|outside touch|dim(?:med|ming)?|backdrop|dismiss|mask)\b/iu.test(resource(n)) ||
+    captions(n).some(label => /关闭|收起|取消|遮罩|蒙层|空白处|^(?:背景|background)$|\b(?:close|dismiss|cancel|scrim|backdrop|(?:tap|touch|click) outside)\b/iu.test(label.trim()));
+}
+
 // Keep only geometry with cached frames so source checks can repeat the same coverage test.
 export function snapshotCoverage(snapshot) {
   if (!snapshot) return;
   const [root, ...children] = snapshot.nodes;
   const coverage = { root: root.bounds };
-  // An identified dialog cannot attest to the opacity of its backdrop.
-  if (snapshot.nodes.some(modalContainer) || wholeDialogTree(snapshot, false, false)) return { ...coverage, content: [] };
   const parents = new Set(children.map(n => n.parentRef));
-  if (parents.has(root.ref) || root.role?.toLowerCase() === 'node')
-    coverage.content = children.filter(n => visible(n) &&
-      (!parents.has(n.ref) || actionable(n) && captions(n).length)).map(n => n.bounds);
+  // Even a labeled ancestor cannot attest to pixels behind a large dismiss target.
+  const largeLayer = area(root) / 4;
+  if (wholeDialogTree(snapshot, false, false) || snapshot.nodes.some(n => modalContainer(n) ||
+      visible(n) && area(n) >= largeLayer && (dismissLayer(n) || clickable(n) && !parents.has(n.ref) && !n.text?.trim())))
+    return { ...coverage, content: [] };
+  const hasContent = n => n.text?.trim() && !dismissLayer(n);
+  if (parents.has(root.ref) || root.role?.toLowerCase() === 'node' || !hasContent(root))
+    coverage.content = children.filter(n => visible(n) && hasContent(n) &&
+      (!parents.has(n.ref) || actionable(n))).map(n => n.bounds);
   return coverage;
 }
 
@@ -633,7 +653,32 @@ export function needsInputCheck(action, snapshot) {
 export function blankTutorialTap(action, snapshot) {
   return action.type === 'tap' && !snapshot.nodes.some(n =>
     (actionable(n) || n.text?.trim() || n.contentDescription?.trim()) &&
-    n.bounds[0] <= action.x && action.x < n.bounds[2] && n.bounds[1] <= action.y && action.y < n.bounds[3]);
+    tapInBounds(action, n.bounds));
+}
+
+function destructiveTapFinding(action, snapshot, target, minTouchSize) {
+  const owners = new Set(snapshot.nodes.filter(destructiveControl).map(n => n.ref));
+  if (!owners.size) return;
+  // A static label belongs to its first clickable ancestor. Every clickable
+  // container above that receiver may delegate a tap anywhere in its own bounds.
+  const containers = new Set();
+  for (const n of snapshot.nodes.toReversed()) {
+    if (!n.parentRef) continue;
+    if (owners.has(n.ref)) (clickable(n) ? containers : owners).add(n.parentRef);
+    if (containers.has(n.ref)) containers.add(n.parentRef);
+  }
+  if (target && owners.has(target.ref)) return diagnostic('manual_button', target);
+  // minTouchSize is 48dp in native pixels. Infinity keeps an unknown density conservative.
+  const pad = minTouchSize / 3, side = minTouchSize + pad;
+  const nearby = snapshot.nodes.some(n => {
+    if (!clickable(n) || !visible(n)) return false;
+    if (containers.has(n.ref) && tapInBounds(action, n.bounds)) return true;
+    if (!owners.has(n.ref)) return false;
+    const [left, top, right, bottom] = n.bounds;
+    const dx = Math.max(pad, (side - (right - left)) / 2), dy = Math.max(pad, (side - (bottom - top)) / 2);
+    return tapInBounds(action, n.bounds, dx, dy);
+  });
+  if (nearby) return diagnostic('ambiguous_touch_area', target);
 }
 
 function nearManualControl(action, snapshot, target, minTouchSize, dialogWindow) {
@@ -643,7 +688,7 @@ function nearManualControl(action, snapshot, target, minTouchSize, dialogWindow)
     const [left, top, right, bottom] = n.bounds;
     // A parent can put the extra touch area on either side of the icon.
     const dx = Math.max(0, minTouchSize - (right - left)), dy = Math.max(0, minTouchSize - (bottom - top));
-    return action.x >= left - dx && action.x < right + dx && action.y >= top - dy && action.y < bottom + dy &&
+    return tapInBounds(action, n.bounds, dx, dy) &&
       actionFinding({ type: 'activate', ref: n.ref }, snapshot, false, dialogWindow);
   });
 }
@@ -658,6 +703,10 @@ export function actionFinding(action, s, semanticOnly = false, dialogWindow = fa
     return ['home', 'recents'].includes(action.name) ? undefined : diagnostic('global_action');
   }
   const target = targetOf(action, s);
+  if (action.type === 'tap') {
+    const finding = destructiveTapFinding(action, s, target, minTouchSize);
+    if (finding) return finding;
+  }
   if (!target || !target.flags.enabled) {
     if (action.type === 'tap' && nearManualControl(action, s, target, minTouchSize, dialogWindow))
       return diagnostic('ambiguous_touch_area');
