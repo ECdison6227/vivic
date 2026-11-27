@@ -7,6 +7,6 @@ build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT
 mkdir "$build/classes" "$build/dex"
 platform="$ANDROID_HOME/platforms/android-37.0/android.jar"
-javac --release 8 -g:none -cp "$platform" -d "$build/classes" SettingsPane.java
-"$ANDROID_HOME/build-tools/36.0.0/d8" --min-api 35 --lib "$platform" --output "$build/dex" "$build/classes/vivic/phone/SettingsPane.class"
+javac --release 8 -g:none -cp "$platform" -d "$build/classes" SettingsPane.java AppLabel.java
+"$ANDROID_HOME/build-tools/36.0.0/d8" --min-api 35 --lib "$platform" --output "$build/dex" "$build/classes/vivic/phone/"*.class
 cp "$build/dex/classes.dex" ../lib/settings-pane.dex
