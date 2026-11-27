@@ -134,7 +134,7 @@ Vivic 部署使用 `gateway.tls.enabled: true` 和 `gateway.tls.autoGenerate: tr
 
 ## 最小画面与人工输入
 
-就绪、启动失败和交还时，原对话显示一句状态提示。唤醒轮次的顶层工具说明引导助手查询原任务、解释启动失败原因，或在就绪和交还后调用 `vivic_tablet` 观察画面。观察传 `{"action":"observe"}`，一步动作传 `{"action":"act","snapshotId":"…","confirmed":true,"mobileAction":{"type":"activate","ref":"n1"}}`。原版 Code Mode 将此工具保留在顶层。核心 `mobile_ui` 的顶层和目录入口访问专用节点时均提示改用新工具，其他已配对设备沿用宿主策略。
+就绪、启动失败和交还时，原对话显示一句状态提示。原版宿主把这类唤醒存为一条用户消息，插件无法改它的身份；唤醒的幂等键以 `vivic-phone-wake-` 开头，宿主记录为 `<键>:user`，Vivic 安卓据此前缀把它显示为「系统 · 平板」提示。其他客户端可按同一前缀处理。唤醒轮次的顶层工具说明引导助手查询原任务、解释启动失败原因，或在就绪和交还后调用 `vivic_tablet` 观察画面。观察传 `{"action":"observe"}`，一步动作传 `{"action":"act","snapshotId":"…","confirmed":true,"mobileAction":{"type":"activate","ref":"n1"}}`。原版 Code Mode 将此工具保留在顶层。核心 `mobile_ui` 的顶层和目录入口访问专用节点时均提示改用新工具，其他已配对设备沿用宿主策略。
 
 正常画面在面板可见时每秒请求一次 `vivic.phone.frame`。等待前一请求返回后再发下一次。助手已在等待或正在操作时，新的刷新请求返回 `TASK_BUSY`，客户端跳过本次刷新。像素变化或没有缓存帧时，服务重新核验控件和窗口来源。
 

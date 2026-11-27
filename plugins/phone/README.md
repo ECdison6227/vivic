@@ -86,7 +86,7 @@ Vivic 部署使用 `gateway.tls.enabled: true` 和 `gateway.tls.autoGenerate: tr
 
 网关面板使用连接认证的 `authenticatedUserProfile.profileId`，管理员连接的 `operator.admin` 对应网关所有者权限。共享身份须核实实际的共享令牌或密码认证；仅凭设备令牌连接的历史署名不能取得平板权限。首次确认仍要求管理员权限，查看、接管和订阅均核对原会话授权。宿主依据见 `config-contracts-BhONpkDo.d.ts:45113`、`gateway-client-identity-DcnKV-sX.mjs:44`、`operator-run-authority-BWHWfbaI.mjs:241` 和 `command-auth-DxeP2krj.mjs:373`。
 
-后台 `chat.send` 的正文只含就绪、失败或交还的状态提示。查询任务和观察画面的指令放在本轮顶层工具 `vivic_tablet` 的说明里。后台连接只有 `operator.write`，OpenClaw 的内部消息不会仅凭这个权限获得所有者标记。插件用自己为此次唤醒生成的幂等键匹配宿主实际派发的 `runId`，同时核对当前任务、`sessionKey` 和 `sessionId`。工具发现及调用使用原任务所有者身份核验最新的历史受众，同时复查本轮来源、回复目标与保留的会话授权。该唤醒仅能继续原任务。轮次结束、控制权变更或任务终止后即失效。缺少宿主运行标识或工具调用标识时拒绝操作。
+后台 `chat.send` 的正文只含就绪、失败或交还的状态提示。宿主仍把它存为用户消息，Vivic 安卓按幂等键前缀 `vivic-phone-wake-` 把它显示为「系统 · 平板」提示。查询任务和观察画面的指令放在本轮顶层工具 `vivic_tablet` 的说明里。后台连接只有 `operator.write`，OpenClaw 的内部消息不会仅凭这个权限获得所有者标记。插件用自己为此次唤醒生成的幂等键匹配宿主实际派发的 `runId`，同时核对当前任务、`sessionKey` 和 `sessionId`。工具发现及调用使用原任务所有者身份核验最新的历史受众，同时复查本轮来源、回复目标与保留的会话授权。该唤醒仅能继续原任务。轮次结束、控制权变更或任务终止后即失效。缺少宿主运行标识或工具调用标识时拒绝操作。
 
 查询类任务可以用已核验的界面树收尾。例如「关于本机」因设备标识隐藏截图时，助手仍可读出 Android 版本。按计划上报累计步数，达到计划总数后即可调用 `finish`。插件核对最新观察，只有画面通过检查时才附最后截图，其余情况展示完成摘要。已关联原任务的运行可以省略 `progress` 和 `finish` 的 `taskId`。任务工具返回 `ok:false` 时，按 `error` 中的中文提示处理。
 
