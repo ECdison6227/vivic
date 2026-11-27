@@ -3,3 +3,4 @@ node_modules/
 .DS_Store
 /evals/report*.md
 /evals/*-baseline.md
+/node_modules
