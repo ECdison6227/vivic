@@ -19,10 +19,12 @@ async function setup(t) {
   return { dir, enrollment, device };
 }
 
-test('设置码完成回执绑定唯一设备，忽略其他申请，只批准无障碍升级并核验在线命令', async t => {
+test('首次配对只保留回执设备的节点令牌，再批准无障碍升级并核验在线命令', async t => {
   const { dir, enrollment, device } = await setup(t);
   let approved = false, listCount = 0, pairReads = 0, liveCatalogReads = 0;
   let quiet = false;
+  const tokens = [{ role: 'node' }, { role: 'operator' }];
+  device.enableControl = async () => assert.deepEqual(tokens.filter(t => !t.revokedAtMs).map(t => t.role), ['node']);
   device.quietUpdates = async () => { assert.equal(liveCatalogReads, 2); quiet = true; };
   const rpc = async (method, p) => {
     let payload;
@@ -40,6 +42,14 @@ test('设置码完成回执绑定唯一设备，忽略其他申请，只批准�
         payload = { paired: pairReads++ ? [approved ? upgrade : base] : [],
           pending: [{ ...upgrade, nodeId: unrelated, requestId: 'not-ours' }, ...(approved ? [] : [upgrade])] };
         break;
+      case 'device.pair.list':
+        payload = { paired: [{ deviceId: unrelated, tokens: [{ role: 'operator' }] }, { deviceId: nodeId, tokens }] };
+        break;
+      case 'device.token.revoke':
+        assert.deepEqual(p, { deviceId: nodeId, role: 'operator' });
+        tokens[1].revokedAtMs = Date.now();
+        payload = { ...p, revokedAtMs: tokens[1].revokedAtMs };
+        break;
       case 'node.pair.approve':
         assert.deepEqual(p, { requestId: 'our-update' });
         assert.equal(approved, false);
@@ -56,13 +66,13 @@ test('设置码完成回执绑定唯一设备，忽略其他申请，只批准�
   await enrollment.enroll(device, rpc, () => {});
   assert.equal(quiet, true);
   assert.equal(device.nodeId, nodeId);
-  assert.deepEqual(new Enrollment(dir).record, { nodeId });
+  assert.deepEqual(new Enrollment(dir).record, { nodeId, nodeOnly: true });
   assert.doesNotMatch(await readFile(enrollment.file, 'utf8'), /secret|our-setup/);
 });
 
 test('超出本次启用的命令、权限或能力一律拒批', async t => {
   const { enrollment, device } = await setup(t);
-  enrollment.save({ nodeId });
+  enrollment.save({ nodeId, nodeOnly: true });
   for (const [before, pending] of [
     [[base], { ...upgrade, commands: [...mobile, 'system.run'] }],
     [[base], { ...upgrade, permissions: { camera: true } }],

@@ -1,4 +1,5 @@
 import { isHome, systemUi } from './screen.js';
+import { outsideRect } from './pixels.js';
 
 const knownTypes = new Map([[1, 'BASE_APPLICATION'], [2, 'APPLICATION'], [1003, 'APPLICATION_ATTACHED_DIALOG'],
   [2000, 'STATUS_BAR'], [2011, 'INPUT_METHOD'], [2012, 'INPUT_METHOD_DIALOG'], [2013, 'WALLPAPER'],
@@ -66,7 +67,7 @@ function focusInfo(dump) {
   };
 }
 
-export async function windowContext(dump, observed, observedTutorial, shell) {
+export async function windowContext(dump, observed, observedTutorial, shell, rootBounds) {
   const layers = dump.split(/^[ \t]*Window #\d+ Window\{/m).slice(1).map(readWindow).filter(w => !w.hidden);
   // screencap reads the default display. Only WMS ownership, type and the
   // visible window's actual frame authorize ignoring these pixels.
@@ -97,6 +98,10 @@ export async function windowContext(dump, observed, observedTutorial, shell) {
   if (exposed.some(w => !w.owner)) return { privateSource: 'unknown_visible_windows' };
 
   const top = windows[0];
+  // A sheet can also be the accessible root inside a single activity window.
+  // Only the verified system bars may extend beyond that root.
+  const uncovered = rootBounds && top.frame && systemBars.reduce(
+    (regions, bar) => regions.flatMap(rect => outsideRect(rect, bar.bounds)), outsideRect(top.frame, rootBounds)).length > 0;
   let tutorial = false;
   if (isHome(top.verifiedOwner) && top.title === 'Taskbar Overlay')
     tutorial = observed === top.owner && observedTutorial ||
@@ -123,7 +128,7 @@ export async function windowContext(dump, observed, observedTutorial, shell) {
   if (tutorial) {
     if (keyboard) return { privateSource: 'protected_window' };
     if (observed !== top.owner && observed !== app) return { retryForeground: app };
-    return { ...bars, tutorial: top.token, tutorialOwner: top.owner, semanticOnly: windows.length > 1 || anchor < 0, dialogWindow: false };
+    return { ...bars, tutorial: top.token, tutorialOwner: top.owner, semanticOnly: windows.length > 1 || anchor < 0 || !!uncovered, dialogWindow: false };
   }
   if (anchor < 0) return app === observed ? { privateSource: 'unknown_visible_windows' } : { retryForeground: app };
   // For an actual system dialog the node can legitimately observe its own tree.
@@ -137,12 +142,14 @@ export async function windowContext(dump, observed, observedTutorial, shell) {
       windows.every(w => w.verifiedOwner === observed && w.activity && w.display === '0' &&
         !privateWindow(w) && !w.flags.has('DIM_BEHIND') && w.frame?.every(Number.isSafeInteger))) {
     const [left, right] = [...windows].sort((a, b) => a.frame[0] - b.frame[0]);
-    if (!right) return { ...bars, dialogWindow, settingsPanes: [{ bounds: left.frame, token: left.token }] };
+    if (!right) return { ...bars, dialogWindow, ...(uncovered && { semanticOnly: true }), settingsPanes: [{ bounds: left.frame, token: left.token }] };
     if (left.frame[0] < left.frame[2] && left.frame[2] <= right.frame[0] && right.frame[0] < right.frame[2] &&
         left.frame[1] === right.frame[1] && left.frame[3] === right.frame[3] && left.frame[1] < left.frame[3])
       return { ...bars, dialogWindow, semanticOnly: true,
         settingsPanes: [left, right].map(w => ({ bounds: w.frame, token: w.token })) };
   }
-  return windows.some(w => w.owner !== observed) || windows.slice(anchor + 1).some(privateWindow) ?
+  // rootInActiveWindow describes only one window, even when a translucent
+  // dialog and the visible activity beneath it have the same package.
+  return windows.length > 1 || dialogWindow || !active.activity || uncovered ?
     { ...bars, dialogWindow, semanticOnly: true } : { ...bars, dialogWindow };
 }

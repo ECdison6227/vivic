@@ -116,9 +116,29 @@ function shortPasscodeIn(line) {
     raw !== after && /^\S{1,16}$/u.test(after.trim());
 }
 
+function* credentialRows(node, byRef) {
+  const seen = new Set();
+  for (let n = node; n && !seen.has(n.ref) && !/^(?:list|menu)$/iu.test(n.role); n = byRef.get(n.parentRef)) {
+    seen.add(n.ref);
+    if (clickable(n) || itemRole.test(n.role)) yield n.ref;
+    if (itemRole.test(n.role)) break;
+  }
+}
+
 function credentialFinding(labels, byRef, app) {
   for (const [i, label] of labels.entries()) {
-    if (!passwordLabel.test(label.value) || navigationCaption(label, byRef, app)) continue;
+    if (!passwordLabel.test(label.value)) continue;
+    const field = label.value.trim();
+    if (label.node && credentialLabel.exec(field)?.[0] === field) {
+      const rows = new Set(credentialRows(label.node, byRef));
+      if (rows.size) for (const other of labels) {
+        if (!other.node || other.node === label.node && other.value.trim() === field) continue;
+        if (!credentialRows(other.node, byRef).some(ref => rows.has(ref))) continue;
+        const reason = credentialReason(field, other.value);
+        if (reason) return { reason, label };
+      }
+    }
+    if (navigationCaption(label, byRef, app)) continue;
     const lines = label.value.trim().split(/\r?\n/);
     for (const [index, raw] of lines.entries()) {
       const line = raw.trim();
@@ -131,7 +151,6 @@ function credentialFinding(labels, byRef, app) {
     }
     // A bare field label must be its own node. An adjacent caption on a
     // navigation button or a window title does not label the next view's value.
-    const field = label.value.trim();
     if (!label.node || credentialLabel.exec(field)?.[0] !== field ||
         !field.endsWith(':') && (label.node.flags.clickable || label.node.actions?.includes('activate'))) continue;
     const b = label.node.bounds;
@@ -292,7 +311,6 @@ function manualVerb(value) {
 }
 const navigation = /^(?:设置|返回|主页|菜单|打开菜单|更多选项|上一页|下一页|搜索|展开|折叠|收起|settings|back|home|menu|open menu|more options|previous page|next page|search|expand|collapse)$/iu;
 const visible = n => n.bounds[2] > n.bounds[0] && n.bounds[3] > n.bounds[1];
-const nodeLabels = n => [n.text, n.contentDescription, n.viewId?.split('/').at(-1)];
 const clickable = n => n.flags.clickable || n.actions?.includes('activate');
 const actionable = n => n.flags.enabled && clickable(n);
 export function targetOf(action, s) {
@@ -463,7 +481,7 @@ export function inspectSnapshot(s, verifiedTutorial = false) {
   return { app, snapshot, tutorial };
 }
 
-const backLabel = /^(?:返回(?:上一级|上一页)?|向上导航|上一页|back|go back|navigate up|up|previous page|nav back|arrow back|home as up)$/iu;
+const backLabel = /^(?:返回(?:上一级|上一页)?|关闭|向上导航|上一页|back|close|go back|navigate up|up|previous page|nav back|arrow back|home as up)$/iu;
 const hasExistingText = node => node.text !== null && node.text !== '';
 const isInput = n => n.flags.editable || n.role === 'text_field' || n.actions?.includes('set_text');
 const activeInput = n => (visible(n) || n.flags.focused) && isInput(n);
@@ -471,8 +489,19 @@ const filledField = s => s.nodes.find(n => activeInput(n) && hasExistingText(n))
 
 const captions = n => [n.text, n.contentDescription].filter(v => v?.trim());
 // Resource names glue a widget prefix onto the verb (btndelete, ibSend, iv_trash).
-const resource = n => normalizedLabel(n.viewId?.split('/').at(-1)?.replace(/([A-Z])([A-Z][a-z])/gu, '$1 $2')
-  .replace(/^(btn|button|ib|iv|img|icon|ic|action|fab|menu)(?=[a-z])/iu, '$1 '));
+const widgetPrefix = /^(?:btn|button|ib|iv|img|icon|ic|action|fab|menu)/iu;
+function resource(n) {
+  const id = normalizedLabel(n.viewId?.split('/').at(-1)?.replace(/([A-Z])([A-Z][a-z])/gu, '$1 $2'));
+  const prefix = widgetPrefix.exec(id)?.[0];
+  // Keep standard Android IDs such as button1 intact.
+  return prefix && /^[a-z]/iu.test(id.slice(prefix.length)) ? prefix + ' ' + id.slice(prefix.length) : id;
+}
+function manualControl(n, readCaption = true) {
+  const id = resource(n);
+  const opensTrash = /^open trash$/iu.test(id.replace(widgetPrefix, '').trimStart());
+  return !opensTrash && manualVerb(id) || readCaption && captions(n).some(value =>
+    !(opensTrash && /^open trash$/iu.test(normalizedLabel(value))) && manualVerb(value));
+}
 
 // The Android collector emits parents before children. Text on a non-clickable
 // child labels a composite button; a nested clickable control has its own action.
@@ -512,7 +541,8 @@ function dialogFinding(s, target, dialogWindow, semantic) {
   const controls = semantic ? scope : scope.filter(visible);
   const labels = controls.flatMap(captions);
   if (wholeWindow && s.windowTitle !== s.package && s.windowTitle) labels.push(s.windowTitle);
-  if (labels.some(manualVerb) || controls.some(n => manualVerb(resource(n))) || hasAmount(labels.join(' '))) return diagnostic('manual_dialog', target);
+  if (scope.some(n => manualControl(n, semantic || visible(n))) || wholeWindow && s.windowTitle !== s.package && manualVerb(s.windowTitle) ||
+      hasAmount(labels.join(' '))) return diagnostic('manual_dialog', target);
 }
 
 function transactionPage(s) {
@@ -532,10 +562,6 @@ function formPrimary(target, labels) {
   return labels.some(v => primaryCaption.test(v.trim())) || primaryId.test(id) || submission.test(id);
 }
 
-function controlNodes(target, s, action) {
-  const scope = subtree(s.nodes, target, true);
-  return action.type === 'activate' ? scope : scope.filter(visible);
-}
 // Detection also checks fragments and resource IDs. Naming a button to the user
 // requires one unambiguous, complete caption from the button itself.
 const manualButtonNames = new Set([
@@ -567,16 +593,14 @@ function buttonName(controls, labels, snapshot, action) {
   }
   if (!controls.some(n => valueRefs.has(n.ref))) return name;
 }
-function backButton(target, labels) {
-  return target && (backLabel.test(resource(target)) ||
-    labels.some(v => backLabel.test(normalizedLabel(v))));
+function backButton(n) {
+  return backLabel.test(resource(n).replace(widgetPrefix, '').trimStart()) || captions(n).some(v => backLabel.test(normalizedLabel(v)));
 }
 export function needsInputCheck(action, snapshot) {
   if (action.type === 'set_text' || action.type === 'global_action' && action.name === 'back') return true;
   if (!['activate', 'tap'].includes(action.type)) return false;
   const target = targetOf(action, snapshot);
-  const child = action.type === 'activate' && action.ref !== target?.ref && snapshot.nodes.find(n => n.ref === action.ref);
-  return target && (backButton(target, controlNodes(target, snapshot, action).flatMap(captions)) || child && backButton(child, captions(child)));
+  return target && subtree(snapshot.nodes, target, true).some(backButton);
 }
 
 export function blankTutorialTap(action, snapshot) {
@@ -607,16 +631,17 @@ export function actionFinding(action, s, semanticOnly = false, dialogWindow = fa
     return hasExistingText(target) ? diagnostic('replace_existing_text', target) : undefined;
   }
   if (action.type === 'scroll') return target.flags.scrollable && target.actions?.includes('scroll_' + action.direction) &&
-    !nodeLabels(target).some(manualVerb) ? undefined : diagnostic('unverified_scroll', target);
+    !manualControl(target) ? undefined : diagnostic('unverified_scroll', target);
   if (!['activate', 'tap'].includes(action.type) || !actionable(target)) return diagnostic('unverified_action', target);
   const child = action.type === 'activate' && action.ref !== target.ref && s.nodes.find(n => n.ref === action.ref);
-  const controls = controlNodes(target, s, action);
-  const labels = controls.flatMap(captions);
-  if (backButton(target, labels) || child && backButton(child, captions(child))) {
+  const controls = subtree(s.nodes, target, true);
+  const displayed = action.type === 'activate' ? controls : controls.filter(visible);
+  const labels = displayed.flatMap(captions);
+  if (controls.some(backButton)) {
     const field = filledField(s);
     if (field) return diagnostic('back_with_existing_text', field);
   }
-  if (labels.some(manualVerb) || controls.some(n => manualVerb(resource(n)))) return diagnostic('manual_button', target);
+  if (controls.some(n => manualControl(n, action.type === 'activate' || visible(n)))) return diagnostic('manual_button', target);
   const dialog = dialogFinding(s, child || target, dialogWindow, action.type === 'activate');
   if (dialog) return dialog;
   if (s.nodes.some(n => isInput(n) && n.text?.length)) {

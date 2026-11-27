@@ -395,7 +395,7 @@ export class AndroidDevice {
     const shell = async args => (await this.privateAdb(['shell', ...args], guard, signal, { diagnostic: true })).toString();
     await resetDesktop(shell, guard, observe, appPackage, signal);
   }
-  async screenContext(app, guard, observedTutorial = false, snapshot) {
+  async screenContext(app, guard, observedTutorial = false, snapshot, rootBounds = snapshot?.nodes[0]?.bounds) {
     // SENDTO handlers include the selected SMS app irrespective of its package name.
     // Read visible window names separately: rootInActiveWindow can miss a SystemUI overlay.
     const shell = async args => (await this.privateAdb(['shell', ...args], guard)).toString().trim();
@@ -411,11 +411,10 @@ export class AndroidDevice {
     }
     const dump = await shell(['dumpsys', 'window', '-a', 'visible']);
     guard();
-    const context = await windowContext(dump, app, observedTutorial, shell);
+    const context = await windowContext(dump, app, observedTutorial, shell, rootBounds);
     const panes = context.settingsPanes;
-    const rootBounds = snapshot?.nodes[0]?.bounds;
     const active = panes?.find(p => p.bounds.every((v, i) => v === rootBounds?.[i]));
-    if (!active) return context;
+    if (!active || !snapshot) return context;
     const other = panes.find(p => p !== active);
     if (snapshot.nodes.some(isUptimeTitle)) {
       try {

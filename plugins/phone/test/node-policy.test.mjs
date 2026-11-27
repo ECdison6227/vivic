@@ -116,6 +116,25 @@ test('签名、专用身份、一次性设置码及网关认证应答全部匹�
   }
 });
 
+test('安卓配对握手只收到可用的节点令牌', () => {
+  const guest = new Socket(), upstream = new Socket(), connect = nodeConnect('setup', true);
+  const device = { linkTicket: { hash: digest('setup'), expiresAtMs: Date.now() + 30000 } };
+  relayNodeLink(guest, upstream, assert.fail, device);
+  upstream.receive(handshake);
+  guest.receive(connect);
+  const reply = hello('bootstrap-token');
+  Object.assign(reply.payload.auth, { deviceToken: 'valid-node', deviceTokens: [
+    { role: 'operator', deviceToken: 'valid-operator', scopes: ['operator.read', 'operator.write'] },
+  ] });
+  upstream.receive(reply);
+  const auth = guest.frames.at(-1).payload.auth;
+  assert.equal(auth.deviceToken, 'valid-node');
+  // The stock Android client retires bootstrap auth only after saving both role slots.
+  assert.ok(auth.deviceTokens.find(t => t.role === 'operator')?.deviceToken);
+  assert.deepEqual(auth.deviceTokens[0].scopes, []);
+  assert.doesNotMatch(JSON.stringify(guest.frames), /valid-operator/);
+});
+
 test('专用连接只交付网关已核验的一次性调用，所有其他命令在安卓前被拒绝', async () => {
   const guest = new Socket(), upstream = new Socket(), permits = new NodePermits(), connect = nodeConnect();
   const nodeId = connect.params.device.id;

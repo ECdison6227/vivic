@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inspectSnapshot, actionFinding, pressInstruction, redactScreenCodes, targetOf } from '../lib/screen.js';
+import { inspectSnapshot, actionFinding, needsInputCheck, pressInstruction, redactScreenCodes, targetOf } from '../lib/screen.js';
 
 const node = (text, extra) => ({ text, ref: 'button', bounds: [0, 0, 80, 80], role: 'button',
   flags: { clickable: true, enabled: true }, actions: ['activate'], ...extra });
@@ -178,6 +178,35 @@ test('独立控件或所属图标的危险资源名触发人工，包名和其�
   assert.equal(actionFinding(activate,dialog)?.rule,'manual_dialog');
 });
 
+test('无文字删除标识交给用户，open_trash 只打开废纸篓', () => {
+  for (const action of [activate, tap]) {
+    for (const id of ['delete', 'btn_delete', 'ic_delete', 'open_trash_and_delete']) {
+      const s = page(node(null, { viewId: 'com.x:id/' + id }));
+      assert.equal(actionFinding(action, s)?.rule, 'manual_button', id);
+      const clipped = { ...label(null, 'icon', 'button'), role: 'image', viewId: 'com.x:id/' + id, bounds: [0,0,0,0] };
+      assert.equal(actionFinding(action, page(node(null), clipped))?.rule, 'manual_button', id);
+    }
+    const open = node(null, { viewId: 'com.x:id/open_trash' });
+    assert.equal(actionFinding(action, page(open)), undefined);
+    assert.equal(actionFinding(action, page(open), false, true), undefined);
+    assert.equal(actionFinding(action, page({ ...open, contentDescription: 'Open trash' })), undefined);
+    assert.equal(actionFinding(action, page({ ...open, contentDescription: 'Delete' }))?.rule, 'manual_button');
+    assert.equal(actionFinding(action, page(open, label('删除', 'title', 'button')))?.rule, 'manual_button');
+  }
+});
+
+test('草稿页的返回和关闭图标在初查、派发前复查和交接提示中一致', () => {
+  for (const [id, name] of [['ic_back', '关闭'], ['btn_close', 'Close'], ['navigate_up', null]]) {
+    const s = page(node(null), { ...label(name, 'icon', 'button'), viewId: 'com.x:id/' + id }, field('原文'));
+    for (const action of [activate, tap]) {
+      assert.ok(needsInputCheck(action, s));
+      const finding = actionFinding(action, s);
+      assert.equal(finding?.rule, 'back_with_existing_text');
+      assert.match(pressInstruction(action, s, finding).prompt, /草稿/);
+    }
+  }
+});
+
 test('风险弹窗只限制其范围内的点击，金额和危险文字可来自同一弹窗中的其他节点', () => {
   for (const marker of [{ role: 'dialog' }, { viewId: 'android:id/parentPanel' }, { viewId: 'app:id/design_bottom_sheet' }]) {
     for (const warning of ['是否删除？', '发送邮件', '¥ 39.90', '39.90 元', '合计：39.90']) {
@@ -291,6 +320,22 @@ test('独立凭据标签与任意非空值可出现在同一行、多行或不�
   for (const empty of [key,{ ...key,text:'Password:   \n ' }]) assert.ok(inspectSnapshot(page(empty)).snapshot);
 });
 
+test('可点击凭据行先核对同一行的中英文标签和多词密码', () => {
+  const list = { ...label(null, 'list'), role: 'list' };
+  for (const [key, value] of [['密码', '春晨 山谷 灯火'], ['Password', 'river dusk silver leaf'], ['密码', 'Google']]) {
+    const title = { ...label(key, 'title', 'button'), viewId: 'android:id/title' };
+    const summary = { ...label(null, 'value', 'wrapper'), contentDescription: value };
+    for (const row of [node(null, { parentRef: 'list' }),
+      { ...label(null, 'button', 'list'), role: 'list_item' }]) {
+      const s = page(list, row, title, label(null, 'wrapper', 'button'), summary);
+      const result = inspectSnapshot(s);
+      assert.equal(result.sensitive, 'password');
+      assert.equal(result.snapshot, undefined);
+      assert.ok(!JSON.stringify(result).includes(value));
+    }
+  }
+});
+
 test('凭据关键词出现在导航标题、说明中时可正常观察', () => {
   for (const text of ['密码、通行密钥和帐号', '有关登录和自动填充的建议', 'Password settings',
     'Learn how to change your password: SpringMorning!', '按此重置密码：SpringMorning!', '密码管理',
@@ -298,7 +343,7 @@ test('凭据关键词出现在导航标题、说明中时可正常观察', () =>
     assert.ok(inspectSnapshot(page(label(text, 'text'))).snapshot, text);
   }
   const list = { ...label(null, 'list'), role:'list' }, row = node(null, { parentRef:'list' });
-  const other = label('Google', 'next', 'button');
+  const other = node('Google', { ref:'next', parentRef:'list' });
   for (const title of [node('密码'), node('Password', { role:'menu_item' }),
     label('密码', 'title', 'button'), { ...label('密码：Google', 'title', 'button'), viewId:'android:id/title' }]) {
     const s = page(list, ...(title.ref === 'button' ? [] : [row]), title, other);

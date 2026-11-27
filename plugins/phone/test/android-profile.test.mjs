@@ -310,7 +310,7 @@ test('从最上层同包窗口识别原生弹窗，底层弹窗和系统栏的�
   for (const [windows, expected] of [[[status, activity, popup], false], [[status, popup, activity], true],
     [[popup.replace('ty=APPLICATION','ty=APPLICATION_ATTACHED_DIALOG').replace('DIM_BEHIND',''), activity], true]]) {
     device.privateAdb = async args => Buffer.from(args.includes('query-activities') ? 'No activities found' : windows.join('\n'));
-    assert.deepEqual(await device.screenContext('example.app', () => {}), { dialogWindow:expected });
+    assert.deepEqual(await device.screenContext('example.app', () => {}), { dialogWindow:expected, semanticOnly:true });
   }
 });
 

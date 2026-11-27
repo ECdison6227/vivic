@@ -716,12 +716,47 @@ test('finish 把设置开机计时证据限定到本次活动窗口的当前字�
   });
 });
 
+test('finish 复核助手看过的整屏像素，状态灯变色须重新观察', async t => {
+  for (const when of ['收尾前', '复读界面树期间', '面板刷新后', '面板看见变化后恢复', '动作仅返回界面树', '取帧失败']) await t.test(when, async t => {
+    const f = await fixture(t), page = snapshot('设备状态', 'example.monitor');
+    let red = false;
+    pixelTablet(f, pixel => pixel(128, 50, red ? 255 : 0, red ? 0 : 255, 0));
+    const { gateway } = pollingTablet(f, page);
+    const observed = await f.operate();
+    assert.ok(observed.content.some(c => c.type === 'image'));
+    if (when === '动作仅返回界面树') {
+      const waited = await f.operate({ action: 'act', snapshotId: observed.details.snapshotId, mobileAction: { type: 'wait', ms: 1 } });
+      assert.ok(waited.content.every(c => c.type === 'text'));
+    }
+    f.task({ action: 'progress', completed: 2, current: '已查看状态灯' });
+    if (when === '复读界面树期间') {
+      const observe = f.phone.rpc;
+      f.phone.rpc = async (...args) => { red = true; return observe(...args); };
+    } else red = true;
+    if (when.startsWith('面板')) assert.ok((await gateway.rpc('frame')).base64);
+    if (when === '面板看见变化后恢复') red = false;
+    if (when === '取帧失败') f.device.captureScreen = async () => { throw Error('截图不可用'); };
+    await assert.rejects(f.task({ action: 'finish', summary: '状态灯为绿' }), /重新 observe/);
+    assert.equal(f.phone.task.phase, 'running');
+    assert.equal(f.phone.task.summary, undefined);
+    assert.equal(f.phone.task.finalFrame, undefined);
+    assert.ok(!f.events.some(e => e.kind === 'completed'));
+    if (when !== '取帧失败') {
+      assert.ok((await f.operate()).content.some(c => c.type === 'image'));
+      assert.equal((await f.task({ action: 'finish', summary: red ? '状态灯为红' : '状态灯为绿' })).phase, 'completed');
+    }
+  });
+});
+
 test('finish 的被动文字、运动证据与最终截图', async t => {
   const cases = ['已覆盖的计时', '首次没跳后补采', '同块相邻动画', '静态新提示', '运动块中原本静止的提示',
     '补采时新提示消失', '面板看见提示后恢复', '文字在跳但描述只改一次', '可点击', '可编辑', '只有动作', '可点击行的标题',
     '节点增加', '节点删除', '窗口变化', '边界变化', '缓存像素相同但树变了', '补采时出现敏感文字', '最终截图前窗口改变'];
-  for (const kind of cases) await t.test(kind, async t => {
+  const scenarios = cases.map(kind => [kind, false]);
+  scenarios.push(['已覆盖的计时', true], ['首次没跳后补采', true]);
+  for (const [kind, semanticOnly] of scenarios) await t.test(kind + (semanticOnly ? '（纯语义）' : ''), async t => {
     const f = await fixture(t), page = snapshot('设置');
+    f.device.screenContext = async () => ({ semanticOnly });
     page.nodes[0].bounds = [120,70,192,106];
     const label = { ref: 'value', role: 'text', className:'android.widget.Chronometer', bounds: [5,6,26,27], flags: {}, actions: [], text: '00:20' };
     if (kind === '可点击') label.flags.clickable = true;
@@ -772,14 +807,15 @@ test('finish 的被动文字、运动证据与最终截图', async t => {
     if (kind === '窗口变化') page.windowTitle = '其他窗口';
     if (kind === '边界变化') label.bounds = [4,6,26,27];
     const finish = f.task({ action: 'finish', summary: '已核实用时' });
-    if (['已覆盖的计时','首次没跳后补采'].includes(kind)) {
+    if (semanticOnly) {
       assert.equal((await finish).phase, 'completed');
       assert.equal(repeated, Number(kind === '首次没跳后补采'));
-      assert.ok(lastFrame);
-      assert.notEqual(lastFrame, observedFrame);
-      assert.equal((await gateway.rpc('frame')).base64, lastFrame);
+      assert.equal(observedFrame, undefined);
+      assert.equal(lastFrame, undefined);
     } else {
-      await assert.rejects(finish, kind === '补采时出现敏感文字' ? /独占/ : /界面树已变化.*observe/);
+      const failure = ['已覆盖的计时','首次没跳后补采'].includes(kind) ? /截图一致.*observe/ :
+        kind === '补采时出现敏感文字' ? /独占/ : /界面树已变化.*observe/;
+      await assert.rejects(finish, failure);
       assert.equal(f.phone.task.finalFrame, undefined);
       assert.equal(f.phone.task.summary, undefined);
     }
@@ -820,6 +856,8 @@ test('finish 仅放行身份已核实的只读时钟、原生计时器和设置�
     const f = await fixture(t), page = snapshot('设置', options.app);
     page.nodes[0].bounds = [120,70,192,106];
     const { field = 'text', sampled = false, allowed = false, summary = '已核实当前状态' } = options;
+    // Exercise the semantic timer policy independently of visible-image equality.
+    f.device.screenContext = async () => ({ semanticOnly: true });
     if (options.title) page.nodes[0].text = options.title;
     const status = { ref:'status', role:options.role ?? 'text', className:options.className ?? 'android.widget.TextView',
       viewId:options.viewId, [field]:first, bounds:[5,6,26,27], flags:{}, actions:[] };
@@ -1085,6 +1123,35 @@ test('正常画面按像素读回，变化后拒绝旧帧；完成摘要和最�
   assert.equal(g.pushes.at(-1).payload.finalSnapshot.base64, 'frame-data');
 });
 
+test('旧配对先撤销操作者令牌，回执不符时不开机，重试沿用原节点', async t => {
+  const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const f = await fixture(t, { confirmed: true }, false);
+  f.device.enrollment = new Enrollment(dir);
+  f.device.enrollment.save({ nodeId: dedicated });
+  const begin = () => f.phone.taskAction({ ...ctx, runId: randomUUID() }, { action: 'begin', intent: '读取平板', plan: ['观察'] });
+  const normal = f.phone.rpc;
+  let revoked = false;
+  f.phone.rpc = async (method, params, signal, enrollment) => {
+    if (method === 'node.list') return normal(method);
+    assert.equal(enrollment, true);
+    signal.throwIfAborted();
+    if (method === 'device.pair.list') return { ok: true, payload: { paired: [
+      { deviceId: dedicated, tokens: [{ role: 'node' }, { role: 'operator' }] },
+    ] } };
+    assert.equal(method, 'device.token.revoke');
+    assert.deepEqual(params, { deviceId: dedicated, role: 'operator' });
+    return { ok: true, payload: { ...params, deviceId: revoked ? dedicated : other, revokedAtMs: Date.now() } };
+  };
+  await assert.rejects(begin(), /未确认撤销/);
+  assert.equal(f.device.starts, 0);
+  f.device.enrollment = new Enrollment(dir);
+  assert.deepEqual(f.device.enrollment.record, { nodeId: dedicated });
+  revoked = true;
+  assert.equal((await begin()).phase, 'running');
+  assert.deepEqual(new Enrollment(dir).record, { nodeId: dedicated, nodeOnly: true });
+});
+
 test('首次确认立即返回，冷启动及配对跨请求与连接断开继续，发一次 ready 并唤醒原会话', { timeout: 3000 }, async t => {
   const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -1247,6 +1314,7 @@ test('启动、配对或 quietUpdates 失败不占用平板，同一任务重试
   f.device.enableControl = async () => {};
   f.device.quietUpdates = async () => stage('quietUpdates');
   const g = gatewayFixture(f, async method => {
+    if (method === 'device.pair.list') return { ok: true, payload: { paired: [{ deviceId: dedicated, tokens: [{ role: 'node' }] }] } };
     if (method === 'node.pair.list') { stage('配对'); return { ok: true, payload: { paired: [node] } }; }
     return { ok: true, payload: method === 'node.list' ? { nodes: [node] } : {} };
   });
@@ -1347,7 +1415,9 @@ function pixelTablet(f, paint) {
     assert.deepEqual(args, ['exec-out', 'screencap']);
     const image = new PNG({ width: 224, height: 140 });
     image.data.fill(255);
-    paint((x, y, value) => { image.data[(y * image.width + x) * 4] = value; }, ++captures);
+    paint((x, y, r, g = 255, b = 255) => {
+      image.data.set([r, g, b], (y * image.width + x) * 4);
+    }, ++captures);
     const header = Buffer.alloc(16);
     header.writeUInt32LE(image.width, 0);
     header.writeUInt32LE(image.height, 4);
@@ -3438,7 +3508,7 @@ const e2e16Windows = [
   wmWindow('7f34a51', 'ShellDropTarget', sysui, 'ty=DRAG'),
   wmWindow('526804c', 'InputMethod', 'com.google.android.inputmethod.latin', 'ty=INPUT_METHOD') + '\n  mHasSurface=false',
   wmWindow('55709a2', settings + '/' + settings + '.Settings$NetworkDashboardActivity', settings, 'ty=BASE_APPLICATION'),
-  wmWindow('466f1a9', settings + '/' + settings + '.Settings', settings, 'ty=BASE_APPLICATION'),
+  wmWindow('466f1a9', settings + '/' + settings + '.Settings', settings, 'ty=BASE_APPLICATION') + '\n  mObscured=true',
   wmWindow('2ccd525', launcher + '/' + launcher + '.NexusLauncherActivity', launcher, 'ty=BASE_APPLICATION') + '\n  mObscured=true',
   wmWindow('4887410', 'top.edsionc.vivic.debug/ai.openclaw.app.MainActivity', 'top.edsionc.vivic.debug', 'ty=BASE_APPLICATION') + '\n  isOnScreen=false',
   wmWindow('5b7785b', 'com.android.systemui.wallpapers.ImageWallpaper', sysui, 'ty=WALLPAPER'),
@@ -3770,6 +3840,31 @@ test('系统任务栏窗口未显示教学时隐藏未核验像素；面板刷�
   assert.match((await g.rpc('frame')).error, /独占/);
   assert.equal(f.phone.task.intervention.reason, 'overlay');
   assert.equal(f.phone.observation, undefined);
+});
+
+test('同应用半屏弹窗下仍显示验证码时，助手、面板和收尾均隐藏截图', async t => {
+  const app = 'example.inbox';
+  for (const attrs of ['ty=APPLICATION_ATTACHED_DIALOG fl=DIM_BEHIND', 'ty=APPLICATION_PANEL', 'ty=BASE_APPLICATION', '内嵌面板']) {
+    const f = await fixture(t);
+    const underlying = snapshot('验证码 654321', app);
+    const modal = snapshot('请选择日期', app);
+    const base = wmWindow('abc', app + '/.Inbox', app, 'ty=BASE_APPLICATION') + '\n  mFrame=[0,0][200,200]';
+    const dialog = wmWindow('def', '日期', app, attrs) + '\n  mFrame=[0,100][200,200]';
+    underlying.nodes[0].bounds = [0,0,200,100];
+    modal.nodes[0].bounds = [0,100,200,200];
+    useWindows(f, () => attrs === '内嵌面板' ? [base] : [dialog, base]);
+    // rootInActiveWindow exposes only the date picker; screencap includes both labels.
+    f.device.privateScreenshot = async () => assert.fail('未核验的底层文字随截图带出：' + underlying.nodes[0].text);
+    const { gateway } = pollingTablet(f, modal);
+    const result = await f.operate();
+    assert.ok(result.content.every(c => c.type === 'text'));
+    assert.match(JSON.stringify(result), /请选择日期/);
+    assert.doesNotMatch(JSON.stringify(result), /654321/);
+    assert.equal((await gateway.rpc('frame')).code, 'FRAME_HIDDEN');
+    f.task({ action: 'progress', completed: 2, current: '已核实' });
+    assert.equal((await f.task({ action: 'finish', summary: '已打开日期选择' })).phase, 'completed');
+    assert.equal(f.phone.task.finalFrame, undefined);
+  }
 });
 
 test('设置覆盖旧活动时保留可核验的导航，未知应用覆盖设置时进入 overlay', async t => {

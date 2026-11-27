@@ -127,7 +127,7 @@ const contains = (outer, inner) => outer[0] <= inner[0] && outer[1] <= inner[1] 
 const intersects = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
 const area = b => (b[2] - b[0]) * (b[3] - b[1]);
 // Keep the app pixels in a tile crossed by a bar edge, even a single scanline.
-function outsideRect(rect, bar) {
+export function outsideRect(rect, bar) {
   if (!intersects(rect, bar)) return [rect];
   const [l,t,r,b] = rect, top = Math.max(t, bar[1]), bottom = Math.min(b, bar[3]);
   return [[l,t,r,top], [l,bottom,r,b], [l,top,Math.max(l, bar[0]),bottom], [Math.min(r, bar[2]),top,r,bottom]]
