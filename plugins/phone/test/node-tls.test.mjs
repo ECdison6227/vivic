@@ -87,21 +87,26 @@ test('上游 WSS 按指纹信任不含本机地址的网关自签证书，换了
   const gateway = make('gateway'), other = make('other', 'other-gateway');
   const server = createHttpsServer({ cert: await readFile(gateway.certPath), key: await readFile(gateway.keyPath) });
   const wss = new WebSocketServer({ server });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  t.after(() => { wss.close(); server.close(); server.closeAllConnections(); });
-  const port = server.address().port;
+  t.after(() => wss.close());
+  // Exercise the real HTTPS agent, TLS handshake and WS upgrade without binding a TCP port.
+  function proxyAgent() {
+    const [socket, peer] = duplexPair();
+    server.emit('connection', peer);
+    t.after(() => { socket.destroy(); peer.destroy(); });
+    return new HttpsAgent({ socket });
+  }
+  const port = 18789;
 
   const transport = await nodeLinkTransport(new AndroidDevice(dir, port, true, gateway.certPath, gateway.keyPath));
   // The gateway proxy swaps in its own agent, dropping any TLS settings carried on ours.
-  const proxied = { ...transport, agent: new HttpsAgent() };
+  const proxied = { ...transport, agent: proxyAgent() };
   const ok = openUpstream(WebSocket, proxied);
   t.after(() => { ok.terminate(); transport.agent.destroy(); proxied.agent.destroy(); });
   await once(ok, 'open');
 
   // Both certificates pass the trust chain, so only the fingerprint check can reject.
   const pinned = await nodeLinkTransport(new AndroidDevice(dir, port, true, other.certPath, other.keyPath));
-  const wrong = { ...pinned, agent: new HttpsAgent(),
+  const wrong = { ...pinned, agent: proxyAgent(),
     upstreamTls: { ...pinned.upstreamTls, ca: [await readFile(gateway.certPath), await readFile(other.certPath)] } };
   const bad = openUpstream(WebSocket, wrong);
   t.after(() => { bad.terminate(); pinned.agent.destroy(); wrong.agent.destroy(); });

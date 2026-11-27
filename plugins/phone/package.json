@@ -6,6 +6,7 @@
   "main": "./index.js",
   "files": ["index.js", "openclaw.plugin.json", "lib", "README.md"],
   "engines": { "node": ">=24" },
+  "dependencies": { "@silvia-odwyer/photon-node": "0.3.4", "pngjs": "5.0.0" },
   "peerDependencies": { "openclaw": ">=2026.11.7" },
   "openclaw": { "extensions": ["./index.js"], "compat": { "minGatewayVersion": "2026.11.7" } },
   "scripts": { "test": "node --test" }

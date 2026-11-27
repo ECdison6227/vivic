@@ -1,0 +1,2287 @@
+{
+  "timestamp": "2026-11-27T01:15:14.740Z",
+  "rule": "frame_changed",
+  "role": "window",
+  "bounds": null,
+  "package": "com.android.settings",
+  "taskId": "1a1b98a2-2942-4e81-b362-b5c536eaab08",
+  "snapshot": {
+    "snapshotId": "dab79927-b72c-4398-a810-451f74d7ea8b",
+    "capturedAtMs": 1795742114037,
+    "package": "com.android.settings",
+    "windowTitle": "设置",
+    "nodes": [
+      {
+        "ref": "n0",
+        "parentRef": null,
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          0,
+          0,
+          930,
+          1600
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n1",
+        "parentRef": "n0",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          0,
+          0,
+          930,
+          1600
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n2",
+        "parentRef": "n1",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "android:id/content",
+        "bounds": [
+          0,
+          0,
+          930,
+          1600
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n3",
+        "parentRef": "n2",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/settings_homepage_container",
+        "bounds": [
+          0,
+          72,
+          930,
+          1536
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n4",
+        "parentRef": "n3",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/app_bar",
+        "bounds": [
+          0,
+          72,
+          930,
+          200
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n5",
+        "parentRef": "n4",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/app_bar_container",
+        "bounds": [
+          0,
+          72,
+          930,
+          200
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n6",
+        "parentRef": "n5",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/homepage_app_bar_two_pane_view",
+        "bounds": [
+          36,
+          72,
+          894,
+          200
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n7",
+        "parentRef": "n6",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          48,
+          84,
+          754,
+          188
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n8",
+        "parentRef": "n7",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/search_action_bar_two_pane",
+        "bounds": [
+          48,
+          84,
+          754,
+          188
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n9",
+        "parentRef": "n8",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          64,
+          84,
+          176,
+          188
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n10",
+        "parentRef": "n8",
+        "role": "text",
+        "text": "搜索",
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/search_bar_title",
+        "bounds": [
+          176,
+          106,
+          272,
+          165
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n11",
+        "parentRef": "n6",
+        "role": "image",
+        "text": null,
+        "contentDescription": "个人资料照片，点按两次即可打开 Google 账号",
+        "viewId": "com.android.settings:id/account_avatar_two_pane_version",
+        "bounds": [
+          786,
+          88,
+          882,
+          184
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n12",
+        "parentRef": "n3",
+        "role": "scroll_view",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/main_content_scrollable_container",
+        "bounds": [
+          0,
+          200,
+          930,
+          1536
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": true,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "scroll_backward",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n13",
+        "parentRef": "n12",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/homepage_container",
+        "bounds": [
+          0,
+          200,
+          930,
+          1536
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "focus"
+        ]
+      },
+      {
+        "ref": "n14",
+        "parentRef": "n13",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/main_content",
+        "bounds": [
+          0,
+          200,
+          930,
+          1536
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n15",
+        "parentRef": "n14",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/container_material",
+        "bounds": [
+          0,
+          200,
+          930,
+          1536
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n16",
+        "parentRef": "n15",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "android:id/list_container",
+        "bounds": [
+          0,
+          200,
+          930,
+          1536
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n17",
+        "parentRef": "n16",
+        "role": "list",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/recycler_view",
+        "bounds": [
+          0,
+          200,
+          930,
+          1536
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "focus"
+        ]
+      },
+      {
+        "ref": "n18",
+        "parentRef": "n17",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          48,
+          200,
+          882,
+          -1632
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n19",
+        "parentRef": "n18",
+        "role": "text",
+        "text": "网络和互联网",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          192,
+          200,
+          432,
+          -1712
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n20",
+        "parentRef": "n18",
+        "role": "text",
+        "text": "移动网络、WLAN、热点",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          192,
+          200,
+          495,
+          -1670
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n21",
+        "parentRef": "n17",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          48,
+          200,
+          882,
+          -1456
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n22",
+        "parentRef": "n21",
+        "role": "text",
+        "text": "基座接入模式",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          192,
+          200,
+          432,
+          -1536
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n23",
+        "parentRef": "n21",
+        "role": "text",
+        "text": "基座和锁定屏幕选项",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          192,
+          200,
+          444,
+          -1494
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n24",
+        "parentRef": "n17",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          48,
+          200,
+          882,
+          -1280
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n25",
+        "parentRef": "n24",
+        "role": "text",
+        "text": "已连接的设备",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          192,
+          200,
+          432,
+          -1360
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n26",
+        "parentRef": "n24",
+        "role": "text",
+        "text": "蓝牙、配对",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          192,
+          200,
+          332,
+          -1318
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n27",
+        "parentRef": "n17",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          48,
+          200,
+          882,
+          -1104
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n28",
+        "parentRef": "n27",
+        "role": "text",
+        "text": "应用",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          192,
+          200,
+          272,
+          -1184
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n29",
+        "parentRef": "n27",
+        "role": "text",
+        "text": "Google 助理、最近使用的应用、默认应用",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          192,
+          200,
+          708,
+          -1142
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n30",
+        "parentRef": "n17",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          48,
+          200,
+          882,
+          -928
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n31",
+        "parentRef": "n30",
+        "role": "text",
+        "text": "通知",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          192,
+          200,
+          272,
+          -1008
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n32",
+        "parentRef": "n30",
+        "role": "text",
+        "text": "历史通知、对话",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          192,
+          200,
+          388,
+          -966
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n33",
+        "parentRef": "n17",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          48,
+          200,
+          882,
+          -752
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n34",
+        "parentRef": "n33",
+        "role": "text",
+        "text": "电池",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          192,
+          200,
+          272,
+          -830
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n35",
+        "parentRef": "n33",
+        "role": "text",
+        "text": "100%",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          192,
+          200,
+          261,
+          -792
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n36",
+        "parentRef": "n17",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          48,
+          200,
+          882,
+          -576
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n37",
+        "parentRef": "n36",
+        "role": "text",
+        "text": "存储空间",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          192,
+          200,
+          352,
+          -656
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n38",
+        "parentRef": "n36",
+        "role": "text",
+        "text": "已使用 48% - 还剩 4.16 GB",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          192,
+          200,
+          519,
+          -614
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n39",
+        "parentRef": "n17",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          48,
+          200,
+          882,
+          -400
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n40",
+        "parentRef": "n39",
+        "role": "text",
+        "text": "声音",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          192,
+          200,
+          272,
+          -480
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n41",
+        "parentRef": "n39",
+        "role": "text",
+        "text": "音量、勿扰",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          192,
+          200,
+          332,
+          -438
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n42",
+        "parentRef": "n17",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          48,
+          200,
+          882,
+          -224
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n43",
+        "parentRef": "n42",
+        "role": "text",
+        "text": "显示和触控",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          192,
+          200,
+          392,
+          -304
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n44",
+        "parentRef": "n42",
+        "role": "text",
+        "text": "深色主题、字体大小、触控",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          192,
+          200,
+          528,
+          -262
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n45",
+        "parentRef": "n17",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          48,
+          200,
+          882,
+          -48
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n46",
+        "parentRef": "n45",
+        "role": "text",
+        "text": "壁纸与个性化",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          192,
+          200,
+          432,
+          -128
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n47",
+        "parentRef": "n45",
+        "role": "text",
+        "text": "颜色、图标匹配主题、应用网格",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          192,
+          200,
+          584,
+          -86
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n48",
+        "parentRef": "n17",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          48,
+          200,
+          882,
+          128
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n49",
+        "parentRef": "n48",
+        "role": "text",
+        "text": "无障碍",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          192,
+          200,
+          312,
+          48
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n50",
+        "parentRef": "n48",
+        "role": "text",
+        "text": "显示、互动、音频",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          192,
+          200,
+          416,
+          90
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n51",
+        "parentRef": "n17",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          48,
+          200,
+          882,
+          304
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n52",
+        "parentRef": "n51",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/icon_frame",
+        "bounds": [
+          48,
+          200,
+          144,
+          248
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n53",
+        "parentRef": "n52",
+        "role": "image",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "android:id/icon",
+        "bounds": [
+          96,
+          200,
+          144,
+          240
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n54",
+        "parentRef": "n51",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/text_frame",
+        "bounds": [
+          144,
+          200,
+          882,
+          298
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n55",
+        "parentRef": "n54",
+        "role": "text",
+        "text": "安全和隐私",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          192,
+          200,
+          392,
+          224
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n56",
+        "parentRef": "n54",
+        "role": "text",
+        "text": "应用安全性、设备锁定、权限",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          192,
+          224,
+          556,
+          266
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n57",
+        "parentRef": "n17",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          48,
+          304,
+          882,
+          480
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n58",
+        "parentRef": "n57",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/icon_frame",
+        "bounds": [
+          48,
+          360,
+          144,
+          424
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n59",
+        "parentRef": "n58",
+        "role": "image",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "android:id/icon",
+        "bounds": [
+          96,
+          368,
+          144,
+          416
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n60",
+        "parentRef": "n57",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/text_frame",
+        "bounds": [
+          144,
+          309,
+          882,
+          474
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n61",
+        "parentRef": "n60",
+        "role": "text",
+        "text": "位置信息",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          192,
+          341,
+          352,
+          400
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n62",
+        "parentRef": "n60",
+        "role": "text",
+        "text": "已开启 / 4 个应用有权访问位置信息",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          192,
+          400,
+          633,
+          442
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n63",
+        "parentRef": "n17",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          48,
+          480,
+          882,
+          656
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n64",
+        "parentRef": "n63",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/icon_frame",
+        "bounds": [
+          48,
+          536,
+          144,
+          600
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n65",
+        "parentRef": "n64",
+        "role": "image",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "android:id/icon",
+        "bounds": [
+          96,
+          544,
+          144,
+          592
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n66",
+        "parentRef": "n63",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/text_frame",
+        "bounds": [
+          144,
+          485,
+          882,
+          650
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n67",
+        "parentRef": "n66",
+        "role": "text",
+        "text": "密码、通行密钥和账号",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          192,
+          517,
+          592,
+          576
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n68",
+        "parentRef": "n66",
+        "role": "text",
+        "text": "登录和自动填充建议",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          192,
+          576,
+          444,
+          618
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n69",
+        "parentRef": "n17",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          48,
+          656,
+          882,
+          832
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n70",
+        "parentRef": "n69",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/icon_frame",
+        "bounds": [
+          48,
+          712,
+          144,
+          776
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n71",
+        "parentRef": "n70",
+        "role": "image",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "android:id/icon",
+        "bounds": [
+          96,
+          720,
+          144,
+          768
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n72",
+        "parentRef": "n69",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/text_frame",
+        "bounds": [
+          144,
+          663,
+          882,
+          824
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n73",
+        "parentRef": "n72",
+        "role": "text",
+        "text": "数字健康和家长控制",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          192,
+          695,
+          552,
+          754
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n74",
+        "parentRef": "n72",
+        "role": "text",
+        "text": "Screen time, app timers, bedtime schedules",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          192,
+          754,
+          736,
+          792
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n75",
+        "parentRef": "n17",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          48,
+          832,
+          882,
+          1008
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n76",
+        "parentRef": "n75",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/icon_frame",
+        "bounds": [
+          48,
+          888,
+          144,
+          952
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n77",
+        "parentRef": "n76",
+        "role": "image",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "android:id/icon",
+        "bounds": [
+          96,
+          896,
+          144,
+          944
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n78",
+        "parentRef": "n75",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/text_frame",
+        "bounds": [
+          144,
+          840,
+          882,
+          1000
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n79",
+        "parentRef": "n78",
+        "role": "text",
+        "text": "Google",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          192,
+          872,
+          318,
+          926
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n80",
+        "parentRef": "n78",
+        "role": "text",
+        "text": "服务和偏好设置",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          192,
+          926,
+          388,
+          968
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n81",
+        "parentRef": "n17",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          48,
+          1008,
+          882,
+          1184
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n82",
+        "parentRef": "n81",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/icon_frame",
+        "bounds": [
+          48,
+          1064,
+          144,
+          1128
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n83",
+        "parentRef": "n82",
+        "role": "image",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "android:id/icon",
+        "bounds": [
+          96,
+          1072,
+          144,
+          1120
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n84",
+        "parentRef": "n81",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/text_frame",
+        "bounds": [
+          144,
+          1013,
+          882,
+          1178
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n85",
+        "parentRef": "n84",
+        "role": "text",
+        "text": "系统",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          192,
+          1045,
+          272,
+          1104
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n86",
+        "parentRef": "n84",
+        "role": "text",
+        "text": "语言、手势、时间、备份",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          192,
+          1104,
+          500,
+          1146
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n87",
+        "parentRef": "n17",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          48,
+          1184,
+          882,
+          1360
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n88",
+        "parentRef": "n87",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/icon_frame",
+        "bounds": [
+          48,
+          1240,
+          144,
+          1304
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n89",
+        "parentRef": "n88",
+        "role": "image",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "android:id/icon",
+        "bounds": [
+          96,
+          1248,
+          144,
+          1296
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n90",
+        "parentRef": "n87",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/text_frame",
+        "bounds": [
+          144,
+          1191,
+          882,
+          1352
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n91",
+        "parentRef": "n90",
+        "role": "text",
+        "text": "关于本机",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          192,
+          1223,
+          352,
+          1282
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n92",
+        "parentRef": "n90",
+        "role": "text",
+        "text": "Pixel Tablet",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          192,
+          1282,
+          338,
+          1320
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n93",
+        "parentRef": "n17",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          48,
+          1360,
+          882,
+          1536
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n94",
+        "parentRef": "n93",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/icon_frame",
+        "bounds": [
+          48,
+          1416,
+          144,
+          1480
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n95",
+        "parentRef": "n94",
+        "role": "image",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "android:id/icon",
+        "bounds": [
+          96,
+          1424,
+          144,
+          1472
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n96",
+        "parentRef": "n93",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/text_frame",
+        "bounds": [
+          144,
+          1365,
+          882,
+          1530
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n97",
+        "parentRef": "n96",
+        "role": "text",
+        "text": "提示和支持",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          192,
+          1397,
+          392,
+          1456
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n98",
+        "parentRef": "n96",
+        "role": "text",
+        "text": "帮助文章、平板电脑与聊天支持",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          192,
+          1456,
+          584,
+          1498
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n99",
+        "parentRef": "n0",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "android:id/statusBarBackground",
+        "bounds": [
+          0,
+          0,
+          930,
+          72
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      }
+    ]
+  },
+  "target": null
+}

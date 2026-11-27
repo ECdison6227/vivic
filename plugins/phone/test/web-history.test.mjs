@@ -9,9 +9,16 @@ test('原版网页消息分发跳过 reply_dispatch 时，私聊保留两个工�
   process.env.OPENCLAW_STATE_DIR = dir;
   process.env.OPENCLAW_CONFIG_PATH = join(dir, 'openclaw.json');
   const { hostExport } = await import('../test-support/host-scope.mjs');
-  const lock = await (await hostExport('gateway-lock', 'acquireGatewayLock'))({ port: 18789 });
-  t.after(async () => { await lock?.release(); await rm(dir, { recursive: true, force: true }); });
+  const flushLogger = await hostExport('logger', 'flushLogger');
   const { initializeGlobalHookRunner, resetGlobalHookRunner } = await import('openclaw/plugin-sdk/hook-runtime');
+  const lock = await (await hostExport('gateway-lock', 'acquireGatewayLock'))({ port: 18789 });
+  t.after(async () => {
+    resetGlobalHookRunner();
+    await lock?.release();
+    // The host writes its file log on a worker, even after dispatch is idle.
+    await flushLogger();
+    await rm(dir, { recursive: true, force: true });
+  });
   const sessions = await import('openclaw/plugin-sdk/session-store-runtime');
   const plugin = (await import('../index.js')).default;
   const dispatch = await hostExport('dispatch-from-config', 'dispatchReplyFromConfig');
@@ -32,7 +39,6 @@ test('原版网页消息分发跳过 reply_dispatch 时，私聊保留两个工�
   }, registerTool(factory, { name }) { tools.set(name, factory); },
   registerNodeInvokePolicy() {}, registerHttpRoute() {}, registerGatewayMethod() {}, registerService() {} });
   initializeGlobalHookRunner({ plugins: [{ id: plugin.id }], hooks: [], typedHooks });
-  t.after(resetGlobalHookRunner);
   const toolOverrides = { mcpToolsDeny: { filesystem: ['read_file'] } };
   for (const chatType of ['direct', 'group']) {
     const sessionId = randomUUID(), runId = randomUUID(), sessionKey = 'agent:main:' + randomUUID();

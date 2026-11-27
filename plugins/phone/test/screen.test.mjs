@@ -309,10 +309,10 @@ test('凭据关键词出现在导航标题、说明中时可正常观察', () =>
   assert.equal(inspectSnapshot(page(list,row,{ ...genuine, viewId:null })).diagnostic.rule, 'plaintext_password');
 });
 
-test('系统设置仅遮盖所属字段中形似短码的设备标识，其他节点的短码仍须独占', () => {
+test('系统设置遮盖所属字段的设备标识，其他节点的短码仍须独占', () => {
   const settings = (...nodes) => ({ ...page(...nodes), package:'com.android.settings' });
-  for (const [title, value] of [['序列号','AB12cd'], ['IP 地址','fe80::1234:abcd%wlan0'],
-    ['IMEI（SIM 卡插槽 1）','35-209900-176148-1'], ['MAC 地址','aa12.b345.c678']]) {
+  for (const [title, value] of [['序列号','AB12cd'], ['IP 地址','2001:db8::1234:abcd%wlan0'],
+    ['IMEI（SIM 卡插槽 1）','00-000000-000000-0'], ['MAC 地址','0000.5e00.5301']]) {
     for (const nodes of [[label(title, 't', 'row'), { ...label(value, 'v', 'row'), contentDescription:value }],
       [label(title + '：' + value, 'inline')], [{ ...label(value, 'value'), contentDescription:title }]]) {
       const result = inspectSnapshot(settings(...nodes));
@@ -325,7 +325,78 @@ test('系统设置仅遮盖所属字段中形似短码的设备标识，其他�
     }
   }
   assert.equal(inspectSnapshot(settings(label('序列号','t','row'), label('654321','v','different'))).sensitive, 'verification_code');
-  assert.equal(inspectSnapshot(settings(label('MAC 地址：123456','m'))).sensitive, 'verification_code');
+  assert.equal(inspectSnapshot(settings(label('MAC 地址：123456','m'))).snapshot.nodes[0].text, 'MAC 地址：[已隐藏设备标识]');
+});
+
+test('系统设置「关于本机」的 Android Build 号不被当成短码，形近的其他值仍须独占', () => {
+  const settings = (...nodes) => ({ ...page(...nodes), package:'com.android.settings' });
+  for (const value of ['AE3A.240806.046.T1 dev-keys', 'UQ1A.240205.004', 'AP3A.240905.015.A2'])
+    assert.ok(inspectSnapshot(settings(label('Build 号', 't', 'row'), label(value, 'v', 'row'))).snapshot, value);
+  for (const value of ['AE3A.24086.046', 'AE3A 240806', 'AE3A.240806.046x'])
+    assert.equal(inspectSnapshot(settings(label('Build 号', 't', 'row'), label(value, 'v', 'row'))).sensitive, 'verification_code', value);
+});
+
+test('系统设置按字段名遮盖文本、描述和多行值，标题保留', () => {
+  for (const [title,value] of [
+    ['设备 WLAN MAC 地址','00:00:5e:00:53:01'], ['WLAN MAC 地址','请先连接网络'], ['Device Wi-Fi MAC address','00:00:5e:00:53:02'],
+    ['蓝牙地址','无法获取'], ['Bluetooth address','00:00:5e:00:53:03'], ['IP 地址','192.0.2.10\n2001:db8::1\n2001:db8::2'],
+    ['序列号','EXAMPLE-SERIAL'], ['Serial number','EXAMPLE-SERIAL-2'], ['IMEI (SIM slot 1)','000000000000000'],
+    ['MEID','00000000000000'], ['ICCID','00000000000000000000'], ['电话号码（SIM 卡插槽 2）','+1 (202) 555-0123'],
+    ['Phone number','202-555-0142'], ['手机号','不可用'],
+  ]) {
+    const heading = { ...label(title,'title','row'), viewId:'android:id/title' };
+    const body = { ...label(value,'v','row'), viewId:'android:id/summary', contentDescription:value };
+    for (const nodes of [[body,heading], [heading,body], [{ ...body, text:title, contentDescription:value }],
+      [{ ...label(title + '：' + value,'inline'), contentDescription:value }], [label(title + '\n' + value,'multiline')],
+      [label(value,'row'),heading,body]]) {
+      const result = inspectSnapshot({ ...page(...nodes), package:'com.android.settings' });
+      assert.equal(result.semanticOnly, true, title);
+      assert.ok(result.snapshot.nodes.some(n => n.text?.normalize('NFKC').includes(title.normalize('NFKC'))), title);
+      assert.ok(!JSON.stringify(result.snapshot).includes(JSON.stringify(value).slice(1,-1)), title);
+      assert.ok(result.snapshot.nodes.some(n => [n.text,n.contentDescription].some(v => v?.includes('[已隐藏设备标识]'))));
+    }
+  }
+});
+
+test('标识字段在窗口标题或单层嵌套的设置行里也会遮盖', () => {
+  const root = { ...label(null,'row'),role:'node' };
+  const wrapper = { ...label(null,'wrapper','row'),role:'node' };
+  const title = { ...label('设备的 WLAN MAC 地址','title','row'),viewId:'android:id/title' };
+  const value = { ...label('00:00:5e:00:53:01','value','wrapper'),viewId:'android:id/summary' };
+  const s = { ...page(root,wrapper,value,title), package:'com.android.settings', windowTitle:'序列号：EXAMPLE-SERIAL' };
+  const result = inspectSnapshot(s);
+  assert.equal(result.snapshot.windowTitle, '序列号：[已隐藏设备标识]');
+  assert.equal(result.snapshot.nodes.find(n => n.ref === 'value').text, '[已隐藏设备标识]');
+  assert.equal(result.semanticOnly,true);
+  const unrelated = label('654321', 'other','row');
+  assert.equal(inspectSnapshot({ ...s, nodes:[root,title,unrelated,wrapper,value] }).sensitive, 'verification_code');
+  const customValue = { ...value, parentRef:'row', viewId:'com.android.settings:id/value' };
+  assert.equal(inspectSnapshot({ ...s, nodes:[root,customValue,title] }).snapshot.nodes[1].text, '[已隐藏设备标识]');
+  const dialog = { ...label('EXAMPLE-SERIAL','message'), viewId:'android:id/message' };
+  assert.equal(inspectSnapshot({ ...s, windowTitle:'序列号', nodes:[dialog] }).snapshot.nodes[0].text, '[已隐藏设备标识]');
+});
+
+test('Build 号只允许出现在系统设置的已核实版本字段', () => {
+  const build = 'AE3A.240806.046.T1 dev-keys';
+  const field = (text, id, parentRef = 'row') => ({ ...label(text,id,parentRef), viewId:'android:id/' + id });
+  const settings = (...nodes) => ({ ...page(...nodes), package:'com.android.settings' });
+  for (const name of ['Build 号','版本号','Build number']) {
+    const title = field(name,'title'), value = field(build,'summary');
+    assert.ok(inspectSnapshot(settings(value,title)).snapshot);
+    assert.ok(inspectSnapshot(settings(label(name + '：' + build,'inline'))).snapshot);
+    assert.ok(inspectSnapshot(settings({ ...value, contentDescription:name })).snapshot);
+    for (const s of [page(title,value), settings(value), settings(field('Android 版本','title'),value),
+      settings(title, { ...value, parentRef:'another' }), settings(title,{ ...value,text:build+' 654321' }),
+      settings({ ...title,viewId:'other.app:id/title' },value), settings(title, { ...value,viewId:'other.app:id/summary' }),
+      settings({ ...label(null,'row'),role:'node',viewId:'other.app:id/form' },title,value),
+      settings(field('设备名称','title'),{ ...value, contentDescription:'Build number' }),
+      settings({ ...field('设备名称','title'), contentDescription:'Build number' }, value),
+      settings(title,{ ...value,flags:{editable:true} }),
+      settings(field('普通字段','title'),{ ...value,text:'Build 号：' + build }), settings(field('验证码','title'),value)]) {
+      assert.equal(inspectSnapshot(s).sensitive, 'verification_code', name);
+    }
+  }
+  assert.equal(inspectSnapshot(page(label('1234.240806.046','unscoped'))).sensitive, 'verification_code');
 });
 
 test('焦点仍在有原文的输入框时，即使键盘遮住其边界也拒绝返回', () => {

@@ -13,7 +13,8 @@ import { PhoneError } from './control.js';
 import { resetDesktop } from './desktop.js';
 import { startNodeLink } from './node-link.js';
 import { tabletName } from './node-policy.js';
-import { digest, projectFrame } from './screen.js';
+import { sampleMotion, ScreenSample } from './pixels.js';
+import { isUptimeTitle, verifySettingsUptime } from './settings-pane.js';
 import { windowContext } from './windows.js';
 import { timeZone, disabledControl, prepareGuest, quietUpdateChannels } from './android-profile.js';
 
@@ -94,6 +95,9 @@ export class AndroidDevice {
         !/^hw\.device\.name\s*=\s*pixel_tablet\s*$/m.test(ini) ||
         !/^image\.sysdir\.1\s*=\s*system-images\/android-35\/google_apis_playstore_tablet\/arm64-v8a\/?\s*$/m.test(ini))
       throw new PhoneError('专用虚拟平板配置不匹配');
+    // This verified API 35 image writes a dataspace word. A short transfer
+    // must not be mistaken for an otherwise valid legacy 12-byte header.
+    this.screencapHeaderBytes = 16;
   }
 
   child(file, args, env = this.env) {
@@ -361,13 +365,19 @@ export class AndroidDevice {
     await this.stopping;
   }
 
-  async privateAdb(args, guard, signal = this.life.signal, { diagnostic = false } = {}) {
+  async privateAdb(args, guard, signal = this.life.signal, { diagnostic = false, onOutput, stdin, maxBuffer = 16 * 1024 * 1024 } = {}) {
     guard();
     signal.throwIfAborted();
     try {
-      const result = await exec(this.adb, ['-s', serial, ...args], {
-        env: this.env, encoding: 'buffer', maxBuffer: 16 * 1024 * 1024, timeout: 12000, signal,
+      const command = exec(this.adb, ['-s', serial, ...args], {
+        env: this.env, encoding: 'buffer', maxBuffer, timeout: 12000, signal,
       });
+      if (stdin) {
+        command.child.stdin.on('error', () => {}); // execFile reports an early shell exit.
+        command.child.stdin.end(stdin);
+      }
+      if (onOutput) command.child.stdout.once('data', onOutput);
+      const result = await command;
       return result.stdout;
     } catch (error) {
       signal.throwIfAborted();
@@ -385,7 +395,7 @@ export class AndroidDevice {
     const shell = async args => (await this.privateAdb(['shell', ...args], guard, signal, { diagnostic: true })).toString();
     await resetDesktop(shell, guard, observe, appPackage, signal);
   }
-  async screenContext(app, guard, observedTutorial = false) {
+  async screenContext(app, guard, observedTutorial = false, snapshot) {
     // SENDTO handlers include the selected SMS app irrespective of its package name.
     // Read visible window names separately: rootInActiveWindow can miss a SystemUI overlay.
     const shell = async args => (await this.privateAdb(['shell', ...args], guard)).toString().trim();
@@ -401,13 +411,54 @@ export class AndroidDevice {
     }
     const dump = await shell(['dumpsys', 'window', '-a', 'visible']);
     guard();
-    return windowContext(dump, app, observedTutorial, shell);
+    const context = await windowContext(dump, app, observedTutorial, shell);
+    const panes = context.settingsPanes;
+    const rootBounds = snapshot?.nodes[0]?.bounds;
+    const active = panes?.find(p => p.bounds.every((v, i) => v === rootBounds?.[i]));
+    if (!active) return context;
+    const other = panes.find(p => p !== active);
+    if (snapshot.nodes.some(isUptimeTitle)) {
+      try {
+        const read = await this.readSettingsPane(active.bounds, guard, true);
+        const proof = verifySettingsUptime(read, active.bounds, snapshot);
+        if (proof) context.activeUptime = { ...proof, token: active.token };
+      } catch { /* A failed probe grants no completion exception. */ }
+    }
+    if (other) {
+      try {
+        const proof = verifySettingsUptime(await this.readSettingsPane(other.bounds, guard), other.bounds);
+        if (proof) context.settingsUptime = { ...proof, activeToken: active.token, token: other.token };
+      } catch { /* An unavailable window grants no additional pixel coverage. */ }
+    }
+    guard();
+    return context;
   }
-  async privateScreenshot(guard) {
-    return projectFrame(await this.privateAdb(['exec-out', 'screencap', '-p'], guard));
+  async readSettingsPane(bounds, guard, active = false) {
+    // Android 15's stock uiautomator dump suppresses the paired service. Run
+    // a read-only coexisting UiAutomation client under shell, with no APK
+    // installation. The fixed script takes only WMS-validated integers.
+    const reader = await readFile(new URL('./settings-pane.dex', import.meta.url));
+    const cmd = 'umask 077; d=$(mktemp -d /data/local/tmp/vivic-pane.XXXXXXXX) || exit 1; ' +
+      `trap 'rm -f "$d/reader.dex"; rmdir "$d"' EXIT; cat > "$d/reader.dex" && chmod 400 "$d/reader.dex" && ` +
+      'CLASSPATH="$d/reader.dex" app_process / vivic.phone.SettingsPane ' + bounds.join(' ') + (active ? ' active' : '');
+    const bytes = await this.privateAdb(['shell', '-T', cmd], guard, this.life.signal,
+      { diagnostic: true, stdin: reader, maxBuffer: 256 * 1024 });
+    return JSON.parse(bytes.toString());
+  }
+  async captureScreen(guard, signal, onFrozen) {
+    // The raw header is emitted after the display buffer is acquired, before
+    // transfer of its pixels. Avoid doing PNG encoding on the tablet.
+    const raw = await this.privateAdb(['exec-out', 'screencap'], guard, signal, { onOutput: onFrozen, maxBuffer: 16 + 12000000 * 4 });
+    return new ScreenSample(raw, true, this.screencapHeaderBytes);
+  }
+  sampleObservation(guard, signal, options) {
+    return sampleMotion(onFrozen => this.captureScreen(guard, signal, onFrozen), signal, options);
+  }
+  async privateScreenshot(guard, sample) {
+    return (sample ?? await this.captureScreen(guard)).project();
   }
   async frameSignature(guard) {
-    return digest(await this.privateAdb(['exec-out', 'screencap', '-p'], guard));
+    return (await this.captureScreen(guard)).signature;
   }
   async privatePerform(a, guard) {
     let args;
