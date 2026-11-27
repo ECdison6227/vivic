@@ -1,0 +1,943 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+
+import {
+  REPO_ROOT,
+  DEFAULT_CONFIG_ENTRIES,
+  LEGACY_MIGRATE_CONFIRM_PROMPT,
+  SetupStepError,
+  buildPluginConfirmPrompt,
+  parseVersion,
+  compareVersions,
+  readPluginManifests,
+  extractInstalledPluginIds,
+  hasOwnerDevice,
+  hasNonEmptyCredentialValue,
+  isGatewayServiceInstalled,
+  isGatewayRunning,
+  isGatewayRuntimeRunning,
+  runSetup,
+  runPair,
+  snapshotPreOnboardDefaults,
+  stepInstallDeps,
+  stepCheckVersion,
+  stepInstallPlugins,
+  stepMigrateLegacy,
+  stepApplyDefaults,
+  stepConfigureModels,
+  stepRestartGateway,
+  stepShowOwnerQr,
+} from '../scripts/lib/setup-steps.mjs';
+
+function createIo() {
+  const logs = [];
+  const errors = [];
+  return {
+    logs,
+    errors,
+    io: {
+      log: (msg) => logs.push(msg),
+      error: (msg) => errors.push(msg),
+    },
+  };
+}
+
+function createFakeExec(handler) {
+  const calls = [];
+  const exec = (bin, args, options = {}) => {
+    const record = { bin, args: [...args], stdio: options.stdio ?? 'pipe' };
+    if (options.cwd !== undefined) record.cwd = options.cwd;
+    if (options.input !== undefined) record.input = options.input;
+    calls.push(record);
+    return handler(bin, args, options, calls.length - 1);
+  };
+  return { calls, exec };
+}
+
+const ok = (stdout = '') => ({ status: 0, stdout, stderr: '', error: null });
+const notFound = (path) => ({ status: 1, stdout: '', stderr: `Config path not found: ${path}\n`, error: null });
+
+test('readPluginManifests reads all 5 plugin IDs and absolute paths in order', () => {
+  const plugins = readPluginManifests(REPO_ROOT);
+  assert.deepEqual(
+    plugins.map((p) => p.id),
+    ['vivic-space', 'vivic-voice', 'vivic-replies', 'vivic-phone', 'vivic-migrate']
+  );
+  assert.deepEqual(
+    plugins.map((p) => p.absPath),
+    [
+      resolve(REPO_ROOT, 'plugins/space'),
+      resolve(REPO_ROOT, 'plugins/voice'),
+      resolve(REPO_ROOT, 'plugins/replies'),
+      resolve(REPO_ROOT, 'plugins/phone'),
+      resolve(REPO_ROOT, 'plugins/migrate'),
+    ]
+  );
+});
+
+test('DEFAULT_CONFIG_ENTRIES contains all 7 expected default paths and values', () => {
+  assert.deepEqual(DEFAULT_CONFIG_ENTRIES, [
+    ['gateway.bind', 'lan'],
+    ['gateway.tls.enabled', true],
+    ['gateway.tls.autoGenerate', true],
+    ['plugins.entries.vivic-replies.hooks.allowConversationAccess', true],
+    ['plugins.entries.vivic-phone.hooks.allowConversationAccess', true],
+    ['plugins.entries.canvas.enabled', false],
+    ['tools.deny', ['canvas']],
+  ]);
+});
+
+test('parseVersion and compareVersions handle OpenClaw version strings accurately', () => {
+  assert.equal(parseVersion('openclaw 2026.11.7\n')?.raw, '2026.11.7');
+  assert.equal(parseVersion('openclaw/2026.11.10 darwin-arm64 node-v24.1.0')?.raw, '2026.11.10');
+  assert.equal(compareVersions('2026.11.7', '2026.11.7'), 0);
+  assert.ok(compareVersions('2026.11.8', '2026.11.7') > 0);
+  assert.ok(compareVersions('2026.12.0', '2026.11.7') > 0);
+  assert.ok(compareVersions('2027.1.0', '2026.11.7') > 0);
+  assert.ok(compareVersions('2026.11.6', '2026.11.7') < 0);
+  assert.ok(compareVersions('2026.11.7-beta.1', '2026.11.7') < 0);
+});
+
+test('hasOwnerDevice requires paired mobile (android/ios, case-insensitive) with operator.admin, ignoring web/desktop', () => {
+  assert.equal(
+    hasOwnerDevice(
+      JSON.stringify({
+        pending: [{ deviceId: 'p1', platform: 'ios', scopes: ['operator.admin'] }],
+        paired: [
+          { deviceId: 'w1', platform: 'web', scopes: ['operator.admin'] },
+          { deviceId: 'm1', platform: 'darwin', scopes: ['operator.admin'] },
+          { deviceId: 'd1', platform: 'macos', scopes: ['operator.admin'] },
+          { deviceId: 'a1', platform: 'android', scopes: ['operator.read', 'operator.write'] },
+        ],
+      })
+    ),
+    false
+  );
+  assert.equal(
+    hasOwnerDevice(
+      JSON.stringify({
+        pending: [],
+        paired: [{ deviceId: 'd1', platform: 'Android', scopes: ['operator.admin', 'operator.write'] }],
+      })
+    ),
+    true
+  );
+  assert.equal(
+    hasOwnerDevice(
+      JSON.stringify({
+        pending: [],
+        paired: [{ deviceId: 'd2', platform: 'iOS', scopes: ['operator.admin'] }],
+      })
+    ),
+    true
+  );
+});
+
+test('extractInstalledPluginIds, hasNonEmptyCredentialValue, and gateway status helpers work accurately', () => {
+  assert.deepEqual(
+    [...extractInstalledPluginIds('[{"id":"vivic-space"},{"id":"vivic-voice","installed":false}]')],
+    ['vivic-space']
+  );
+  assert.deepEqual(
+    [...extractInstalledPluginIds('{"plugins":[{"id":"vivic-replies"},{"id":"vivic-phone","status":"not-installed"}]}')],
+    ['vivic-replies']
+  );
+
+  assert.equal(hasNonEmptyCredentialValue('secret'), true);
+  assert.equal(hasNonEmptyCredentialValue({ source: 'env', id: 'MY_TOKEN' }), true);
+  assert.equal(hasNonEmptyCredentialValue('   '), false);
+  assert.equal(hasNonEmptyCredentialValue({}), false);
+  assert.equal(hasNonEmptyCredentialValue(null), false);
+
+  assert.equal(isGatewayServiceInstalled({ service: { installed: true, running: false } }), true);
+  assert.equal(isGatewayServiceInstalled({ service: { installed: false } }), false);
+  assert.equal(isGatewayRunning({ service: { loaded: true } }), true);
+  assert.equal(isGatewayRunning({ runtime: { status: 'running' } }), true);
+  assert.equal(isGatewayRunning({ service: { loaded: false }, runtime: { status: 'stopped' } }), false);
+  assert.equal(isGatewayRuntimeRunning({ service: { loaded: true }, runtime: { status: 'stopped' } }), false);
+  // OpenClaw 2026.11.7 实际结构：服务状态在 service.runtime；前台 gateway run 只体现为 rpc.ok
+  assert.equal(isGatewayRuntimeRunning({ service: { loaded: true, runtime: { status: 'running' } } }), true);
+  assert.equal(isGatewayRuntimeRunning({ service: { loaded: false, runtime: { status: 'unknown' } }, rpc: { ok: true } }), true);
+  assert.equal(isGatewayRuntimeRunning({ service: { loaded: false, runtime: { status: 'unknown' } }, rpc: { ok: false } }), false);
+  assert.equal(isGatewayRunning({ service: { loaded: false, runtime: { status: 'unknown' } }, rpc: { ok: true } }), true);
+  assert.equal(isGatewayRuntimeRunning({ service: { loaded: false }, runtime: { status: 'running' } }), true);
+});
+
+test('runSetup requires interactive stdin and stdout TTY before step 1 (even with --yes), unless --dry-run', async () => {
+  for (const [isStdinTTY, isStdoutTTY] of [
+    [false, true],
+    [true, false],
+    [false, false],
+  ]) {
+    const { errors, io } = createIo();
+    const { calls, exec } = createFakeExec(() => {
+      throw new Error('must not run any command when not interactive TTY');
+    });
+
+    await assert.rejects(
+      () =>
+        runSetup({
+          exec,
+          io,
+          yes: true,
+          isStdinTTY,
+          isStdoutTTY,
+          hasNodeModules: () => false,
+        }),
+      (err) => {
+        assert.ok(err instanceof SetupStepError);
+        assert.equal(err.hint, '安装向导要在终端里一步步回答问题，请直接在终端运行 npm run setup');
+        return true;
+      }
+    );
+    assert.equal(calls.length, 0);
+    assert.ok(errors.join('\n').includes('安装向导要在终端里一步步回答问题，请直接在终端运行 npm run setup'));
+  }
+});
+
+test('stepInstallDeps runs npm ci in repo root when node_modules is missing, respects NPM_BIN, and skips when present', async () => {
+  const { io } = createIo();
+
+  {
+    const { calls, exec } = createFakeExec(() => ok());
+    const res = await stepInstallDeps({
+      exec,
+      io,
+      env: { NPM_BIN: '/custom/npm' },
+      rootDir: REPO_ROOT,
+      hasNodeModules: () => false,
+    });
+    assert.equal(res.skipped, false);
+    assert.deepEqual(calls, [
+      {
+        bin: '/custom/npm',
+        args: ['ci', '--omit=dev', '--no-audit', '--no-fund'],
+        stdio: 'inherit',
+        cwd: REPO_ROOT,
+      },
+    ]);
+  }
+
+  {
+    const { calls, exec } = createFakeExec(() => {
+      throw new Error('should not run npm ci when node_modules exists');
+    });
+    const res = await stepInstallDeps({
+      exec,
+      io,
+      env: {},
+      rootDir: REPO_ROOT,
+      hasNodeModules: () => true,
+    });
+    assert.equal(res.skipped, true);
+    assert.equal(calls.length, 0);
+  }
+});
+
+test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind=loopback is overridden with lan, while re-run preserves existing values', async () => {
+  const { logs, errors, io } = createIo();
+  const confirmPrompts = [];
+  const qrRenderCalls = [];
+  let onboardDone = false;
+
+  const { calls, exec } = createFakeExec((bin, args) => {
+    if (bin === 'npm') return ok();
+    const key = args.join(' ');
+    if (key === '--version') return ok('openclaw 2026.11.7\n');
+    if (key === 'plugins list --json') return ok('{"plugins":[]}\n');
+    if (args[0] === 'plugins' && args[1] === 'install') return ok();
+    if (key === 'onboard') {
+      onboardDone = true;
+      return ok();
+    }
+    if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') {
+      // Before onboard: config file does not exist yet (ENOENT)
+      if (!onboardDone) {
+        return { status: 1, stdout: '', stderr: 'ENOENT: no such file or directory, open ~/.openclaw/openclaw.json\n', error: null };
+      }
+      // After onboard: onboard wrote gateway.bind=loopback, auth not configured yet
+      if (args[2] === 'gateway.bind') return ok('"loopback"\n');
+      return notFound(args[2]);
+    }
+    if (args[0] === 'config' && args[1] === 'patch') return ok();
+    if (key === 'config get agents.defaults.userTimezone') return ok('null\n');
+    if (key === 'config set agents.defaults.userTimezone Asia/Shanghai') return ok();
+    if (key === 'config get agents.defaults.model.primary') return ok('openai/gpt-5\n');
+    if (key === 'config get agents.defaults.subagents.model') return notFound('agents.defaults.subagents.model');
+    if (key === 'config get agents.defaults.utilityModel') return notFound('agents.defaults.utilityModel');
+    if (key === 'gateway status --json') return ok('{"service":{"installed":true,"running":true}}\n');
+    if (key === 'gateway restart --wait 30s') return ok();
+    if (key === 'devices list --json') {
+      // Browser console with operator.admin must NOT count as owner phone
+      return ok('{"pending":[],"paired":[{"deviceId":"web-1","platform":"web","scopes":["operator.admin"]}]}\n');
+    }
+    if (key === 'qr --json --no-ascii') {
+      return ok(
+        JSON.stringify({
+          setupCode: 'SETUP-CODE-OWNER-123',
+          gatewayUrl: 'wss://192.168.1.10:18789',
+          access: 'full',
+        })
+      );
+    }
+    throw new Error(`Unexpected command: ${bin} ${key}`);
+  });
+
+  const result = await runSetup({
+    exec,
+    io,
+    env: {},
+    rootDir: REPO_ROOT,
+    isTTY: true,
+    hasNodeModules: () => false,
+    hasLegacyData: () => false,
+    confirm: async (prompt) => {
+      confirmPrompts.push(prompt);
+      return 'y';
+    },
+    renderQr: async (code, opts) => {
+      qrRenderCalls.push({ code, opts });
+      return '[QR-ART]';
+    },
+    getTimeZone: () => 'Asia/Shanghai',
+  });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(errors, []);
+
+  // Pre-onboard snapshot must occur BEFORE onboard
+  const onboardIdx = calls.findIndex((c) => c.args.join(' ') === 'onboard');
+  const firstBindReadIdx = calls.findIndex((c) => c.args.join(' ') === 'config get gateway.bind --json');
+  assert.ok(firstBindReadIdx >= 0 && firstBindReadIdx < onboardIdx, 'snapshot must happen before onboard');
+
+  // Defaults patch still writes gateway.bind="lan" even though onboard wrote "loopback"
+  const patchCalls = calls.filter((c) => c.args[0] === 'config' && c.args[1] === 'patch');
+  assert.equal(patchCalls.length, 5); // 2 defaults + 2 auth + 1 models
+  assert.deepEqual(JSON.parse(patchCalls[1].input), {
+    gateway: { bind: 'lan', tls: { enabled: true, autoGenerate: true } },
+    plugins: {
+      entries: {
+        'vivic-replies': { hooks: { allowConversationAccess: true } },
+        'vivic-phone': { hooks: { allowConversationAccess: true } },
+        canvas: { enabled: false },
+      },
+    },
+    tools: { deny: ['canvas'] },
+  });
+
+  // Auth patch sent via stdin (token never in args, 32-byte base64url = 43 chars)
+  const authPayload = JSON.parse(patchCalls[3].input);
+  assert.equal(authPayload.gateway.auth.mode, 'token');
+  assert.match(authPayload.gateway.auth.token, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(calls.some((c) => c.args.includes(authPayload.gateway.auth.token)), false);
+
+  // Model defaults sent as a single combined patch via stdin
+  assert.deepEqual(JSON.parse(patchCalls[4].input), {
+    agents: {
+      defaults: {
+        model: { primary: 'openai/gpt-6.2-astra' },
+        subagents: { model: 'openai/gpt-6.2-sol' },
+        utilityModel: 'openai/gpt-6-luna',
+      },
+    },
+  });
+
+  // QR rendered locally via qrcode with exact options and access==="full" displays 权限：主人
+  assert.deepEqual(qrRenderCalls, [
+    { code: 'SETUP-CODE-OWNER-123', opts: { type: 'terminal', small: true } },
+  ]);
+  assert.ok(logs.includes('[QR-ART]'));
+  assert.ok(logs.includes('配对码：SETUP-CODE-OWNER-123'));
+  assert.ok(logs.includes('网关地址：wss://192.168.1.10:18789'));
+  assert.ok(logs.includes('权限：主人'));
+  assert.ok(logs.includes('用 Vivic 手机 App 扫这个码。这台手机是主人设备，之后再加其他手机请运行 npm run pair。'));
+
+  // Re-run check: when all 7 defaults already exist BEFORE onboard, defaults patch is skipped completely
+  {
+    const { io: io2 } = createIo();
+    const { calls: calls2, exec: exec2 } = createFakeExec((_bin, args) => {
+      const key = args.join(' ');
+      if (key === '--version') return ok('2026.11.7');
+      if (key === 'plugins list --json') {
+        return ok('["vivic-space","vivic-voice","vivic-replies","vivic-phone","vivic-migrate"]');
+      }
+      if (key === 'onboard') return ok();
+      if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') return ok('"lan"\n');
+      if (key === 'config get agents.defaults.userTimezone') return ok('"Asia/Shanghai"\n');
+      if (key === 'config get agents.defaults.model.primary') return ok('"anthropic/claude"\n');
+      if (key === 'gateway status --json') return ok('{"service":{"installed":true}}\n');
+      if (key === 'gateway restart --wait 30s') return ok();
+      if (key === 'devices list --json') return ok('{"pending":[],"paired":[]}\n');
+      if (key === 'qr --json --no-ascii') return ok('{"setupCode":"CODE-2","access":"full"}\n');
+      throw new Error(`Unexpected command on re-run: ${key}`);
+    });
+
+    await runSetup({
+      exec: exec2,
+      io: io2,
+      env: {},
+      rootDir: REPO_ROOT,
+      isTTY: true,
+      hasNodeModules: () => true,
+      hasLegacyData: () => false,
+      renderQr: async () => '[QR-2]',
+    });
+    assert.equal(calls2.some((c) => c.args[1] === 'patch'), false);
+  }
+});
+
+test('stepApplyDefaults uses pre-onboard snapshot to preserve user-set values (including false/[]) and override unset ones', async () => {
+  const { io } = createIo();
+
+  // Pre-onboard snapshot had gateway.tls.enabled=false and tools.deny=[] set; gateway.bind was NOT set before onboard
+  const { exec: snapExec } = createFakeExec((_bin, args) => {
+    const key = args.join(' ');
+    if (key === 'config get gateway.tls.enabled --json') return ok('false\n');
+    if (key === 'config get gateway.tls.autoGenerate --json') return ok('true\n');
+    if (key === 'config get plugins.entries.vivic-replies.hooks.allowConversationAccess --json') return ok('false\n');
+    if (key === 'config get plugins.entries.canvas.enabled --json') return ok('true\n');
+    if (key === 'config get tools.deny --json') return ok('[]\n');
+    return notFound(args[2]);
+  });
+  const preOnboardDefaults = await snapshotPreOnboardDefaults({ exec: snapExec, io });
+
+  let tokenGenerated = false;
+  const { calls, exec } = createFakeExec((_bin, args) => {
+    const key = args.join(' ');
+    if (key === 'config get gateway.auth.token --json') return ok('{"source":"env","provider":"default","id":"GW_TOK"}\n');
+    if (key === 'config get gateway.tailscale.mode --json') return ok('"off"\n');
+    if (args[0] === 'config' && args[1] === 'patch') return ok();
+    throw new Error(`Unexpected command: ${key}`);
+  });
+
+  const res = await stepApplyDefaults({
+    exec,
+    io,
+    env: {},
+    preOnboardDefaults,
+    generateToken: () => {
+      tokenGenerated = true;
+      return 'nope';
+    },
+  });
+
+  assert.equal(res.appliedDefaults, true);
+  assert.equal(res.generatedAuth, false);
+  assert.equal(tokenGenerated, false);
+
+  const patches = calls.filter((c) => c.args[1] === 'patch');
+  assert.equal(patches.length, 2); // dry-run + real
+  assert.deepEqual(JSON.parse(patches[1].input), {
+    gateway: { bind: 'lan' },
+    plugins: {
+      entries: {
+        'vivic-phone': { hooks: { allowConversationAccess: true } },
+      },
+    },
+  });
+
+  // 引导里选了 Tailscale Serve：OpenClaw 要求只监听本机，不改 gateway.bind
+  {
+    const { calls: tsCalls, exec: tsExec } = createFakeExec((_bin, args) => {
+      const key = args.join(' ');
+      if (key === 'config get gateway.auth.token --json') return ok('"tok"\n');
+      if (key === 'config get gateway.tailscale.mode --json') return ok('"serve"\n');
+      if (args[0] === 'config' && args[1] === 'patch') return ok();
+      return notFound(args[2]);
+    });
+    await stepApplyDefaults({ exec: tsExec, io, env: {}, preOnboardDefaults: new Set() });
+    const tsPatch = JSON.parse(tsCalls.filter((c) => c.args[1] === 'patch')[1].input);
+    assert.equal(tsPatch.gateway.bind, undefined);
+    assert.equal(tsPatch.gateway.tls.enabled, true);
+  }
+
+  // Auth patch failure redacts generated token in error output
+  {
+    const rawToken = 'SUPER_SECRET_TOKEN_VALUE_123456789012345678';
+    const { exec: errExec } = createFakeExec((_bin, args) => {
+      if (args[0] === 'config' && args[1] === 'get') return notFound(args[2]);
+      if (args[0] === 'config' && args[1] === 'patch') {
+        return { status: 1, stdout: '', stderr: `Failed writing token ${rawToken} to config\n`, error: null };
+      }
+      throw new Error(`Unexpected command: ${args.join(' ')}`);
+    });
+
+    await assert.rejects(
+      () =>
+        stepApplyDefaults({
+          exec: errExec,
+          io,
+          env: {},
+          preOnboardDefaults: new Set(DEFAULT_CONFIG_ENTRIES.map(([k]) => k)),
+          generateToken: () => rawToken,
+        }),
+      (err) => {
+        assert.ok(err instanceof SetupStepError);
+        assert.equal(err.rawOutput.includes(rawToken), false);
+        assert.match(err.rawOutput, /Failed writing token <已隐藏> to config/);
+        return true;
+      }
+    );
+  }
+});
+
+test('stepInstallPlugins prompts with capabilities, respects --yes, skips prompt when all installed', async () => {
+  const { io } = createIo();
+
+  {
+    const { calls, exec } = createFakeExec((_bin, args) => {
+      if (args.join(' ') === 'plugins list --json') return ok('{"plugins":[]}');
+      throw new Error('should not install when declined');
+    });
+    await assert.rejects(
+      () =>
+        stepInstallPlugins({
+          exec,
+          io,
+          rootDir: REPO_ROOT,
+          confirm: async (prompt) => {
+            assert.equal(prompt, buildPluginConfirmPrompt(readPluginManifests(REPO_ROOT)));
+            return 'n';
+          },
+        }),
+      (err) => {
+        assert.ok(err instanceof SetupStepError);
+        assert.match(err.hint, /npm run setup/);
+        return true;
+      }
+    );
+    assert.equal(calls.length, 1);
+  }
+
+  {
+    let prompted = false;
+    const { calls, exec } = createFakeExec((_bin, args) => {
+      if (args.join(' ') === 'plugins list --json') {
+        return ok('{"plugins":[{"id":"vivic-space"},{"id":"vivic-migrate"}]}');
+      }
+      if (args[0] === 'plugins' && args[1] === 'install') return ok();
+      throw new Error(`Unexpected command: ${args.join(' ')}`);
+    });
+    const res = await stepInstallPlugins({
+      exec,
+      io,
+      rootDir: REPO_ROOT,
+      yes: true,
+      confirm: async () => {
+        prompted = true;
+        return 'n';
+      },
+    });
+    assert.equal(prompted, false);
+    assert.deepEqual(res.installed, ['vivic-voice', 'vivic-replies', 'vivic-phone']);
+    assert.deepEqual(
+      calls.slice(1).map((c) => c.args),
+      [
+        ['plugins', 'install', '-l', resolve(REPO_ROOT, 'plugins/voice'), '--force', '--accept-capabilities'],
+        ['plugins', 'install', '-l', resolve(REPO_ROOT, 'plugins/replies'), '--force', '--accept-capabilities'],
+        ['plugins', 'install', '-l', resolve(REPO_ROOT, 'plugins/phone'), '--force', '--accept-capabilities'],
+      ]
+    );
+  }
+});
+
+test('stepMigrateLegacy stops running gateway with inherit stdio, re-checks status, and aborts migrate cleanly if still running', async () => {
+  // 1. User says yes + gateway running -> stop (inherit) -> status recheck (stopped) -> migrate (inherit)
+  {
+    const { io } = createIo();
+    const prompts = [];
+    let statusCalls = 0;
+    const { calls, exec } = createFakeExec((_bin, args) => {
+      const key = args.join(' ');
+      if (key === 'gateway status --json') {
+        statusCalls++;
+        if (statusCalls === 1) return ok('{"service":{"loaded":true},"runtime":{"status":"running"}}\n');
+        return ok('{"service":{"loaded":false},"runtime":{"status":"stopped"}}\n');
+      }
+      if (key === 'gateway stop') return ok();
+      if (key === 'migrate vivicloud') return ok();
+      throw new Error(`Unexpected: ${key}`);
+    });
+    const res = await stepMigrateLegacy({
+      exec,
+      io,
+      env: { OPENCLAW_STATE_DIR: '/tmp/oc-state' },
+      hasLegacyData: () => true,
+      hasMigrateReceipts: () => false,
+      confirm: async (prompt) => {
+        prompts.push(prompt);
+        return 'yes';
+      },
+    });
+    assert.equal(res.migrated, true);
+    assert.equal(res.stoppedGateway, true);
+    assert.deepEqual(prompts, [LEGACY_MIGRATE_CONFIRM_PROMPT]);
+    assert.deepEqual(
+      calls.map((c) => [c.args, c.stdio]),
+      [
+        [['gateway', 'status', '--json'], 'pipe'],
+        [['gateway', 'stop'], 'inherit'],
+        [['gateway', 'status', '--json'], 'pipe'],
+        [['migrate', 'vivicloud'], 'inherit'],
+      ]
+    );
+  }
+
+  // 1b. 只有前台 gateway run（服务未加载，rpc 可连）-> 不停、不搬，提示用户 Ctrl+C 后重跑
+  {
+    const { logs, io } = createIo();
+    const { calls, exec } = createFakeExec((_bin, args) => {
+      const key = args.join(' ');
+      if (key === 'gateway status --json') {
+        return ok('{"service":{"loaded":false,"runtime":{"status":"unknown","missingUnit":true}},"rpc":{"ok":true}}\n');
+      }
+      throw new Error(`Unexpected: ${key}`);
+    });
+    const res = await stepMigrateLegacy({
+      exec,
+      io,
+      env: { OPENCLAW_STATE_DIR: '/tmp/oc-state' },
+      hasLegacyData: () => true,
+      hasMigrateReceipts: () => false,
+      confirm: async () => 'yes',
+    });
+    assert.equal(res.migrated, false);
+    assert.equal(res.stoppedGateway, false);
+    assert.equal(res.reason, 'foreground-gateway');
+    assert.deepEqual(calls.map((c) => c.args), [['gateway', 'status', '--json']]);
+    assert.ok(logs.some((l) => /Ctrl\+C/.test(l) && /npm run setup/.test(l)));
+  }
+
+  // 2. Gateway still reports runtime.status="running" after stop -> warns, does NOT run migrate, does NOT throw
+  {
+    const { logs, io } = createIo();
+    const { calls, exec } = createFakeExec((_bin, args) => {
+      const key = args.join(' ');
+      if (key === 'gateway status --json') return ok('{"service":{"loaded":true},"runtime":{"status":"running"}}\n');
+      if (key === 'gateway stop') return ok();
+      throw new Error(`Should not run migrate when gateway is still running: ${key}`);
+    });
+    const res = await stepMigrateLegacy({
+      exec,
+      io,
+      stateDir: '/tmp/oc-state',
+      hasLegacyData: () => true,
+      hasMigrateReceipts: () => false,
+      confirm: async () => 'y',
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.migrated, false);
+    assert.equal(res.failed, true);
+    assert.equal(res.stoppedGateway, false);
+    assert.equal(calls.some((c) => c.args[0] === 'migrate'), false);
+    assert.ok(logs.includes('网关没能停下，可以以后再运行 openclaw migrate vivicloud'));
+  }
+
+  // 3. Migrate fails -> reminds user and continues without throwing
+  {
+    const { logs, io } = createIo();
+    const { exec } = createFakeExec((_bin, args) => {
+      const key = args.join(' ');
+      if (key === 'gateway status --json') return ok('{"service":{"loaded":false},"runtime":{"status":"stopped"}}\n');
+      if (key === 'migrate vivicloud') return { status: 1, stdout: '', stderr: 'SQLITE_BUSY\n', error: null };
+      throw new Error(`Unexpected: ${key}`);
+    });
+    const res = await stepMigrateLegacy({
+      exec,
+      io,
+      stateDir: '/tmp/oc-state',
+      hasLegacyData: () => true,
+      hasMigrateReceipts: () => false,
+      confirm: async () => 'y',
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.failed, true);
+    assert.ok(logs.some((l) => l.includes('可以以后再运行 openclaw migrate vivicloud')));
+    assert.ok(logs.some((l) => l.includes('SQLITE_BUSY')));
+  }
+});
+
+test('stepConfigureModels patches all 3 models at once and continues with warning on failure', async () => {
+  const { logs, io } = createIo();
+  const { calls, exec } = createFakeExec((_bin, args) => {
+    const key = args.join(' ');
+    if (key === 'config get agents.defaults.model.primary') return ok('openai/gpt-5\n');
+    if (key === 'config get agents.defaults.subagents.model') return notFound('subagents');
+    if (key === 'config get agents.defaults.utilityModel') return notFound('utility');
+    if (key === 'config patch --stdin') {
+      return { status: 1, stdout: '', stderr: 'Unknown model: openai/gpt-6.2-astra\n', error: null };
+    }
+    throw new Error(`Unexpected: ${key}`);
+  });
+
+  const res = await stepConfigureModels({ exec, io });
+  assert.equal(res.ok, true);
+  assert.equal(res.partialError, true);
+  assert.equal(calls.filter((c) => c.args[1] === 'patch').length, 1);
+  assert.ok(logs.includes('没能设置推荐模型组合，保留你在引导流程里选的模型'));
+  assert.ok(logs.some((l) => l.includes('Unknown model: openai/gpt-6.2-astra')));
+});
+
+test('stepShowOwnerQr handles existing mobile owner and TLS-downgraded owner QR accurately', async () => {
+  // 1. Existing iOS owner phone -> requests --limited
+  {
+    const { logs, io } = createIo();
+    const { calls, exec } = createFakeExec((_bin, args) => {
+      const key = args.join(' ');
+      if (key === 'devices list --json') {
+        return ok(
+          JSON.stringify({
+            pending: [],
+            paired: [{ deviceId: 'dev-1', displayName: 'iPhone', platform: 'iOS', scopes: ['operator.admin', 'operator.write'] }],
+          })
+        );
+      }
+      if (key === 'qr --limited --json --no-ascii') {
+        return ok(
+          JSON.stringify({
+            setupCode: 'LIMITED-CODE-456',
+            gatewayUrl: 'wss://192.168.1.10:18789',
+            access: 'limited',
+          })
+        );
+      }
+      throw new Error(`Unexpected: ${key}`);
+    });
+
+    const res = await stepShowOwnerQr({
+      exec,
+      io,
+      renderQr: async () => '[LIMITED-QR]',
+    });
+
+    assert.equal(res.ownerExists, true);
+    assert.equal(res.limited, true);
+    assert.deepEqual(
+      calls.map((c) => c.args),
+      [
+        ['devices', 'list', '--json'],
+        ['qr', '--limited', '--json', '--no-ascii'],
+      ]
+    );
+    assert.ok(logs.includes('已经有主人设备了，这次给的是普通权限的码'));
+    assert.ok(logs.includes('权限：普通'));
+  }
+
+  // 2. Requested owner QR but gateway returned limited/accessDowngraded -> prints 权限：普通 and TLS hint
+  {
+    const { logs, io } = createIo();
+    const { exec } = createFakeExec((_bin, args) => {
+      const key = args.join(' ');
+      if (key === 'devices list --json') return ok('{"pending":[],"paired":[]}\n');
+      if (key === 'qr --json --no-ascii') {
+        return ok(
+          JSON.stringify({
+            setupCode: 'DOWNGRADED-CODE-789',
+            gatewayUrl: 'ws://192.168.1.10:18789',
+            access: 'limited',
+            accessDowngraded: true,
+          })
+        );
+      }
+      throw new Error(`Unexpected: ${key}`);
+    });
+
+    const res = await stepShowOwnerQr({
+      exec,
+      io,
+      renderQr: async () => '[DOWNGRADED-QR]',
+    });
+
+    assert.equal(res.ownerExists, false);
+    assert.equal(res.limited, true);
+    assert.equal(res.downgraded, true);
+    assert.ok(logs.includes('权限：普通'));
+    assert.equal(logs.includes('权限：主人'), false);
+    assert.ok(
+      logs.includes(
+        '因为网关没有开启加密连接，这次只能给普通权限的码。开启加密（gateway.tls）后重新运行 npm run setup 即可拿到主人码'
+      )
+    );
+    assert.equal(
+      logs.some((l) => l.includes('这台手机是主人设备')),
+      false
+    );
+  }
+});
+
+test('stepCheckVersion fails clearly when OpenClaw is missing or below 2026.11.7', async () => {
+  const { io } = createIo();
+
+  await assert.rejects(
+    () =>
+      stepCheckVersion({
+        io,
+        exec: () => ({ status: 0, stdout: 'openclaw 2026.11.6\n', stderr: '', error: null }),
+      }),
+    (err) => {
+      assert.ok(err instanceof SetupStepError);
+      assert.match(err.hint, /2026\.11\.6/);
+      assert.match(err.hint, /2026\.11\.7/);
+      return true;
+    }
+  );
+});
+
+test('stepRestartGateway suggests openclaw gateway install when gateway service is not installed', async () => {
+  const { logs, io } = createIo();
+  const { calls, exec } = createFakeExec((_bin, args) => {
+    if (args.join(' ') === 'gateway status --json') {
+      return { status: 1, stdout: '{"service":{"installed":false}}\n', stderr: '', error: null };
+    }
+    throw new Error(`Unexpected: ${args.join(' ')}`);
+  });
+
+  const prompts = [];
+  let statusCalls = 0;
+  const { calls: c2, exec: exec2 } = createFakeExec((_bin, args) => {
+    if (args.join(' ') === 'gateway status --json') {
+      statusCalls++;
+      return ok(statusCalls === 1 ? '{"service":{"loaded":false}}\n' : '{"service":{"loaded":false},"rpc":{"ok":true}}\n');
+    }
+    throw new Error(`Unexpected: ${args.join(' ')}`);
+  });
+  const res = await stepRestartGateway({
+    exec: exec2,
+    io,
+    bin: 'openclaw',
+    confirm: async (p) => {
+      prompts.push(p);
+      return '';
+    },
+  });
+  assert.equal(res.restarted, false);
+  assert.equal(c2.length, 2);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /openclaw gateway run/);
+  assert.ok(logs.some((line) => line.includes('openclaw gateway install')));
+
+  // 终端里运行着的网关：不提示，直接继续
+  {
+    const { exec: exec3 } = createFakeExec(() => ok('{"service":{"loaded":false},"rpc":{"ok":true}}\n'));
+    let asked = false;
+    await stepRestartGateway({ exec: exec3, io, bin: 'openclaw', confirm: async () => { asked = true; return ''; } });
+    assert.equal(asked, false);
+  }
+
+  // 一直没启动：报错并告诉用户怎么做，不出配对码
+  {
+    const { exec: exec4 } = createFakeExec(() => ok('{"service":{"loaded":false}}\n'));
+    await assert.rejects(
+      () => stepRestartGateway({ exec: exec4, io, bin: 'openclaw', confirm: async () => '' }),
+      (err) => err instanceof SetupStepError && /gateway run/.test(err.hint)
+    );
+  }
+  void calls;
+});
+
+test('runSetup --dry-run works even without TTY and prints planned commands without executing anything', async () => {
+  const { logs, io } = createIo();
+  const { calls, exec } = createFakeExec(() => {
+    throw new Error('exec must not be called in dry-run mode');
+  });
+
+  const res = await runSetup({
+    dryRun: true,
+    isTTY: false,
+    exec,
+    io,
+    env: {},
+    rootDir: REPO_ROOT,
+    getTimeZone: () => 'Asia/Shanghai',
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.dryRun, true);
+  assert.equal(calls.length, 0);
+
+  const output = logs.join('\n');
+  assert.match(output, /\[dry-run\] npm ci --omit=dev --no-audit --no-fund/);
+  assert.match(output, /\[dry-run\] openclaw --version/);
+  assert.match(output, /\[dry-run\] openclaw plugins install -l .*plugins\/space --force --accept-capabilities/);
+  assert.match(output, /\[dry-run\] openclaw config get gateway\.bind --json/);
+  assert.match(output, /\[dry-run\] openclaw onboard/);
+  assert.match(output, /\[dry-run\] openclaw migrate vivicloud/);
+  assert.match(output, /\[dry-run\] openclaw config patch --stdin --dry-run/);
+  assert.match(output, /\[dry-run\] openclaw gateway restart --wait 30s/);
+  assert.match(output, /\[dry-run\] openclaw devices list --json/);
+  assert.match(output, /\[dry-run\] openclaw qr --json --no-ascii/);
+});
+
+test('runPair displays permission based on actual access field, supports OPENCLAW_BIN and --dry-run', async () => {
+  const customBin = '/opt/custom/openclaw-cli';
+  const { logs, errors, io } = createIo();
+
+  // dry-run
+  {
+    const { calls, exec } = createFakeExec(() => {
+      throw new Error('should not execute');
+    });
+    await runPair({ dryRun: true, exec, io, env: { OPENCLAW_BIN: customBin } });
+    assert.equal(calls.length, 0);
+    assert.ok(logs.some((l) => l.includes(`[dry-run] ${customBin} qr --limited --json --no-ascii`)));
+  }
+
+  // normal pair (limited)
+  {
+    const { calls, exec } = createFakeExec(() =>
+      ok(JSON.stringify({ setupCode: 'PAIR-LIMITED-999', gatewayUrl: 'wss://10.0.0.2:18789', access: 'limited' }))
+    );
+    await runPair({
+      exec,
+      io,
+      env: { OPENCLAW_BIN: customBin },
+      renderQr: async (code, opts) => {
+        assert.equal(code, 'PAIR-LIMITED-999');
+        assert.deepEqual(opts, { type: 'terminal', small: true });
+        return '[PAIR-QR]';
+      },
+    });
+    assert.deepEqual(calls, [{ bin: customBin, args: ['qr', '--limited', '--json', '--no-ascii'], stdio: 'pipe' }]);
+    assert.ok(logs.includes('[PAIR-QR]'));
+    assert.ok(logs.includes('配对码：PAIR-LIMITED-999'));
+    assert.ok(logs.includes('网关地址：wss://10.0.0.2:18789'));
+    assert.ok(logs.includes('权限：普通'));
+    assert.ok(logs.includes('其他设备扫码，权限比主人设备少：不能改设置'));
+  }
+
+  // pair displays actual access="full" if returned
+  {
+    const { logs: fullLogs, io: fullIo } = createIo();
+    const { exec } = createFakeExec(() =>
+      ok(JSON.stringify({ setupCode: 'PAIR-FULL-001', gatewayUrl: 'wss://10.0.0.2:18789', access: 'full' }))
+    );
+    await runPair({
+      exec,
+      io: fullIo,
+      env: {},
+      renderQr: async () => '[FULL-QR]',
+    });
+    assert.ok(fullLogs.includes('权限：主人'));
+    assert.equal(fullLogs.includes('其他设备扫码，权限比主人设备少：不能改设置'), false);
+  }
+
+  // failure
+  {
+    await assert.rejects(
+      () =>
+        runPair({
+          exec: () => ({ status: 1, stdout: '', stderr: 'gateway not reachable\n', error: null }),
+          io,
+          env: {},
+        }),
+      (err) => {
+        assert.ok(err instanceof SetupStepError);
+        assert.match(err.rawOutput, /gateway not reachable/);
+        return true;
+      }
+    );
+    assert.match(errors.join('\n'), /gateway not reachable/);
+    assert.match(errors.join('\n'), /npm run pair/);
+  }
+});

@@ -1,0 +1,1311 @@
+import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { fileURLToPath } from 'node:url';
+
+export const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
+export const MIN_OPENCLAW_VERSION = '2026.11.7';
+export const PLUGIN_DIRS = [
+  'plugins/space',
+  'plugins/voice',
+  'plugins/replies',
+  'plugins/phone',
+  'plugins/migrate',
+];
+export const DEFAULT_CONFIG_ENTRIES = [
+  ['gateway.bind', 'lan'],
+  ['gateway.tls.enabled', true],
+  ['gateway.tls.autoGenerate', true],
+  ['plugins.entries.vivic-replies.hooks.allowConversationAccess', true],
+  ['plugins.entries.vivic-phone.hooks.allowConversationAccess', true],
+  ['plugins.entries.canvas.enabled', false],
+  ['tools.deny', ['canvas']],
+];
+export const DEFAULT_OPENAI_MODELS = {
+  primary: 'openai/gpt-6.2-astra',
+  subagents: 'openai/gpt-6.2-sol',
+  utility: 'openai/gpt-6-luna',
+};
+export const PLUGIN_CAPABILITIES = {
+  'vivic-space': '大屏面板：在电视/大屏浏览器显示卡片，提供卡片和大屏配对工具',
+  'vivic-voice': '语音：提供实时语音对话',
+  'vivic-replies': '回答卡片：读取对话内容，把回答整理成卡片',
+  'vivic-phone': '虚拟平板：读取对话内容，在电脑上专用的虚拟平板里替你操作应用',
+  'vivic-migrate': '旧资料迁移：把旧版 Vivic 的资料搬到新系统',
+};
+export const LEGACY_MIGRATE_CONFIRM_PROMPT = '发现旧版 Vivic 的资料，要现在搬过来吗？[y/N] ';
+
+const RETRY_SETUP_HINT = '解决问题后，请重新运行 npm run setup 继续（已完成的步骤会自动跳过）。';
+const RETRY_PAIR_HINT = '解决问题后，请重新运行 npm run pair 重试。';
+
+export function buildPluginConfirmPrompt(plugins) {
+  const list = Array.isArray(plugins) && plugins.length > 0 ? plugins : Object.keys(PLUGIN_CAPABILITIES).map((id) => ({ id }));
+  const lines = list.map((plugin, index) => {
+    const desc = PLUGIN_CAPABILITIES[plugin.id] ?? `${plugin.id}：Vivic 插件`;
+    const punctuation = index === list.length - 1 ? '。' : '；';
+    return `${desc}${punctuation}`;
+  });
+  lines.push('它们来自你下载的这份 Vivic，会在你的电脑上运行。继续安装吗？[y/N] ');
+  return lines.join('\n');
+}
+
+export class SetupStepError extends Error {
+  constructor({ step, command = '', rawOutput = '', hint = RETRY_SETUP_HINT, exitCode = 1 }) {
+    super(step);
+    this.name = 'SetupStepError';
+    this.step = step;
+    this.command = command;
+    this.rawOutput = rawOutput;
+    this.hint = hint;
+    this.exitCode = typeof exitCode === 'number' && exitCode !== 0 ? exitCode : 1;
+    this.logged = false;
+  }
+
+  format() {
+    const lines = [`[失败] ${this.step}`];
+    if (this.command) lines.push(`执行命令：${this.command}`);
+    if (this.rawOutput) {
+      lines.push('报错信息：');
+      lines.push(this.rawOutput);
+    }
+    if (this.hint) lines.push(this.hint);
+    return lines.join('\n');
+  }
+}
+
+export function resolveOpenClawBin(env = process.env) {
+  const custom = env?.OPENCLAW_BIN?.trim();
+  return custom || 'openclaw';
+}
+
+export function resolveNpmBin(env = process.env) {
+  const custom = env?.NPM_BIN?.trim();
+  return custom || 'npm';
+}
+
+function quoteArg(arg) {
+  if (arg === '') return "''";
+  if (/^[A-Za-z0-9_./:=+-]+$/.test(arg)) return arg;
+  return `'${String(arg).replace(/'/g, "'\\''")}'`;
+}
+
+export function formatCommand(bin, args = []) {
+  return [bin, ...args].map(quoteArg).join(' ');
+}
+
+export function createSpawnExec() {
+  return (bin, args, options = {}) => {
+    const hasInput = options.input !== undefined;
+    const stdio =
+      options.stdio === 'inherit'
+        ? 'inherit'
+        : [hasInput ? 'pipe' : 'ignore', 'pipe', 'pipe'];
+    const spawnOpts = {
+      encoding: 'utf8',
+      stdio,
+    };
+    if (hasInput) spawnOpts.input = options.input;
+    if (options.cwd) spawnOpts.cwd = options.cwd;
+    const result = spawnSync(bin, args, spawnOpts);
+    return {
+      status: result.status,
+      signal: result.signal ?? null,
+      stdout: typeof result.stdout === 'string' ? result.stdout : '',
+      stderr: typeof result.stderr === 'string' ? result.stderr : '',
+      error: result.error ?? null,
+    };
+  };
+}
+
+export function createReadlineConfirm(input = process.stdin, output = process.stdout) {
+  return async (prompt) => {
+    const rl = createInterface({ input, output });
+    try {
+      return await rl.question(prompt);
+    } catch {
+      return '';
+    } finally {
+      rl.close();
+    }
+  };
+}
+
+export async function renderTerminalQr(setupCode, options = { type: 'terminal', small: true }) {
+  const mod = await import('qrcode');
+  const toString = mod.default?.toString ?? mod.toString;
+  if (typeof toString !== 'function') {
+    throw new Error('qrcode 模块缺少 toString 方法');
+  }
+  return toString(setupCode, options);
+}
+
+export function parseVersion(text) {
+  if (typeof text !== 'string') return null;
+  const match = text.match(/(?:^|[^\d.])v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?=$|[^\d])/);
+  if (!match) return null;
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] ?? null,
+    raw: `${match[1]}.${match[2]}.${match[3]}${match[4] ? `-${match[4]}` : ''}`,
+  };
+}
+
+export function compareVersions(a, b) {
+  const va = typeof a === 'string' ? parseVersion(a) : a;
+  const vb = typeof b === 'string' ? parseVersion(b) : b;
+  if (!va || !vb) throw new Error('无法比较无效版本号');
+  if (va.major !== vb.major) return va.major - vb.major;
+  if (va.minor !== vb.minor) return va.minor - vb.minor;
+  if (va.patch !== vb.patch) return va.patch - vb.patch;
+  if (!va.prerelease && !vb.prerelease) return 0;
+  if (!va.prerelease) return 1;
+  if (!vb.prerelease) return -1;
+  return va.prerelease.localeCompare(vb.prerelease);
+}
+
+export function readPluginManifests(rootDir = REPO_ROOT) {
+  return PLUGIN_DIRS.map((relDir) => {
+    const absPath = resolve(rootDir, relDir);
+    const manifestPath = resolve(absPath, 'openclaw.plugin.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    if (!manifest?.id || typeof manifest.id !== 'string') {
+      throw new Error(`插件清单缺少有效的 id：${manifestPath}`);
+    }
+    return {
+      id: manifest.id,
+      relDir,
+      absPath,
+    };
+  });
+}
+
+export function extractInstalledPluginIds(jsonText) {
+  const trimmed = (jsonText ?? '').trim();
+  if (!trimmed) return new Set();
+  const parsed = JSON.parse(trimmed);
+  const ids = new Set();
+
+  const addItem = (item) => {
+    if (typeof item === 'string' && item.trim()) {
+      ids.add(item.trim());
+      return;
+    }
+    if (!item || typeof item !== 'object') return;
+    if (item.installed === false) return;
+    const status = typeof item.status === 'string' ? item.status.toLowerCase() : '';
+    if (status === 'not-installed' || status === 'not_installed' || status === 'uninstalled') return;
+    const id = item.id ?? item.pluginId;
+    if (typeof id === 'string' && id.trim()) {
+      ids.add(id.trim());
+    }
+  };
+
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) addItem(item);
+  } else if (parsed && typeof parsed === 'object') {
+    const list = parsed.plugins ?? parsed.items ?? parsed.installed;
+    if (Array.isArray(list)) {
+      for (const item of list) addItem(item);
+    } else if (Array.isArray(parsed.entries)) {
+      for (const item of parsed.entries) addItem(item);
+    } else if (parsed.entries && typeof parsed.entries === 'object') {
+      for (const [key, value] of Object.entries(parsed.entries)) {
+        if (value && typeof value === 'object' && value.installed === false) continue;
+        ids.add(key);
+      }
+    }
+  }
+  return ids;
+}
+
+export function hasOwnerDevice(jsonText) {
+  const trimmed = (jsonText ?? '').trim();
+  if (!trimmed) return false;
+  const parsed = JSON.parse(trimmed);
+  const paired = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed?.paired)
+      ? parsed.paired
+      : [];
+  return paired.some((device) => {
+    if (!Array.isArray(device?.scopes) || !device.scopes.includes('operator.admin')) {
+      return false;
+    }
+    const platform = typeof device?.platform === 'string' ? device.platform.trim().toLowerCase() : '';
+    return platform === 'android' || platform === 'ios';
+  });
+}
+
+export function isGatewayServiceInstalled(data) {
+  if (!data || typeof data !== 'object') return false;
+  if (typeof data.serviceInstalled === 'boolean') return data.serviceInstalled;
+  if (typeof data.installed === 'boolean') return data.installed;
+  if (data.service === null || data.service === false) return false;
+  const service = data.service ?? data.daemon;
+  if (service && typeof service === 'object') {
+    if (typeof service.installed === 'boolean') return service.installed;
+    if (typeof service.loaded === 'boolean') return service.loaded;
+    if (typeof service.status === 'string') {
+      const s = service.status.toLowerCase();
+      if (['not-installed', 'not_installed', 'uninstalled', 'missing', 'absent', 'none'].includes(s)) {
+        return false;
+      }
+      if (['running', 'stopped', 'active', 'inactive', 'loaded', 'installed', 'starting'].includes(s)) {
+        return true;
+      }
+    }
+  }
+  if (typeof data.status === 'string') {
+    const s = data.status.toLowerCase();
+    if (['not-installed', 'not_installed', 'uninstalled', 'missing', 'absent'].includes(s)) {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function isGatewayRunning(data) {
+  if (!data || typeof data !== 'object') return false;
+  if (data.service?.loaded === true) return true;
+  if (isGatewayRuntimeRunning(data)) return true;
+  if (typeof data.runtime?.status === 'string' && data.runtime.status.toLowerCase() === 'running') {
+    return true;
+  }
+  if (data.service?.running === true || data.running === true) return true;
+  return false;
+}
+
+export function isForegroundOnlyGateway(data) {
+  if (!data || typeof data !== 'object' || data.rpc?.ok !== true) return false;
+  if (data.service?.loaded === true) return false;
+  const serviceStatus = data.service?.runtime?.status ?? data.runtime?.status;
+  return !(typeof serviceStatus === 'string' && serviceStatus.toLowerCase() === 'running');
+}
+
+export function isGatewayRuntimeRunning(data) {
+  if (!data || typeof data !== 'object') return false;
+  // OpenClaw 2026.11.7：服务状态在 service.runtime.status；前台 `gateway run` 只体现为 rpc.ok
+  if (data.rpc?.ok === true) return true;
+  if (typeof data.service?.runtime?.status === 'string' && data.service.runtime.status.toLowerCase() === 'running') {
+    return true;
+  }
+  if (typeof data.runtime?.status === 'string') {
+    return data.runtime.status.toLowerCase() === 'running';
+  }
+  if (typeof data.service?.running === 'boolean') return data.service.running;
+  if (typeof data.running === 'boolean') return data.running;
+  return false;
+}
+
+export function hasNonEmptyCredentialValue(value) {
+  if (typeof value === 'string') return value.trim().length > 0;
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return Object.keys(value).length > 0;
+  }
+  return false;
+}
+
+function setNestedPath(target, dotPath, value) {
+  const segments = dotPath.split('.');
+  let cursor = target;
+  for (let i = 0; i < segments.length - 1; i++) {
+    const seg = segments[i];
+    if (!cursor[seg] || typeof cursor[seg] !== 'object' || Array.isArray(cursor[seg])) {
+      cursor[seg] = {};
+    }
+    cursor = cursor[seg];
+  }
+  cursor[segments[segments.length - 1]] = value;
+}
+
+function expandHome(filePath, homeDir) {
+  if (!filePath) return filePath;
+  if (filePath === '~') return homeDir;
+  if (filePath.startsWith('~/')) return resolve(homeDir, filePath.slice(2));
+  return resolve(filePath);
+}
+
+function redactText(text, secrets = []) {
+  let out = text;
+  for (const secret of secrets) {
+    if (typeof secret === 'string' && secret.length > 0) {
+      out = out.split(secret).join('<已隐藏>');
+    }
+  }
+  return out;
+}
+
+function collectRawOutput(result, redactSecrets = []) {
+  const parts = [];
+  if (result?.stderr && result.stderr.trim()) parts.push(result.stderr.replace(/\n$/, ''));
+  if (result?.stdout && result.stdout.trim()) parts.push(result.stdout.replace(/\n$/, ''));
+  if (parts.length === 0 && result?.error) {
+    parts.push(result.error instanceof Error ? result.error.message : String(result.error));
+  }
+  return redactText(parts.join('\n'), redactSecrets);
+}
+
+function isMissingConfigError(result) {
+  if (result?.error) return false;
+  const text = `${result?.stderr ?? ''}\n${result?.stdout ?? ''}`;
+  return /\b(enoent|not found|not set|does not exist|no such|missing|undefined|unset)\b|未找到|未设置|不存在/i.test(text);
+}
+
+function normalizeContext(options = {}) {
+  const env = options.env ?? process.env;
+  const bin = options.bin ?? resolveOpenClawBin(env);
+  const npmBin = options.npmBin ?? resolveNpmBin(env);
+  const exec = options.exec ?? createSpawnExec();
+  const io = options.io ?? {
+    log: (msg) => console.log(msg),
+    error: (msg) => console.error(msg),
+  };
+  const rootDir = options.rootDir ?? REPO_ROOT;
+  const homeDir = options.homeDir ?? homedir();
+  const dryRun = Boolean(options.dryRun);
+  const yes = Boolean(options.yes);
+  const isStdinTTY = options.isStdinTTY ?? options.isTTY ?? Boolean(process.stdin.isTTY);
+  const isStdoutTTY = options.isStdoutTTY ?? options.isTTY ?? Boolean(process.stdout.isTTY);
+  const confirm = options.confirm ?? createReadlineConfirm();
+  const renderQr = options.renderQr ?? renderTerminalQr;
+  const hasNodeModules =
+    options.hasNodeModules ??
+    (() => Boolean(statSync(resolve(rootDir, 'node_modules'), { throwIfNoEntry: false })?.isDirectory()));
+  const legacyDir = options.legacyDir ?? resolve(homeDir, '.vivicloud');
+  const hasLegacyData =
+    options.hasLegacyData ??
+    (() => Boolean(statSync(legacyDir, { throwIfNoEntry: false })?.isDirectory()));
+  const hasMigrateReceipts =
+    options.hasMigrateReceipts ??
+    ((stateDir) => {
+      const receiptsDir = resolve(stateDir, 'vivic-migrate', 'receipts');
+      if (!statSync(receiptsDir, { throwIfNoEntry: false })?.isDirectory()) return false;
+      try {
+        return readdirSync(receiptsDir).length > 0;
+      } catch {
+        return false;
+      }
+    });
+  const stateDir = options.stateDir;
+  const generateToken = options.generateToken ?? (() => randomBytes(32).toString('base64url'));
+  const getTimeZone = options.getTimeZone ?? (() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+  return {
+    env,
+    bin,
+    npmBin,
+    exec,
+    io,
+    rootDir,
+    homeDir,
+    dryRun,
+    yes,
+    isStdinTTY,
+    isStdoutTTY,
+    confirm,
+    renderQr,
+    hasNodeModules,
+    legacyDir,
+    hasLegacyData,
+    hasMigrateReceipts,
+    stateDir,
+    generateToken,
+    getTimeZone,
+  };
+}
+
+function logDryRun(ctx, args, note = '', bin = ctx.bin) {
+  const cmd = formatCommand(bin, args);
+  ctx.io.log(note ? `[dry-run] ${cmd}  # ${note}` : `[dry-run] ${cmd}`);
+}
+
+async function execOrThrow(
+  ctx,
+  { bin = ctx.bin, step, args, stdio = 'pipe', input, cwd, hint = RETRY_SETUP_HINT, displayArgs, redactSecrets = [] }
+) {
+  const execOpts = { stdio };
+  if (input !== undefined) execOpts.input = input;
+  if (cwd) execOpts.cwd = cwd;
+  const result = await ctx.exec(bin, args, execOpts);
+  const ok = !result?.error && result?.status === 0;
+  if (!ok) {
+    throw new SetupStepError({
+      step,
+      command: redactText(formatCommand(bin, displayArgs ?? args), redactSecrets),
+      rawOutput: collectRawOutput(result, redactSecrets),
+      hint,
+      exitCode: typeof result?.status === 'number' && result.status !== 0 ? result.status : 1,
+    });
+  }
+  return result;
+}
+
+async function readConfigJson(ctx, step, configPath) {
+  const args = ['config', 'get', configPath, '--json'];
+  const result = await ctx.exec(ctx.bin, args, { stdio: 'pipe' });
+  if (result?.error || result?.status !== 0) {
+    if (isMissingConfigError(result)) {
+      return { found: false, value: undefined };
+    }
+    throw new SetupStepError({
+      step,
+      command: formatCommand(ctx.bin, args),
+      rawOutput: collectRawOutput(result),
+      exitCode: result?.status || 1,
+    });
+  }
+  const trimmed = (result.stdout ?? '').trim();
+  if (!trimmed || trimmed === 'null' || trimmed === 'undefined') {
+    return { found: false, value: undefined };
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed === null || parsed === undefined) {
+      return { found: false, value: undefined };
+    }
+    return { found: true, value: parsed };
+  } catch {
+    throw new SetupStepError({
+      step,
+      command: formatCommand(ctx.bin, args),
+      rawOutput: trimmed,
+    });
+  }
+}
+
+async function readConfigScalar(ctx, step, configPath) {
+  const args = ['config', 'get', configPath];
+  const result = await ctx.exec(ctx.bin, args, { stdio: 'pipe' });
+  if (result?.error || result?.status !== 0) {
+    if (isMissingConfigError(result)) {
+      return { found: false, value: undefined };
+    }
+    throw new SetupStepError({
+      step,
+      command: formatCommand(ctx.bin, args),
+      rawOutput: collectRawOutput(result),
+      exitCode: result?.status || 1,
+    });
+  }
+  const trimmed = (result.stdout ?? '').trim();
+  if (!trimmed || trimmed === 'null' || trimmed === 'undefined') {
+    return { found: false, value: undefined };
+  }
+  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed === null || parsed === undefined || parsed === '') {
+        return { found: false, value: undefined };
+      }
+      return { found: true, value: parsed };
+    } catch {
+      return { found: true, value: trimmed };
+    }
+  }
+  return { found: true, value: trimmed };
+}
+
+async function resolveOpenClawStateDir(ctx) {
+  if (ctx.stateDir) return expandHome(ctx.stateDir, ctx.homeDir);
+  const fromEnv = ctx.env?.OPENCLAW_STATE_DIR?.trim();
+  if (fromEnv) return expandHome(fromEnv, ctx.homeDir);
+
+  const result = await ctx.exec(ctx.bin, ['config', 'file'], { stdio: 'pipe' });
+  if (!result?.error && result?.status === 0) {
+    const trimmed = (result.stdout ?? '').trim();
+    if (trimmed) {
+      let configFilePath = trimmed.split(/\r?\n/)[0].trim();
+      if (configFilePath.startsWith('"') && configFilePath.endsWith('"')) {
+        try {
+          configFilePath = JSON.parse(configFilePath);
+        } catch {
+          // 保留原字符串
+        }
+      }
+      if (configFilePath) {
+        return dirname(expandHome(configFilePath, ctx.homeDir));
+      }
+    }
+  }
+  return resolve(ctx.homeDir, '.openclaw');
+}
+
+function parseQrOutput(stdout, bin, args, step, hint) {
+  const trimmed = (stdout ?? '').trim();
+  if (!trimmed) {
+    throw new SetupStepError({
+      step,
+      command: formatCommand(bin, args),
+      rawOutput: 'OpenClaw 未返回配对码 JSON。',
+      hint,
+    });
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    throw new SetupStepError({
+      step,
+      command: formatCommand(bin, args),
+      rawOutput: trimmed,
+      hint,
+    });
+  }
+  const setupCode = typeof parsed?.setupCode === 'string' && parsed.setupCode.trim()
+    ? parsed.setupCode.trim()
+    : '';
+  if (!setupCode) {
+    throw new SetupStepError({
+      step,
+      command: formatCommand(bin, args),
+      rawOutput: trimmed,
+      hint,
+    });
+  }
+  const gatewayUrl = typeof parsed?.gatewayUrl === 'string' ? parsed.gatewayUrl.trim() : '';
+  const access = typeof parsed?.access === 'string' ? parsed.access.trim().toLowerCase() : '';
+  const accessDowngraded = Boolean(parsed?.accessDowngraded);
+  return { setupCode, gatewayUrl, access, accessDowngraded };
+}
+
+async function issueAndDisplayQr(ctx, { step, requestedLimited, hint = RETRY_SETUP_HINT }) {
+  const args = requestedLimited
+    ? ['qr', '--limited', '--json', '--no-ascii']
+    : ['qr', '--json', '--no-ascii'];
+  const result = await execOrThrow(ctx, {
+    step,
+    args,
+    stdio: 'pipe',
+    hint,
+  });
+  const { setupCode, gatewayUrl, access, accessDowngraded } = parseQrOutput(
+    result.stdout,
+    ctx.bin,
+    args,
+    step,
+    hint
+  );
+  const isFullAccess = access === 'full' && !accessDowngraded;
+  const downgraded = !requestedLimited && !isFullAccess;
+  const qrArt = await ctx.renderQr(setupCode, { type: 'terminal', small: true });
+  if (qrArt) {
+    ctx.io.log(qrArt.replace(/\n$/, ''));
+  }
+  ctx.io.log(`配对码：${setupCode}`);
+  if (gatewayUrl) {
+    ctx.io.log(`网关地址：${gatewayUrl}`);
+  }
+  ctx.io.log(`权限：${isFullAccess ? '主人' : '普通'}`);
+  if (downgraded) {
+    ctx.io.log(
+      '因为网关没有开启加密连接，这次只能给普通权限的码。开启加密（gateway.tls）后重新运行 npm run setup 即可拿到主人码'
+    );
+  }
+  return { setupCode, gatewayUrl, access, accessDowngraded, limited: !isFullAccess, downgraded };
+}
+
+export async function stepInstallDeps(options = {}) {
+  const ctx = normalizeContext(options);
+  const step = '第 1/10 步：安装插件运行所需的依赖';
+  ctx.io.log('第 1/10 步：安装插件运行所需的依赖...');
+
+  const args = ['ci', '--omit=dev', '--no-audit', '--no-fund'];
+
+  if (ctx.dryRun) {
+    logDryRun(ctx, args, `若缺少 node_modules，在 ${ctx.rootDir} 执行`, ctx.npmBin);
+    return { ok: true, dryRun: true };
+  }
+
+  if (ctx.hasNodeModules()) {
+    ctx.io.log('依赖目录 node_modules 已存在，跳过。');
+    return { ok: true, skipped: true };
+  }
+
+  await execOrThrow(ctx, {
+    bin: ctx.npmBin,
+    step,
+    args,
+    stdio: 'inherit',
+    cwd: ctx.rootDir,
+  });
+  ctx.io.log('插件运行依赖安装完成。');
+  return { ok: true, skipped: false };
+}
+
+export async function stepCheckVersion(options = {}) {
+  const ctx = normalizeContext(options);
+  const step = '第 2/10 步：检查 OpenClaw 版本';
+  ctx.io.log('第 2/10 步：检查 OpenClaw 是否已安装且版本符合要求...');
+
+  if (ctx.dryRun) {
+    logDryRun(ctx, ['--version']);
+    return { ok: true, dryRun: true };
+  }
+
+  const args = ['--version'];
+  const result = await ctx.exec(ctx.bin, args, { stdio: 'pipe' });
+  if (result?.error || result?.status !== 0) {
+    throw new SetupStepError({
+      step,
+      command: formatCommand(ctx.bin, args),
+      rawOutput: collectRawOutput(result),
+      hint: `未检测到可用的 ${ctx.bin}。请先安装 OpenClaw ${MIN_OPENCLAW_VERSION} 或更高版本（例如运行：npm install -g openclaw@latest），装好后再重新运行 npm run setup。`,
+      exitCode: result?.status || 1,
+    });
+  }
+
+  const versionOutput = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.trim();
+  const parsed = parseVersion(versionOutput);
+  if (!parsed) {
+    throw new SetupStepError({
+      step,
+      command: formatCommand(ctx.bin, args),
+      rawOutput: versionOutput,
+      hint: `无法识别 OpenClaw 版本号。请确认已安装 OpenClaw ${MIN_OPENCLAW_VERSION} 或更高版本（例如运行：npm install -g openclaw@latest），然后重新运行 npm run setup。`,
+    });
+  }
+
+  if (compareVersions(parsed, MIN_OPENCLAW_VERSION) < 0) {
+    throw new SetupStepError({
+      step,
+      command: formatCommand(ctx.bin, args),
+      rawOutput: versionOutput,
+      hint: `当前 OpenClaw 版本为 ${parsed.raw}，Vivic 需要 ${MIN_OPENCLAW_VERSION} 或更高版本。请先升级（例如运行：npm install -g openclaw@latest），升级后再重新运行 npm run setup。`,
+    });
+  }
+
+  ctx.io.log(`已检测到 OpenClaw ${parsed.raw}，版本符合要求。`);
+  return { ok: true, version: parsed.raw };
+}
+
+export async function stepInstallPlugins(options = {}) {
+  const ctx = normalizeContext(options);
+  const step = '第 3/10 步：安装 Vivic 插件';
+  ctx.io.log('第 3/10 步：检查并安装 Vivic 的 5 个插件...');
+
+  const plugins = options.plugins ?? readPluginManifests(ctx.rootDir);
+
+  if (ctx.dryRun) {
+    logDryRun(ctx, ['plugins', 'list', '--json']);
+    for (const plugin of plugins) {
+      logDryRun(
+        ctx,
+        ['plugins', 'install', '-l', plugin.absPath, '--force', '--accept-capabilities'],
+        `若 ${plugin.id} 未安装`
+      );
+    }
+    return { ok: true, dryRun: true };
+  }
+
+  const listResult = await execOrThrow(ctx, {
+    step,
+    args: ['plugins', 'list', '--json'],
+    stdio: 'pipe',
+  });
+
+  let installedIds;
+  try {
+    installedIds = extractInstalledPluginIds(listResult.stdout);
+  } catch {
+    throw new SetupStepError({
+      step,
+      command: formatCommand(ctx.bin, ['plugins', 'list', '--json']),
+      rawOutput: (listResult.stdout ?? '').trim(),
+    });
+  }
+
+  const toInstall = [];
+  const skipped = [];
+  for (const plugin of plugins) {
+    if (installedIds.has(plugin.id)) {
+      ctx.io.log(`插件 ${plugin.id} 已安装，跳过。`);
+      skipped.push(plugin.id);
+    } else {
+      toInstall.push(plugin);
+    }
+  }
+
+  if (toInstall.length === 0) {
+    return { ok: true, installed: [], skipped };
+  }
+
+  if (!ctx.yes) {
+    const answer = await ctx.confirm(buildPluginConfirmPrompt(toInstall));
+    const normalized = String(answer ?? '').trim().toLowerCase();
+    if (normalized !== 'y' && normalized !== 'yes') {
+      throw new SetupStepError({
+        step,
+        hint: '已取消安装插件。准备好了随时可以重新运行 npm run setup 继续。',
+      });
+    }
+  }
+
+  const installed = [];
+  for (const plugin of toInstall) {
+    ctx.io.log(`正在安装插件 ${plugin.id}...`);
+    await execOrThrow(ctx, {
+      step: `${step}（${plugin.id}）`,
+      args: ['plugins', 'install', '-l', plugin.absPath, '--force', '--accept-capabilities'],
+      stdio: 'pipe',
+    });
+    installed.push(plugin.id);
+  }
+
+  return { ok: true, installed, skipped };
+}
+
+export async function snapshotPreOnboardDefaults(options = {}) {
+  const ctx = normalizeContext(options);
+  const step = '读取引导前的已有配置';
+
+  if (ctx.dryRun) {
+    for (const [configPath] of DEFAULT_CONFIG_ENTRIES) {
+      logDryRun(ctx, ['config', 'get', configPath, '--json'], '在 onboard 前记录已有设置');
+    }
+    return new Set();
+  }
+
+  const existingPaths = new Set();
+  for (const [configPath] of DEFAULT_CONFIG_ENTRIES) {
+    const res = await readConfigJson(ctx, `${step}（读取 ${configPath}）`, configPath);
+    if (res.found) {
+      existingPaths.add(configPath);
+    }
+  }
+  return existingPaths;
+}
+
+export async function stepRunOnboard(options = {}) {
+  const ctx = normalizeContext(options);
+  const step = '第 4/10 步：运行 OpenClaw 引导流程';
+  ctx.io.log('第 4/10 步：打开 OpenClaw 引导流程，按提示选模型和登录...');
+
+  if (ctx.dryRun) {
+    logDryRun(ctx, ['onboard']);
+    return { ok: true, dryRun: true };
+  }
+
+  await execOrThrow(ctx, {
+    step,
+    args: ['onboard'],
+    stdio: 'inherit',
+  });
+
+  return { ok: true };
+}
+
+export async function stepMigrateLegacy(options = {}) {
+  const ctx = normalizeContext(options);
+  ctx.io.log('第 5/10 步：检查是否有旧版 Vivic 资料需要搬家...');
+
+  if (ctx.dryRun) {
+    logDryRun(ctx, ['config', 'file'], '若发现 ~/.vivicloud，检查状态目录迁移记录');
+    logDryRun(ctx, ['gateway', 'status', '--json'], '若用户同意搬家，检查网关是否在运行');
+    logDryRun(ctx, ['gateway', 'stop'], '若网关正在运行则先停止');
+    logDryRun(ctx, ['migrate', 'vivicloud'], '仅在发现旧版资料且用户同意时执行');
+    return { ok: true, dryRun: true };
+  }
+
+  if (!ctx.hasLegacyData()) {
+    ctx.io.log('未发现旧版 Vivic 资料目录，跳过。');
+    return { ok: true, skipped: true, reason: 'no-legacy-data' };
+  }
+
+  const stateDir = await resolveOpenClawStateDir(ctx);
+  if (ctx.hasMigrateReceipts(stateDir)) {
+    ctx.io.log('旧版 Vivic 资料已搬过，跳过。');
+    return { ok: true, skipped: true, reason: 'already-migrated' };
+  }
+
+  const answer = await ctx.confirm(LEGACY_MIGRATE_CONFIRM_PROMPT);
+  const normalized = String(answer ?? '').trim().toLowerCase();
+  if (normalized !== 'y' && normalized !== 'yes') {
+    ctx.io.log(`已跳过旧版资料搬家。可以以后再运行 ${ctx.bin} migrate vivicloud。`);
+    return { ok: true, skipped: true, reason: 'declined' };
+  }
+
+  // 若网关正在运行，先停止再迁移
+  const statusResult = await ctx.exec(ctx.bin, ['gateway', 'status', '--json'], { stdio: 'pipe' });
+  let running = false;
+  let statusData = null;
+  if (!statusResult?.error && (statusResult.stdout ?? '').trim()) {
+    try {
+      statusData = JSON.parse(statusResult.stdout.trim());
+      running = isGatewayRunning(statusData);
+    } catch {
+      running = false;
+    }
+  }
+
+  // 前台运行的网关（终端里的 gateway run）向导停掉后无法替用户重新启动，交给用户停、再重跑向导
+  if (running && isForegroundOnlyGateway(statusData)) {
+    ctx.io.log(
+      '网关正在另一个终端窗口里运行，向导没法替你停下再启动。请先在那个窗口按 Ctrl+C 停掉网关，再重新运行 npm run setup，就会搬入旧版资料。'
+    );
+    return { ok: true, migrated: false, skipped: true, reason: 'foreground-gateway', stoppedGateway: false };
+  }
+
+  let stoppedGateway = false;
+  if (running) {
+    ctx.io.log('正在暂停 OpenClaw 网关以搬入旧版资料...');
+    const stopResult = await ctx.exec(ctx.bin, ['gateway', 'stop'], { stdio: 'inherit' });
+    if (stopResult?.error || stopResult?.status !== 0) {
+      const rawOutput = collectRawOutput(stopResult);
+      ctx.io.log(`网关没能停下，可以以后再运行 ${ctx.bin} migrate vivicloud`);
+      if (rawOutput) ctx.io.log(rawOutput);
+      return { ok: true, migrated: false, failed: true, stoppedGateway: false, rawOutput };
+    }
+
+    const recheckResult = await ctx.exec(ctx.bin, ['gateway', 'status', '--json'], { stdio: 'pipe' });
+    let stillRunning = false;
+    if (recheckResult?.error) {
+      stillRunning = true;
+    } else if ((recheckResult?.stdout ?? '').trim()) {
+      try {
+        stillRunning = isGatewayRuntimeRunning(JSON.parse(recheckResult.stdout.trim()));
+      } catch {
+        stillRunning = true;
+      }
+    } else if (recheckResult?.status !== 0) {
+      const combined = collectRawOutput(recheckResult);
+      stillRunning = !/not running|stopped|inactive|not installed|not_installed|未运行|已停止/i.test(combined);
+    }
+
+    if (stillRunning) {
+      ctx.io.log(`网关没能停下，可以以后再运行 ${ctx.bin} migrate vivicloud`);
+      return { ok: true, migrated: false, failed: true, stoppedGateway: false };
+    }
+    stoppedGateway = true;
+  }
+
+  const migrateResult = await ctx.exec(ctx.bin, ['migrate', 'vivicloud'], { stdio: 'inherit' });
+  if (migrateResult?.error || migrateResult?.status !== 0) {
+    const rawOutput = collectRawOutput(migrateResult);
+    ctx.io.log(`旧版资料搬家未完成，可以以后再运行 ${ctx.bin} migrate vivicloud`);
+    if (rawOutput) ctx.io.log(rawOutput);
+    return { ok: true, migrated: false, failed: true, stoppedGateway, rawOutput };
+  }
+
+  ctx.io.log('旧版 Vivic 资料搬家完成。');
+  return { ok: true, migrated: true, stoppedGateway };
+}
+
+export async function stepApplyDefaults(options = {}) {
+  const ctx = normalizeContext(options);
+  const step = '第 6/10 步：写入 Vivic 默认设置';
+  ctx.io.log('第 6/10 步：检查并补齐 Vivic 默认设置与网关认证...');
+
+  if (ctx.dryRun) {
+    logDryRun(ctx, ['config', 'patch', '--stdin', '--dry-run'], '只补齐 onboard 前尚未设置的默认项');
+    logDryRun(ctx, ['config', 'patch', '--stdin'], '只补齐 onboard 前尚未设置的默认项');
+    logDryRun(ctx, ['config', 'get', 'gateway.auth.token', '--json']);
+    logDryRun(ctx, ['config', 'get', 'gateway.auth.password', '--json']);
+    logDryRun(ctx, ['config', 'patch', '--stdin', '--dry-run'], '仅在无有效凭据时写入随机 token');
+    logDryRun(ctx, ['config', 'patch', '--stdin'], '仅在无有效凭据时写入随机 token');
+    return { ok: true, dryRun: true };
+  }
+
+  // 1. 按 onboard 前快照判断哪些路径是用户已设过的；onboard 前未设置的统一写入 Vivic 默认值
+  const preOnboardDefaults =
+    options.preOnboardDefaults instanceof Set
+      ? options.preOnboardDefaults
+      : await snapshotPreOnboardDefaults(options);
+
+  // 引导里选了 Tailscale Serve/Funnel 时 OpenClaw 要求网关只监听本机，保留引导结果
+  const tailscale = await readConfigJson(ctx, `${step}（读取 gateway.tailscale.mode）`, 'gateway.tailscale.mode');
+  const tailscaleMode = typeof tailscale.value === 'string' ? tailscale.value.toLowerCase() : '';
+  const keepBind = tailscaleMode === 'serve' || tailscaleMode === 'funnel';
+
+  const defaultsPatch = {};
+  const missingPaths = [];
+  for (const [configPath, defaultValue] of DEFAULT_CONFIG_ENTRIES) {
+    if (keepBind && configPath === 'gateway.bind') continue;
+    if (!preOnboardDefaults.has(configPath)) {
+      setNestedPath(defaultsPatch, configPath, defaultValue);
+      missingPaths.push(configPath);
+    }
+  }
+
+  let appliedDefaults = false;
+  if (missingPaths.length === 0) {
+    ctx.io.log('Vivic 默认设置均已存在，跳过。');
+  } else {
+    const patchJson = `${JSON.stringify(defaultsPatch, null, 2)}\n`;
+    await execOrThrow(ctx, {
+      step: `${step}（校验默认配置补丁）`,
+      args: ['config', 'patch', '--stdin', '--dry-run'],
+      input: patchJson,
+      stdio: 'pipe',
+    });
+    await execOrThrow(ctx, {
+      step: `${step}（写入默认配置补丁）`,
+      args: ['config', 'patch', '--stdin'],
+      input: patchJson,
+      stdio: 'pipe',
+    });
+    appliedDefaults = true;
+  }
+
+  // 2. 认证：环境变量或配置文件已有有效凭据就跳过，否则通过 stdin 一次写入 mode=token 和随机令牌
+  const hasEnvCredential =
+    Boolean(ctx.env?.OPENCLAW_GATEWAY_TOKEN?.trim()) ||
+    Boolean(ctx.env?.OPENCLAW_GATEWAY_PASSWORD?.trim());
+
+  let hasConfiguredCredential = hasEnvCredential;
+  if (!hasConfiguredCredential) {
+    const tokenRes = await readConfigJson(ctx, `${step}（读取 gateway.auth.token）`, 'gateway.auth.token');
+    if (tokenRes.found && hasNonEmptyCredentialValue(tokenRes.value)) {
+      hasConfiguredCredential = true;
+    }
+  }
+  if (!hasConfiguredCredential) {
+    const passwordRes = await readConfigJson(ctx, `${step}（读取 gateway.auth.password）`, 'gateway.auth.password');
+    if (passwordRes.found && hasNonEmptyCredentialValue(passwordRes.value)) {
+      hasConfiguredCredential = true;
+    }
+  }
+
+  let generatedAuth = false;
+  if (hasConfiguredCredential) {
+    ctx.io.log('检测到已有网关认证凭据，保留现有设置。');
+  } else {
+    const token = ctx.generateToken();
+    const authPatchJson = `${JSON.stringify({ gateway: { auth: { mode: 'token', token } } }, null, 2)}\n`;
+    await execOrThrow(ctx, {
+      step: `${step}（校验网关认证补丁）`,
+      args: ['config', 'patch', '--stdin', '--dry-run'],
+      input: authPatchJson,
+      stdio: 'pipe',
+      redactSecrets: [token],
+    });
+    await execOrThrow(ctx, {
+      step: `${step}（写入网关访问令牌）`,
+      args: ['config', 'patch', '--stdin'],
+      input: authPatchJson,
+      stdio: 'pipe',
+      redactSecrets: [token],
+    });
+    ctx.io.log('已为网关生成随机访问令牌并启用令牌认证。');
+    generatedAuth = true;
+  }
+
+  return { ok: true, appliedDefaults, missingPaths, generatedAuth };
+}
+
+export async function stepConfigureTimezone(options = {}) {
+  const ctx = normalizeContext(options);
+  const step = '第 7/10 步：设置默认时区';
+  ctx.io.log('第 7/10 步：检查用户时区设置...');
+
+  const resolvedTz = ctx.getTimeZone();
+
+  if (ctx.dryRun) {
+    logDryRun(ctx, ['config', 'get', 'agents.defaults.userTimezone']);
+    if (resolvedTz) {
+      logDryRun(ctx, ['config', 'set', 'agents.defaults.userTimezone', resolvedTz], '仅在未设置时');
+    }
+    return { ok: true, dryRun: true };
+  }
+
+  const current = await readConfigScalar(ctx, step, 'agents.defaults.userTimezone');
+  if (current.found && typeof current.value === 'string' && current.value.trim()) {
+    ctx.io.log(`用户时区已设为 ${current.value}，跳过。`);
+    return { ok: true, skipped: true, timezone: current.value };
+  }
+
+  if (!resolvedTz) {
+    ctx.io.log('未能获取系统时区，跳过时区设置。');
+    return { ok: true, skipped: true };
+  }
+
+  await execOrThrow(ctx, {
+    step,
+    args: ['config', 'set', 'agents.defaults.userTimezone', resolvedTz],
+    stdio: 'pipe',
+  });
+  ctx.io.log(`已将默认时区设为 ${resolvedTz}。`);
+  return { ok: true, skipped: false, timezone: resolvedTz };
+}
+
+export async function stepConfigureModels(options = {}) {
+  const ctx = normalizeContext(options);
+  const step = '第 8/10 步：设置默认模型组合';
+  ctx.io.log('第 8/10 步：检查是否需要设置默认的 OpenAI 模型组合...');
+
+  if (ctx.dryRun) {
+    logDryRun(ctx, ['config', 'get', 'agents.defaults.model.primary']);
+    logDryRun(ctx, ['config', 'get', 'agents.defaults.subagents.model']);
+    logDryRun(ctx, ['config', 'get', 'agents.defaults.utilityModel']);
+    logDryRun(
+      ctx,
+      ['config', 'patch', '--stdin'],
+      '仅在主模型为 openai/ 开头且未设置子代理和辅助模型时，整组写入推荐模型'
+    );
+    return { ok: true, dryRun: true };
+  }
+
+  const primaryRes = await readConfigScalar(ctx, step, 'agents.defaults.model.primary');
+  const primary = typeof primaryRes.value === 'string' ? primaryRes.value : '';
+
+  if (!primary.startsWith('openai/')) {
+    ctx.io.log(`当前主模型不是 OpenAI（${primary || '未设置'}），保留现有模型设置。`);
+    return { ok: true, skipped: true };
+  }
+
+  const subagentsRes = await readConfigScalar(ctx, step, 'agents.defaults.subagents.model');
+  const utilityRes = await readConfigScalar(ctx, step, 'agents.defaults.utilityModel');
+
+  if (subagentsRes.found || utilityRes.found) {
+    ctx.io.log('子代理模型或辅助模型已配置，保留现有模型设置。');
+    return { ok: true, skipped: true };
+  }
+
+  const modelPatch = {
+    agents: {
+      defaults: {
+        model: {
+          primary: DEFAULT_OPENAI_MODELS.primary,
+        },
+        subagents: {
+          model: DEFAULT_OPENAI_MODELS.subagents,
+        },
+        utilityModel: DEFAULT_OPENAI_MODELS.utility,
+      },
+    },
+  };
+  const patchJson = `${JSON.stringify(modelPatch, null, 2)}\n`;
+
+  const result = await ctx.exec(ctx.bin, ['config', 'patch', '--stdin'], {
+    stdio: 'pipe',
+    input: patchJson,
+  });
+  if (result?.error || result?.status !== 0) {
+    const rawOutput = collectRawOutput(result);
+    ctx.io.log('没能设置推荐模型组合，保留你在引导流程里选的模型');
+    if (rawOutput) {
+      ctx.io.log(rawOutput);
+    }
+    return { ok: true, skipped: false, partialError: true, rawOutput };
+  }
+
+  ctx.io.log(
+    `已设置默认模型组合（主模型 ${DEFAULT_OPENAI_MODELS.primary}、子代理 ${DEFAULT_OPENAI_MODELS.subagents}、辅助模型 ${DEFAULT_OPENAI_MODELS.utility}）。`
+  );
+  return { ok: true, skipped: false };
+}
+
+const GATEWAY_START_ATTEMPTS = 3;
+
+export async function stepRestartGateway(options = {}) {
+  const ctx = normalizeContext(options);
+  const step = '第 9/10 步：重启 OpenClaw 网关';
+  ctx.io.log('第 9/10 步：重启 OpenClaw 网关，让刚才的设置生效...');
+
+  if (ctx.dryRun) {
+    logDryRun(ctx, ['gateway', 'status', '--json']);
+    logDryRun(ctx, ['gateway', 'restart', '--wait', '30s'], '若网关已安装为后台服务');
+    return { ok: true, dryRun: true };
+  }
+
+  const statusArgs = ['gateway', 'status', '--json'];
+  const statusResult = await ctx.exec(ctx.bin, statusArgs, { stdio: 'pipe' });
+  if (statusResult?.error) {
+    throw new SetupStepError({
+      step,
+      command: formatCommand(ctx.bin, statusArgs),
+      rawOutput: collectRawOutput(statusResult),
+      exitCode: 1,
+    });
+  }
+
+  let installed = false;
+  let statusData = null;
+  const trimmedStdout = (statusResult.stdout ?? '').trim();
+  if (trimmedStdout) {
+    try {
+      const parsed = JSON.parse(trimmedStdout);
+      statusData = parsed;
+      installed = isGatewayServiceInstalled(parsed);
+    } catch {
+      if (statusResult.status !== 0) {
+        const combined = collectRawOutput(statusResult);
+        if (/not installed|not_installed|uninstalled|no service|未安装/i.test(combined)) {
+          installed = false;
+        } else {
+          throw new SetupStepError({
+            step,
+            command: formatCommand(ctx.bin, statusArgs),
+            rawOutput: combined,
+            exitCode: statusResult.status || 1,
+          });
+        }
+      } else {
+        throw new SetupStepError({
+          step,
+          command: formatCommand(ctx.bin, statusArgs),
+          rawOutput: trimmedStdout,
+        });
+      }
+    }
+  } else if (statusResult.status !== 0) {
+    const combined = collectRawOutput(statusResult);
+    if (/not installed|not_installed|uninstalled|no service|未安装/i.test(combined)) {
+      installed = false;
+    } else {
+      throw new SetupStepError({
+        step,
+        command: formatCommand(ctx.bin, statusArgs),
+        rawOutput: combined,
+        exitCode: statusResult.status || 1,
+      });
+    }
+  }
+
+  if (!installed && !options.stoppedGateway) {
+    ctx.io.log(
+      `检测到 OpenClaw 网关尚未安装为系统服务，本次先跳过重启。如需开机自动运行，请执行：${ctx.bin} gateway install`
+    );
+    // 在终端里运行的网关会自动按新设置重启；没在运行时请用户先启动，确认能连上再出配对码
+    let running = isGatewayRuntimeRunning(statusData);
+    for (let attempt = 0; !running && attempt < GATEWAY_START_ATTEMPTS; attempt++) {
+      await ctx.confirm(`网关现在没有运行。请在另一个终端窗口运行 ${ctx.bin} gateway run，看到网关启动后回到这里按回车继续：`);
+      const recheck = await ctx.exec(ctx.bin, statusArgs, { stdio: 'pipe' });
+      try {
+        running = isGatewayRuntimeRunning(JSON.parse((recheck?.stdout ?? '').trim()));
+      } catch {
+        running = false;
+      }
+    }
+    if (!running) {
+      throw new SetupStepError({
+        step,
+        command: formatCommand(ctx.bin, ['gateway', 'run']),
+        rawOutput: '网关一直没有运行，没法生成配对码。',
+        hint: `在另一个终端运行 ${ctx.bin} gateway run 后，再运行 npm run setup。`,
+      });
+    }
+    return { ok: true, restarted: false, serviceInstalled: false };
+  }
+
+  await execOrThrow(ctx, {
+    step,
+    args: ['gateway', 'restart', '--wait', '30s'],
+    stdio: 'pipe',
+  });
+  ctx.io.log('OpenClaw 网关已重启就绪。');
+  return { ok: true, restarted: true, serviceInstalled: true };
+}
+
+export async function stepShowOwnerQr(options = {}) {
+  const ctx = normalizeContext(options);
+  const step = '第 10/10 步：生成手机配对码';
+  ctx.io.log('第 10/10 步：检查已配对设备并生成手机配对二维码...');
+
+  if (ctx.dryRun) {
+    logDryRun(ctx, ['devices', 'list', '--json']);
+    logDryRun(ctx, ['qr', '--json', '--no-ascii'], '若已有主人设备则自动改用 --limited');
+    return { ok: true, dryRun: true };
+  }
+
+  const devicesArgs = ['devices', 'list', '--json'];
+  const devicesResult = await execOrThrow(ctx, {
+    step,
+    args: devicesArgs,
+    stdio: 'pipe',
+  });
+
+  let ownerExists = false;
+  try {
+    ownerExists = hasOwnerDevice(devicesResult.stdout);
+  } catch {
+    throw new SetupStepError({
+      step,
+      command: formatCommand(ctx.bin, devicesArgs),
+      rawOutput: (devicesResult.stdout ?? '').trim(),
+    });
+  }
+
+  if (ownerExists) {
+    ctx.io.log('已经有主人设备了，这次给的是普通权限的码');
+    const qr = await issueAndDisplayQr(ctx, { step, requestedLimited: true });
+    return { ok: true, ownerExists: true, ...qr };
+  }
+
+  const qr = await issueAndDisplayQr(ctx, { step, requestedLimited: false });
+  if (!qr.downgraded) {
+    ctx.io.log('用 Vivic 手机 App 扫这个码。这台手机是主人设备，之后再加其他手机请运行 npm run pair。');
+  }
+  return { ok: true, ownerExists: false, ...qr };
+}
+
+export async function runSetup(options = {}) {
+  const ctx = normalizeContext(options);
+  if (!ctx.dryRun && (!ctx.isStdinTTY || !ctx.isStdoutTTY)) {
+    const err = new SetupStepError({
+      step: '检查运行环境',
+      hint: '安装向导要在终端里一步步回答问题，请直接在终端运行 npm run setup',
+    });
+    ctx.io.error(err.format());
+    err.logged = true;
+    throw err;
+  }
+
+  const stepOptions = { ...options, ...ctx };
+  try {
+    await stepInstallDeps(stepOptions);
+    await stepCheckVersion(stepOptions);
+    await stepInstallPlugins(stepOptions);
+    const preOnboardDefaults = await snapshotPreOnboardDefaults(stepOptions);
+    await stepRunOnboard(stepOptions);
+    const migrateRes = await stepMigrateLegacy(stepOptions);
+    await stepApplyDefaults({ ...stepOptions, preOnboardDefaults });
+    await stepConfigureTimezone(stepOptions);
+    await stepConfigureModels(stepOptions);
+    await stepRestartGateway({ ...stepOptions, stoppedGateway: Boolean(migrateRes?.stoppedGateway) });
+    await stepShowOwnerQr(stepOptions);
+    if (ctx.dryRun) {
+      ctx.io.log('以上为演练模式（--dry-run），未实际执行任何命令。');
+    }
+    return { ok: true, dryRun: ctx.dryRun };
+  } catch (err) {
+    if (err instanceof SetupStepError && !err.logged) {
+      ctx.io.error(err.format());
+      err.logged = true;
+    }
+    throw err;
+  }
+}
+
+export async function runPair(options = {}) {
+  const ctx = normalizeContext(options);
+  const step = '生成其他设备配对码';
+  ctx.io.log('正在为其他手机生成受限配对二维码...');
+
+  if (ctx.dryRun) {
+    logDryRun(ctx, ['qr', '--limited', '--json', '--no-ascii']);
+    ctx.io.log('以上为演练模式（--dry-run），未实际执行任何命令。');
+    return { ok: true, dryRun: true };
+  }
+
+  try {
+    const qr = await issueAndDisplayQr(ctx, {
+      step,
+      requestedLimited: true,
+      hint: RETRY_PAIR_HINT,
+    });
+    if (qr.limited) {
+      ctx.io.log('其他设备扫码，权限比主人设备少：不能改设置');
+    }
+    return { ok: true, dryRun: false, ...qr };
+  } catch (err) {
+    if (err instanceof SetupStepError && !err.logged) {
+      ctx.io.error(err.format());
+      err.logged = true;
+    }
+    throw err;
+  }
+}
