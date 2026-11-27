@@ -1,5 +1,5 @@
-import { Agent as HttpAgent, request as httpRequest } from 'node:http';
-import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
+import { Agent as HttpAgent, createServer as createHttpServer, request as httpRequest } from 'node:http';
+import { Agent as HttpsAgent, createServer as createHttpsServer, request as httpsRequest } from 'node:https';
 import { createPublicKey, randomUUID, verify, X509Certificate } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { once } from 'node:events';
@@ -135,29 +135,50 @@ export function relayNodeLink(guest, upstream, admit, device) {
   });
 }
 
+export async function nodeLinkTransport(device) {
+  const url = (device.tls ? 'wss' : 'ws') + '://127.0.0.1:' + device.gatewayPort;
+  if (!device.tls) return { listener: createHttpServer(), agent: new HttpAgent(), upstreamTls: {}, connection: { url } };
+  try {
+    const [cert, key] = await Promise.all([readFile(device.certPath), readFile(device.keyPath)]);
+    const pin = new X509Certificate(cert).fingerprint256;
+    const listener = createHttpsServer({ cert, key });
+    // The gateway's self-signed certificate names no host. Trust exactly its fingerprint.
+    const upstreamTls = { ca: cert, rejectUnauthorized: true, allowPartialTrustChain: true, checkServerIdentity: (_host, peer) =>
+      peer.fingerprint256 === pin ? undefined : Error('本机网关证书不匹配') };
+    const agent = new HttpsAgent(upstreamTls);
+    return { listener, agent, upstreamTls, connection: { url, tlsFingerprint: pin.replaceAll(':', '').toLowerCase() } };
+  } catch (cause) { throw new PhoneError('无法使用网关 TLS 证书和私钥，请检查文件路径、读取权限及证书与私钥是否匹配后重试', { cause }); }
+}
+
+// ws builds its own TLS options and ignores the agent's identity check, so pass the pin directly.
+export function openUpstream(WebSocket, { agent, upstreamTls, connection }) {
+  return new WebSocket(connection.url, { agent, ...upstreamTls, handshakeTimeout: 5000, maxPayload: 16 * 1024 * 1024, perMessageDeflate: false });
+}
+
 export async function startNodeLink(device, admit) {
   const { WebSocket, WebSocketServer } = await import('openclaw/plugin-sdk/websocket-runtime');
-  let agent;
-  if (device.tls) {
-    const ca = await readFile(device.certPath);
-    const pin = new X509Certificate(ca).fingerprint256;
-    agent = new HttpsAgent({ ca, checkServerIdentity: (_host, cert) =>
-      cert.fingerprint256 === pin ? undefined : Error('本机网关证书不匹配') });
-  } else agent = new HttpAgent();
-  const gateway = (device.tls ? 'wss' : 'ws') + '://127.0.0.1:' + device.gatewayPort;
+  const transport = await nodeLinkTransport(device);
+  const { listener, agent, connection } = transport;
+  listener.on('request', (_req, res) => { res.writeHead(404); res.end(); });
+  let server;
+  const close = () => {
+    for (const guest of server?.clients ?? []) guest.terminate();
+    server?.close();
+    listener.close();
+    listener.closeAllConnections();
+    agent.destroy();
+  };
   try {
     await checkNodeLinkEndpoint(device, agent);
-    const server = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/', maxPayload: 16 * 1024 * 1024,
+    server = new WebSocketServer({ server: listener, path: '/', maxPayload: 16 * 1024 * 1024,
       perMessageDeflate: false, verifyClient: ({ req }) => !req.headers.origin });
     server.on('connection', guest => {
-      const upstream = new WebSocket(gateway, { agent, handshakeTimeout: 5000, maxPayload: 16 * 1024 * 1024, perMessageDeflate: false });
+      const upstream = openUpstream(WebSocket, transport);
       relayNodeLink(guest, upstream, admit, device);
     });
-    await once(server, 'listening');
-    return { port: server.address().port, close() {
-      for (const guest of server.clients) guest.terminate();
-      server.close();
-      agent.destroy();
-    } };
-  } catch (error) { agent.destroy(); throw error; }
+    const ready = once(server, 'listening');
+    listener.listen(0, '127.0.0.1');
+    await ready;
+    return { port: listener.address().port, connection, close };
+  } catch (error) { close(); throw error; }
 }

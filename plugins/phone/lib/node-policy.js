@@ -43,7 +43,7 @@ export class NodePermits {
   }
 }
 
-export function tabletNodePolicy(readBinding, consume) {
+export function tabletNodePolicy(readBinding, consume, checkPolicy = () => {}) {
   // linux-node owns camera/location on stock hosts. Never claim those names.
   // The final link rejects every command lacking a consumed mobile UI permit.
   return { commands: tabletCommands.filter(c => !c.startsWith('camera.') && c !== 'location.get'), async handle(ctx) {
@@ -51,10 +51,14 @@ export function tabletNodePolicy(readBinding, consume) {
       const binding = readBinding();
       if (ctx.nodeId && ctx.nodeId === binding.legacyId) return { ok: false, code: 'FORBIDDEN', message: useTablet };
       if (binding.nodeId ? ctx.nodeId !== binding.nodeId : ctx.node?.displayName !== tabletName) return ctx.invokeNode();
+      checkPolicy();
       if (['mobile.ui.observe', 'mobile.ui.act'].includes(ctx.command) && typeof ctx.idempotencyKey === 'string' &&
           await consume({ nodeId: ctx.nodeId, command: ctx.command, params: ctx.params, idempotencyKey: ctx.idempotencyKey }))
         return ctx.invokeNode();
-    } catch { /* A missing service or an unreadable binding cannot authorize a dispatch. */ }
+    } catch (error) {
+      if (error?.clientCode === 'GROUP_SHARED_SESSION') return { ok: false, code: error.clientCode, message: error.message };
+      // A missing service or an unreadable binding cannot authorize a dispatch.
+    }
     return { ok: false, code: 'FORBIDDEN', message: useTablet };
   } };
 }

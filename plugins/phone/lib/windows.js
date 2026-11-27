@@ -34,12 +34,14 @@ function readWindow(block) {
   const noInput = /^[ \t]*mInputChannel=null\b/m.test(body) ||
     /^[ \t]*(?:mAttrs=\{[^\n]*\b)?(?:if|inputFeatures)=[^\n}]*\b(?:INPUT_FEATURE_)?NO_INPUT_CHANNEL\b/m.test(body);
   return { title, type, flags, token: header.split(/\s/, 1)[0], owner: verifiedOwner ?? component,
-    verifiedOwner, activity, noInput, hidden };
+    verifiedOwner, activity, noInput, hidden, frame: frame?.slice(1).map(Number),
+    display: /^[ \t]*mDisplayId=(\d+)\b/m.exec(body)?.[1] };
 }
 
 function decoration(w) {
   if (w.type === 'WALLPAPER') return true;
   if (!systemOwner(w.verifiedOwner)) return false;
+  if (w.flags.has('SECURE') && ['STATUS_BAR', 'NAVIGATION_BAR'].includes(w.type)) return false;
   if (['NOTIFICATION_SHADE', 'INPUT_METHOD', 'INPUT_METHOD_DIALOG'].includes(w.type)) return false;
   if (w.title === 'Taskbar Overlay' || /^(?:HeadsUp|NotificationShade|NotificationPanel|StatusBarExpanded|Keyguard|Bouncer)/i.test(w.title)) return false;
   if (['TASKBAR', 'NAVIGATION_BAR', 'STATUS_BAR'].includes(w.type)) return true;
@@ -66,6 +68,14 @@ function focusInfo(dump) {
 
 export async function windowContext(dump, observed, observedTutorial, shell) {
   const layers = dump.split(/^[ \t]*Window #\d+ Window\{/m).slice(1).map(readWindow).filter(w => !w.hidden);
+  // screencap reads the default display. Only WMS ownership, type and the
+  // visible window's actual frame authorize ignoring these pixels.
+  const systemBars = layers.filter(w => w.display === '0' && w.verifiedOwner === systemUi && !w.flags.has('SECURE') &&
+    w.frame?.every(Number.isSafeInteger) && ((w.type === 'STATUS_BAR' && /^StatusBar\d*$/.test(w.title)) ||
+      (w.type === 'NAVIGATION_BAR' && /^NavigationBar\d*$/.test(w.title)))).map(w => ({ type: w.type, bounds: w.frame }))
+    .sort((a, b) => a.type.localeCompare(b.type) || a.bounds[1] - b.bounds[1] || a.bounds[0] - b.bounds[0] ||
+      a.bounds[3] - b.bounds[3] || a.bounds[2] - b.bounds[2]);
+  const bars = systemBars.length ? { systemBars } : {};
   const live = layers.filter(w => !decoration(w));
   const keyboard = live.find(w => w.type === 'INPUT_METHOD' && stockIme(w.verifiedOwner));
   if (keyboard?.flags.has('SECURE')) return { privateSource: 'protected_window' };
@@ -113,7 +123,7 @@ export async function windowContext(dump, observed, observedTutorial, shell) {
   if (tutorial) {
     if (keyboard) return { privateSource: 'protected_window' };
     if (observed !== top.owner && observed !== app) return { retryForeground: app };
-    return { tutorial: top.token, tutorialOwner: top.owner, semanticOnly: windows.length > 1 || anchor < 0, dialogWindow: false };
+    return { ...bars, tutorial: top.token, tutorialOwner: top.owner, semanticOnly: windows.length > 1 || anchor < 0, dialogWindow: false };
   }
   if (anchor < 0) return app === observed ? { privateSource: 'unknown_visible_windows' } : { retryForeground: app };
   // For an actual system dialog the node can legitimately observe its own tree.
@@ -121,7 +131,18 @@ export async function windowContext(dump, observed, observedTutorial, shell) {
   const active = interactive[0] ?? windows[anchor];
   if (active.owner !== observed) return { retryForeground: active.owner };
   const dialogWindow = active.type === 'APPLICATION_ATTACHED_DIALOG' || active.flags.has('DIM_BEHIND');
-  if (keyboard) return { dialogWindow, keyboardVisible: true, semanticOnly: true };
+  if (keyboard) return { ...bars, dialogWindow, keyboardVisible: true, semanticOnly: true };
+  // Match Settings roots to verified WMS activities before probing either pane.
+  if (observed === 'com.android.settings' && windows.length <= 2 &&
+      windows.every(w => w.verifiedOwner === observed && w.activity && w.display === '0' &&
+        !privateWindow(w) && !w.flags.has('DIM_BEHIND') && w.frame?.every(Number.isSafeInteger))) {
+    const [left, right] = [...windows].sort((a, b) => a.frame[0] - b.frame[0]);
+    if (!right) return { ...bars, dialogWindow, settingsPanes: [{ bounds: left.frame, token: left.token }] };
+    if (left.frame[0] < left.frame[2] && left.frame[2] <= right.frame[0] && right.frame[0] < right.frame[2] &&
+        left.frame[1] === right.frame[1] && left.frame[3] === right.frame[3] && left.frame[1] < left.frame[3])
+      return { ...bars, dialogWindow, semanticOnly: true,
+        settingsPanes: [left, right].map(w => ({ bounds: w.frame, token: w.token })) };
+  }
   return windows.some(w => w.owner !== observed) || windows.slice(anchor + 1).some(privateWindow) ?
-    { dialogWindow, semanticOnly: true } : { dialogWindow };
+    { ...bars, dialogWindow, semanticOnly: true } : { ...bars, dialogWindow };
 }

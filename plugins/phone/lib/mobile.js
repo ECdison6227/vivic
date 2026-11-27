@@ -34,7 +34,7 @@ export function beforeTool(event, ctx, readBinding) {
 }
 const string = { type: 'string' }, integer = { type: 'integer' };
 export function tabletTool(ctx, call) {
-  if (!ctx.sessionKey || !ctx.sessionId || ctx.sandboxed) return null;
+  if (!ctx.sessionKey || !ctx.sessionId || ctx.sandboxed || ctx.chatType !== 'direct') return null;
   const identity = toolIdentity(ctx);
   return {
     name: 'vivic_tablet', label: '操作虚拟平板', catalogMode: 'direct-only', executionMode: 'sequential',
@@ -42,10 +42,10 @@ export function tabletTool(ctx, call) {
     parameters: { type: 'object', required: ['action'], additionalProperties: false, properties: {
       action: { type: 'string', enum: ['observe', 'act'] }, node: string, snapshotId: string, confirmed: { type: 'boolean' },
       mobileAction: { type: 'object', required: ['type'], additionalProperties: false, properties: {
-        type: { type: 'string', enum: ['activate','set_text','scroll','tap','swipe','global_action','wait'] },
+        type: { type: 'string', enum: ['activate','set_text','scroll','tap','global_action','wait'] },
         ref: string, text: string, direction: { type: 'string', enum: ['forward','backward'] },
-        name: { type: 'string', enum: ['back','home','recents','notifications'] },
-        x: integer, y: integer, x1: integer, y1: integer, x2: integer, y2: integer, durationMs: integer, ms: integer,
+        name: { type: 'string', enum: ['back','home','recents'] },
+        x: integer, y: integer, ms: integer,
       } },
     } },
     async execute(toolCallId, params, signal) {

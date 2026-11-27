@@ -1,9 +1,43 @@
 import { createHash } from 'node:crypto';
-import { isIP } from 'node:net';
 
 export const digest = data => createHash('sha256').update(data).digest('hex');
 export const isHome = name => name === 'com.android.launcher3' || name === 'com.google.android.apps.nexuslauncher';
 export const systemUi = 'com.android.systemui';
+export const nativeListClass = name => ['android.widget.ListView', 'android.widget.GridView', 'android.widget.ScrollView',
+  'android.widget.HorizontalScrollView', 'androidx.recyclerview.widget.RecyclerView'].includes(name);
+export const nativeClockClass = name => ['android.widget.TextClock', 'android.widget.AnalogClock', 'TextClock', 'AnalogClock'].includes(name);
+export const nativeChronometer = name => name === 'android.widget.Chronometer';
+export function clockLabels(node) {
+  const labels = [node.text, node.contentDescription].filter(v => v != null && v !== '');
+  return labels.length > 0 && labels.every(v =>
+    /^(?:(?:[01]?[0-9]|2[0-3]):[0-5][0-9]|(?:上午|下午)\s*(?:0?[1-9]|1[0-2]):[0-5][0-9]|(?:0?[1-9]|1[0-2]):[0-5][0-9]\s*(?:AM|PM))$/iu.test(v));
+}
+
+// Only applied after the original tree proves ownership of this exact label.
+// Keep all surrounding text, whitespace and punctuation for the comparison.
+const day = /(?:0?[1-9]|[12]\d|3[01])/.source;
+const month = /(?:0?[1-9]|1[0-2])/.source;
+const englishMonth = /(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)/.source;
+const weekday = /(?:Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)/.source;
+const time12 = /(?:0?[1-9]|1[0-2]):[0-5][0-9]/.source;
+const clockParts = new RegExp('(?<![a-z0-9:])(?:' + [
+  '(?:\\d{4}年)?' + month + '月' + day + '日(?:\\s*(?:星期|周|礼拜)[一二三四五六日天])?',
+  '\\d{4}[-/.]' + month + '[-/.]' + day, month + '/' + day + '/\\d{4}',
+  '(?:' + weekday + ',?\\s+)?(?:' + englishMonth + '\\s+' + day + '|' + day + '\\s+' + englishMonth + ')(?:,?\\s+\\d{4})?',
+  '(?:上午|下午|AM|PM)\\s*' + time12, time12 + '\\s*(?:AM|PM)', '(?:[01]?\\d|2[0-3]):[0-5]\\d',
+].join('|') + ')(?![a-z0-9:])', 'giu');
+
+export function sameClockLabel(before, after) {
+  if (before === after) return true;
+  return typeof before === 'string' && typeof after === 'string' &&
+    before.replace(clockParts, '') === after.replace(clockParts, '');
+}
+
+const clockProvider = /^(com\.(?:google\.)?android\.deskclock):id\/(?:base_clock|date_clock|digital_clock|analog_clock|widget_frame)$/;
+export function clockWidget(node, app) {
+  const provider = clockProvider.exec(node.viewId)?.[1];
+  return !!provider && (provider === app || isHome(app));
+}
 // Native resource names from the API 35 tablet image. Bubbles containing messages
 // are not education views. A launcher widget can supply arbitrary text and view IDs.
 function tutorialTree(app, nodes) {
@@ -111,37 +145,111 @@ function credentialFinding(labels, byRef, app) {
   }
 }
 
-const deviceIdLabel = /^(?:序列号|serial number|IMEI(?:\s*\(SIM\s*(?:卡\s*)?(?:插槽|槽位|slot)?\s*\d+\))?|(?:设备的\s*)?(?:(?:WLAN|Wi-Fi|以太网)\s*)?MAC\s*(?:地址|address)|蓝牙地址|IP\s*(?:地址|address))(?=$|[:,\s])/iu;
-function identifierValue(name, value) {
-  if (/^IP/i.test(name)) return value.split(/\s+/).every(v => isIP(v));
-  if (/MAC|蓝牙/i.test(name)) return /^(?:[a-f\d]{2}[:-]){5}[a-f\d]{2}$|^(?:[a-f\d]{4}\.){2}[a-f\d]{4}$/iu.test(value);
-  if (/^IMEI/i.test(name)) return /^\d{15,16}$/.test(value.replace(/[ -]/g, ''));
-  return /^[a-z\d][a-z\d._-]*$/iu.test(value);
+// Resource IDs identify the title/summary relationship. The visible field
+// name determines which value it owns, independently of the value's format.
+const buildTitle = /^(?:Build\s*号|版本号|Build number)$/iu;
+const buildId = /(?<![\w.])[A-Z0-9]{4}\.\d{6}\.\d{3}(?:\.[A-Z0-9]{1,3})?(?![\w.])/gu;
+const buildValue = new RegExp('^' + buildId.source + '(?: (?:dev|test|release)-keys)?$','u');
+const deviceNames = [
+  /(?:(?:(?:WLAN|Wi[-‐‑ ]?Fi|以太网|Ethernet|无线网卡)\s*)?MAC(?:\s*(?:地址|address))?|无线网卡地址|(?:蓝牙|Bluetooth)\s*(?:MAC\s*)?(?:地址|address))/,
+  /IP(?:v[46])?\s*(?:地址|address)|(?:SIM\s*(?:卡|card)?\s*)?(?:序列号|serial number)/,
+  /IMEI(?:\s*(?:SV|[12]))?|MEID|ICCID|IMSI|EID/,
+  /电话号码|手机号码?|(?:mobile |my )?phone number|mobile number/,
+].map(r => r.source).join('|');
+const devicePrefix = /(?:(?:设备|本机)(?:的)?\s*|device\s+)?/.source;
+const simSlot = /(?:\s*\((?:SIM\s*)?(?:卡\s*)?(?:插槽|槽位|卡槽|slot)?\s*\d+\))?/.source;
+const settingName = new RegExp('^(' + devicePrefix + '(?:' + deviceNames + ')' + simSlot +
+  '|Build\\s*号|版本号|Build number)(?:\\s*[:,=]\\s*|\\s+|$)([\\s\\S]*)$', 'iu');
+const settingsResource = n => !n.viewId || /^(?:android|com\.android\.settings):id\//u.test(n.viewId);
+const isTitle = n => /:id\/title$/u.test(n.viewId);
+const isSummary = n => /:id\/summary$/u.test(n.viewId);
+const isWrapper = n => n && !n.text && !n.contentDescription && !n.flags.clickable && !n.flags.scrollable &&
+  !n.flags.editable && !n.actions?.length && n.role === 'node';
+
+function captionOf(value) {
+  if (!value) return;
+  const match = settingName.exec(value.normalize('NFKC').trim());
+  if (match) return { kind: buildTitle.test(match[1]) ? 'build' : 'identifier', name: match[1], value: match[2] };
 }
 
-// Only a complete identifier value in its own Settings preference can take
-// this path. A separate short code on the same screen still stops observation.
-function maskedIdentifier(labels, i) {
-  const label = labels[i];
-  if (!label.node) return;
-  const text = label.value.trim();
-  const inline = deviceIdLabel.exec(text);
-  if (inline && identifierValue(inline[0], text.slice(inline[0].length).replace(/^\s*[:,]\s*/, '').trim()))
-    return inline[0] + '：[已隐藏设备标识]';
-  const otherKey = label.key === 'text' ? 'contentDescription' : 'text';
-  const pairedTitle = label.node[otherKey]?.normalize('NFKC').trim().replace(/:$/, '');
-  if (pairedTitle && deviceIdLabel.exec(pairedTitle)?.[0] === pairedTitle && identifierValue(pairedTitle, text))
-    return '[已隐藏设备标识]';
-  // The collector emits each preference's title before its value. Do not
-  // apply a previous row's label to later short codes in a flat list.
-  for (let j = i - 1; j >= 0; j--) {
-    const title = labels[j];
-    if (title.node === label.node && title.value === label.value) continue;
-    if (!title.node || title.node !== label.node && title.node.parentRef !== label.node.parentRef) break;
-    const name = title.value.trim().replace(/:$/, '').trim();
-    if (deviceIdLabel.exec(name)?.[0] === name && identifierValue(name, text)) return '[已隐藏设备标识]';
+function bareCaption(node) {
+  if (!node) return;
+  const captions = [node.text, node.contentDescription].filter(v => v?.trim()).map(captionOf);
+  const identifier = captions.find(c => c?.kind === 'identifier' && !c.value);
+  if (identifier) return identifier;
+  if (captions.length && captions.every(c => c?.kind === 'build' && !c.value)) return captions[0];
+}
+
+function settingChild(node, children) {
+  const seen = new Set();
+  while (isWrapper(node) && !seen.has(node.ref) && children.get(node.ref)?.length === 1) {
+    seen.add(node.ref);
+    node = children.get(node.ref)[0];
+  }
+  return node;
+}
+
+function preferenceTitle(n, children, byRef) {
+  if (!n.parentRef || isTitle(n)) return;
+  let branch = n;
+  const seen = new Set();
+  while (branch.parentRef && !seen.has(branch.ref)) {
+    seen.add(branch.ref);
+    const group = children.get(branch.parentRef);
+    const parent = byRef.get(branch.parentRef);
+    const peers = group.map(child => settingChild(child, children));
+    const titles = peers.filter(isTitle);
+    if (isSummary(n) && titles.length === 1) return titles[0];
+    // Some Settings rows give their only value a vendor-specific ID.
+    // This association can mask an identifier but cannot authorize a Build exception.
+    if (peers.length === 2 && titles.length === 1 && /:id\/value$/u.test(n.viewId) &&
+        bareCaption(titles[0])?.kind === 'identifier') return titles[0];
+    if (bareCaption(parent) && !isSummary(parent)) return parent;
+    if (group.length === 1 && isWrapper(parent)) { branch = parent; continue; }
+    // Collectors also emit title/value siblings without resource IDs. Use
+    // only the immediately preceding title, never another row or trailing node.
+    const previous = peers[group.indexOf(branch) - 1];
+    if ((isSummary(n) || !n.viewId && !peers.some(isSummary)) && previous && (!previous.viewId || isTitle(previous)))
+      return previous;
     break;
   }
+}
+
+function settingsOrigin(node, byRef) {
+  const seen = new Set();
+  while (node) {
+    if (!settingsResource(node) || seen.has(node.ref)) return false;
+    seen.add(node.ref);
+    node = byRef.get(node.parentRef);
+  }
+  return true;
+}
+
+function settingsValue(label, children, byRef, privateDialog) {
+  const n = label.node;
+  const value = label.value.trim(), inline = captionOf(value);
+  if (inline?.kind === 'identifier' && inline.value) return inline;
+  if (!n) return;
+  if (privateDialog && n.viewId === 'android:id/message') return { kind:'identifier', value };
+  const owner = preferenceTitle(n, children, byRef);
+  const title = bareCaption(owner);
+  if (title?.kind === 'identifier') return { kind:'identifier', value };
+
+  // A row can repeat its summary on the enclosing node. Its own title stays readable.
+  const childTitles = children.get(n.ref)?.map(child => settingChild(child, children)).filter(isTitle);
+  if (!inline && childTitles?.length === 1 && bareCaption(childTitles[0])?.kind === 'identifier')
+    return { kind:'identifier', value };
+  const other = captionOf(n[label.key === 'text' ? 'contentDescription' : 'text']);
+  if (!inline && other?.kind === 'identifier') return { kind:'identifier', value };
+
+  // A real preference title takes precedence over text asserted by its
+  // summary. Build syntax alone (including a numeric-only branch) proves nothing.
+  if (inline?.kind !== 'build' && title?.kind !== 'build' && other?.kind !== 'build') return;
+  if (n.flags.editable || n.role === 'text_field' || n.actions?.includes('set_text') ||
+      !settingsOrigin(n, byRef) || !settingsOrigin(owner, byRef)) return;
+  if (owner && (isTitle(owner) || title) && title?.kind !== 'build') return;
+  if (inline?.kind === 'build' && inline.value) return inline;
+  if (title?.kind === 'build' || other?.kind === 'build' && (!other.value || other.value === value)) return { kind:'build', value };
 }
 
 // A value can be next to the label, follow a short explanatory clause ("有效期五分钟："),
@@ -164,11 +272,12 @@ function labeledCode(text) {
 }
 
 export function redactScreenCodes(message) {
-  const normalized = message.normalize('NFKC');
+  const raw = message.normalize('NFKC');
+  const normalized = raw.replace(buildId, '[已隐藏]');
   if (passwordLabel.test(normalized)) return '[已隐藏含凭据的说明]';
   if (labeledCode(normalized)) return '[已隐藏含短码的说明]';
   const matches = [...codeSpans(normalized)];
-  if (!matches.length) return message;
+  if (!matches.length) return raw === normalized ? message : normalized;
   let output = normalized;
   for (const match of matches.reverse())
     output = output.slice(0, match.index) + '[已隐藏]' + output.slice(match.index + match[0].length);
@@ -248,6 +357,8 @@ export function inspectSnapshot(s, verifiedTutorial = false) {
         n.actions != null && !Array.isArray(n.actions)) return withhold('review', 'malformed_node', n);
     const view = Object.fromEntries(['ref','parentRef','role','text','contentDescription','viewId','bounds','flags','actions']
       .filter(k => k in n).map(k => [k, n[k]]));
+    if (nativeClockClass(n.className) || nativeChronometer(n.className) || nativeListClass(n.className) || n.className === 'android.widget.ProgressBar' ||
+        (isHome(app) && n.className === 'com.android.launcher3.CellLayout')) view.className = n.className;
     nodes.push(view);
     addLabel(n.text, view, 'text');
     addLabel(n.contentDescription, view, 'contentDescription');
@@ -285,22 +396,39 @@ export function inspectSnapshot(s, verifiedTutorial = false) {
   if (passwordField) return withhold('password', 'password_field', passwordField);
   if (keyguard) return block('overlay', 'keyguard_window', keyguard);
   if (tutorial && fields.length) return block('overlay', 'overlay_input', fields[0]);
-  const text = labels.map(l => l.value).join('\n');
-  let hiddenIdentifier;
-  for (const [i, label] of labels.entries()) {
-    if (codeSpans(label.value).next().done) continue;
-    const replacement = app === 'com.android.settings' && maskedIdentifier(labels, i);
-    if (!replacement) return withhold('verification_code', 'short_code', label.node);
-    label.node[label.key] = replacement;
-    hiddenIdentifier = label.node;
+  const hidden = labels.find(l => l.value === '[redacted]' || l.truncated);
+  let hiddenIdentifier, windowTitle = s.windowTitle;
+  const buildLabels = new Set();
+  if (app === 'com.android.settings') {
+    const rows = Map.groupBy(nodes, n => n.parentRef);
+    // Resolve ownership on the unmodified tree, including a value duplicated
+    // between text and contentDescription. Then scan the sanitized labels.
+    const dialogCaption = captionOf(s.windowTitle);
+    const privateDialog = dialogCaption?.kind === 'identifier' && !dialogCaption.value;
+    const values = labels.map(label => settingsValue(label, rows, byRef, privateDialog));
+    for (const [i, field] of values.entries()) {
+      const label = labels[i];
+      if (field?.kind === 'identifier') {
+        label.value = (field.name ? field.name + '：' : '') + '[已隐藏设备标识]';
+        if (label.node) label.node[label.key] = label.value;
+        else windowTitle = label.value;
+        hiddenIdentifier ??= diagnostic('device_identifier', label.node);
+      } else if (field?.kind === 'build' && buildValue.test(field.value)) buildLabels.add(label);
+    }
   }
+  for (const label of labels) {
+    if (buildLabels.has(label)) continue;
+    // A numeric-only build ID also resembles a dotted software version.
+    if (label.value.search(buildId) !== -1 || !codeSpans(label.value).next().done)
+      return withhold('verification_code', 'short_code', label.node);
+  }
+  const text = labels.map(l => l.value).join('\n');
   const match = labeledCode(text);
   if (match) {
     let offset = 0;
     const label = labels.find(l => (offset += l.value.length + 1) > match.index);
     return withhold('verification_code', 'labeled_code', label.node);
   }
-  const hidden = labels.find(l => l.value === '[redacted]' || l.truncated);
   if (hidden) return withhold('review', 'redacted_or_truncated', hidden.node);
   const captcha = /人机验证|captcha|verify.{0,12}human/i;
   if (!desktop && (captcha.test(text) || nodes.some(n => /captcha/i.test(n.viewId))))
@@ -324,14 +452,14 @@ export function inspectSnapshot(s, verifiedTutorial = false) {
   if (!labeled.size) return withhold('review', 'unlabeled_tree');
   const opaque = nodes.find(n => /(?:SurfaceView|TextureView)$/i.test(n.role || '') || !hasLabeledChild.has(n.ref) &&
     (n.role === 'web_view' || ['node','image'].includes(n.role) && !n.text?.trim() && area(n) > 0 && area(n) >= largest / 4));
-  const snapshot = { snapshotId: s.snapshotId, package: app, windowTitle: s.windowTitle, nodes };
+  const snapshot = { snapshotId: s.snapshotId, package: app, windowTitle, nodes };
   if (opaque) {
     if (!desktop && !tutorial) return block('review', 'opaque_region', opaque);
     // A wallpaper or launcher layer has no accessible descendants. Its pixels are unverifiable,
     // but it does not invalidate the checked semantic labels and references on the rest of the desktop.
     return { app, snapshot, tutorial, semanticOnly: true, diagnostic: diagnostic('opaque_region', opaque) };
   }
-  if (hiddenIdentifier) return { app, snapshot, tutorial, semanticOnly: true, diagnostic: diagnostic('device_identifier', hiddenIdentifier) };
+  if (hiddenIdentifier) return { app, snapshot, tutorial, semanticOnly: true, diagnostic: hiddenIdentifier };
   return { app, snapshot, tutorial };
 }
 
@@ -521,11 +649,6 @@ export function pressInstruction(action, snapshot, finding = snapshot && actionF
 }
 
 export async function projectFrame(raw) {
-  const { getImageMetadata, resizeToJpeg } = await import('openclaw/plugin-sdk/media-runtime');
-  const native = await getImageMetadata(raw);
-  if (!native?.width || !native.height || native.width * native.height > 12000000) throw Error('画面无效');
-  const jpeg = await resizeToJpeg({ buffer: raw, maxSide: 1280, quality: 82, withoutEnlargement: true });
-  const { width, height } = await getImageMetadata(jpeg);
-  return { format: 'jpeg', base64: jpeg.toString('base64'), width, height, nativeWidth: native.width,
-    nativeHeight: native.height, capturedAtMs: Date.now(), signature: digest(raw) };
+  const { ScreenSample } = await import('./pixels.js');
+  return new ScreenSample(raw).project();
 }

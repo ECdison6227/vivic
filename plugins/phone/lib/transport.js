@@ -81,8 +81,12 @@ export function localCall(socketPath, body, signal) {
   });
 }
 
-export function handleLocal(phone, b, check) {
+export function handleLocal(phone, b, checkConnection, checkPolicy = () => {}) {
   const { ctx, params } = b;
+  const check = () => {
+    checkConnection();
+    if (b.method !== 'endRun') checkPolicy();
+  };
   check();
   if (b.method === 'consumeNodePermit') return phone.permits.consume(params);
   requirePhone(ctx?.sessionKey && ctx.sessionId && ctx.runId, '缺少原对话身份');

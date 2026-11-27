@@ -1,0 +1,1124 @@
+{
+  "timestamp": "2026-11-27T00:49:59.262Z",
+  "rule": "device_identifier",
+  "role": "text",
+  "bounds": [
+    978,
+    456,
+    1323,
+    593
+  ],
+  "package": "com.android.settings",
+  "taskId": "94d8fff3-b9d5-4955-abe3-698eecfe8727",
+  "snapshot": {
+    "snapshotId": "37af6319-a84c-4248-b012-3a64c46501bf",
+    "capturedAtMs": 1795740599379,
+    "package": "com.android.settings",
+    "windowTitle": "关于本机",
+    "nodes": [
+      {
+        "ref": "n0",
+        "parentRef": null,
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          930,
+          0,
+          2560,
+          1600
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n1",
+        "parentRef": "n0",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          930,
+          0,
+          2560,
+          1600
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n2",
+        "parentRef": "n1",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "android:id/content",
+        "bounds": [
+          930,
+          0,
+          2560,
+          1600
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n3",
+        "parentRef": "n2",
+        "role": "scroll_view",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/content_parent",
+        "bounds": [
+          930,
+          48,
+          2560,
+          1536
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": true,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "scroll_backward"
+        ]
+      },
+      {
+        "ref": "n4",
+        "parentRef": "n3",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/app_bar",
+        "bounds": [
+          930,
+          48,
+          2560,
+          176
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n5",
+        "parentRef": "n4",
+        "role": "node",
+        "text": null,
+        "contentDescription": "关于本机",
+        "viewId": "com.android.settings:id/collapsing_toolbar",
+        "bounds": [
+          930,
+          48,
+          2560,
+          176
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n6",
+        "parentRef": "n5",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/action_bar",
+        "bounds": [
+          930,
+          48,
+          2560,
+          176
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n7",
+        "parentRef": "n6",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          962,
+          48,
+          2528,
+          176
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n8",
+        "parentRef": "n6",
+        "role": "text",
+        "text": "关于本机",
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          962,
+          82,
+          962,
+          141
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n9",
+        "parentRef": "n3",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/content_frame",
+        "bounds": [
+          930,
+          176,
+          2560,
+          1536
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n10",
+        "parentRef": "n9",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          930,
+          176,
+          2560,
+          1536
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n11",
+        "parentRef": "n10",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/main_content",
+        "bounds": [
+          930,
+          176,
+          2560,
+          1536
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n12",
+        "parentRef": "n11",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/container_material",
+        "bounds": [
+          930,
+          176,
+          2560,
+          1536
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n13",
+        "parentRef": "n12",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "android:id/list_container",
+        "bounds": [
+          930,
+          176,
+          2560,
+          1536
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n14",
+        "parentRef": "n13",
+        "role": "list",
+        "text": null,
+        "contentDescription": null,
+        "viewId": "com.android.settings:id/recycler_view",
+        "bounds": [
+          930,
+          176,
+          2560,
+          1536
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": true,
+          "enabled": true,
+          "focused": true
+        },
+        "actions": [
+          "scroll_forward",
+          "scroll_backward"
+        ]
+      },
+      {
+        "ref": "n15",
+        "parentRef": "n14",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          930,
+          176,
+          2560,
+          259
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n16",
+        "parentRef": "n15",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          978,
+          176,
+          2528,
+          259
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n17",
+        "parentRef": "n16",
+        "role": "text",
+        "text": "Android 版本",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          978,
+          176,
+          1209,
+          189
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n18",
+        "parentRef": "n16",
+        "role": "text",
+        "text": "15",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          978,
+          189,
+          1010,
+          227
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n19",
+        "parentRef": "n14",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          930,
+          291,
+          2560,
+          365
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n20",
+        "parentRef": "n19",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          978,
+          291,
+          2528,
+          365
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n21",
+        "parentRef": "n20",
+        "role": "text",
+        "text": "设备标识符",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          978,
+          307,
+          2528,
+          349
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n22",
+        "parentRef": "n14",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          930,
+          365,
+          2560,
+          625
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "long_press"
+        ]
+      },
+      {
+        "ref": "n23",
+        "parentRef": "n22",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          978,
+          365,
+          2528,
+          625
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n24",
+        "parentRef": "n23",
+        "role": "text",
+        "text": "IP 地址",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          978,
+          397,
+          1104,
+          456
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n25",
+        "parentRef": "n23",
+        "role": "text",
+        "text": "192.0.2.15\n2001:db8:1::15\n2001:db8:2::15\n2001:db8:3::15",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          978,
+          456,
+          1323,
+          593
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n26",
+        "parentRef": "n14",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          930,
+          625,
+          2560,
+          790
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n27",
+        "parentRef": "n26",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          978,
+          625,
+          2528,
+          790
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n28",
+        "parentRef": "n27",
+        "role": "text",
+        "text": "WLAN MAC 地址",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          978,
+          657,
+          1278,
+          716
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n29",
+        "parentRef": "n27",
+        "role": "text",
+        "text": "如需查看，请选择已保存的网络",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          978,
+          716,
+          1370,
+          758
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n30",
+        "parentRef": "n14",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          930,
+          790,
+          2560,
+          951
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "long_press"
+        ]
+      },
+      {
+        "ref": "n31",
+        "parentRef": "n30",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          978,
+          790,
+          2528,
+          951
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n32",
+        "parentRef": "n31",
+        "role": "text",
+        "text": "设备 WLAN MAC 地址",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          978,
+          822,
+          1368,
+          881
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n33",
+        "parentRef": "n31",
+        "role": "text",
+        "text": "00:00:5e:00:53:42",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          978,
+          881,
+          1204,
+          919
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n34",
+        "parentRef": "n14",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          930,
+          951,
+          2560,
+          1116
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "long_press"
+        ]
+      },
+      {
+        "ref": "n35",
+        "parentRef": "n34",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          978,
+          951,
+          2528,
+          1116
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n36",
+        "parentRef": "n35",
+        "role": "text",
+        "text": "蓝牙地址",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          978,
+          983,
+          1138,
+          1042
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n37",
+        "parentRef": "n35",
+        "role": "text",
+        "text": "无法获取",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          978,
+          1042,
+          1090,
+          1084
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n38",
+        "parentRef": "n14",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          930,
+          1116,
+          2560,
+          1277
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n39",
+        "parentRef": "n38",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          978,
+          1116,
+          2528,
+          1277
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n40",
+        "parentRef": "n39",
+        "role": "text",
+        "text": "正常运行时间",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          978,
+          1148,
+          1218,
+          1207
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n41",
+        "parentRef": "n39",
+        "role": "text",
+        "text": "02:05",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          978,
+          1207,
+          1049,
+          1245
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n42",
+        "parentRef": "n14",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          930,
+          1277,
+          2560,
+          1400
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n43",
+        "parentRef": "n42",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          978,
+          1277,
+          2528,
+          1400
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n44",
+        "parentRef": "n43",
+        "role": "text",
+        "text": "发送有关此设备的反馈",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          978,
+          1309,
+          1378,
+          1368
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n45",
+        "parentRef": "n14",
+        "role": "button",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          930,
+          1400,
+          2560,
+          1536
+        ],
+        "flags": {
+          "clickable": true,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": [
+          "activate",
+          "long_press",
+          "focus"
+        ]
+      },
+      {
+        "ref": "n46",
+        "parentRef": "n45",
+        "role": "node",
+        "text": null,
+        "contentDescription": null,
+        "viewId": null,
+        "bounds": [
+          978,
+          1400,
+          2528,
+          1536
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n47",
+        "parentRef": "n46",
+        "role": "text",
+        "text": "Build 号",
+        "contentDescription": null,
+        "viewId": "android:id/title",
+        "bounds": [
+          978,
+          1432,
+          1118,
+          1491
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      },
+      {
+        "ref": "n48",
+        "parentRef": "n46",
+        "role": "text",
+        "text": "AE3A.240806.046.T1 dev-keys",
+        "contentDescription": null,
+        "viewId": "android:id/summary",
+        "bounds": [
+          978,
+          1491,
+          1360,
+          1529
+        ],
+        "flags": {
+          "clickable": false,
+          "editable": false,
+          "scrollable": false,
+          "enabled": true,
+          "focused": false
+        },
+        "actions": []
+      }
+    ]
+  },
+  "target": null
+}

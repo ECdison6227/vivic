@@ -6,6 +6,14 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { digest } from '../lib/screen.js';
 import { checkNodeLinkConfig, checkNodeLinkEndpoint, relayNodeLink } from '../lib/node-link.js';
 import { resetDesktop } from '../lib/desktop.js';
+import { checkSessionPolicy, sharedHistoryMessage } from '../lib/session-policy.js';
+
+test('共用记录时专用节点拒绝派发，其他节点仍交宿主处理', async () => {
+  const policy = tabletNodePolicy(() => ({ nodeId: 'tablet' }), assert.fail, () => checkSessionPolicy({ session: { groupScope: 'main' } }));
+  const req = { nodeId: 'tablet', command: 'mobile.ui.observe', idempotencyKey: 'existing-permit', invokeNode: assert.fail };
+  assert.deepEqual(await policy.handle(req), { ok: false, code: 'GROUP_SHARED_SESSION', message: sharedHistoryMessage });
+  assert.deepEqual(await policy.handle({ ...req, nodeId: 'another-device', invokeNode: () => ({ ok: true }) }), { ok: true });
+});
 
 test('原始网关调用、篡改、重放和撤权均不得派发到专用节点，其他节点走原网关校验', async () => {
   const permits = new NodePermits();

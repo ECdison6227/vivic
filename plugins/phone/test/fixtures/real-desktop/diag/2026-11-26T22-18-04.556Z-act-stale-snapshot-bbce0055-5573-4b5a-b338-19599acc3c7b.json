@@ -1,0 +1,1 @@
+{"check":"operate.beforeTreePixels","action":{"type":"scroll","ref":"n12"},"receiverBounds":[0,200,930,1536],"pixels":{"observedSize":[2560,1600],"sampling":{"frameCount":4,"spanMs":5917,"reusedMs":0,"evidenceFrameCount":3,"evidenceSpanMs":3319,"evidenceMs":1724},"blockSize":32,"movingCount":0,"outsideChangedBlocks":[[64,0],[64,32]]}}

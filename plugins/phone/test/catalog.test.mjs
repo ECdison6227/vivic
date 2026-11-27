@@ -13,7 +13,9 @@ test('原版 Code Mode auto 将插件操作工具保留在顶层，核心工具�
   const calls = [];
   let deviceCalls = 0;
   const factories = new Map();
-  plugin.register({ registerTool(factory, { name }) { factories.set(name, factory); }, on() {}, registerNodeInvokePolicy() {},
+  plugin.register({ runtime: { agent: { session: { getSessionEntry: () => ({
+    sessionId: 'test-session', chatType: 'direct', delivery: { kind: 'internal' },
+  }) } } }, registerTool(factory, { name }) { factories.set(name, factory); }, on() {}, registerNodeInvokePolicy() {},
     registerService() {}, registerGatewayMethod() {}, registerHttpRoute() {} });
 
   const pluginId = 'vivic-phone';
@@ -29,7 +31,7 @@ test('原版 Code Mode auto 将插件操作工具保留在顶层，核心工具�
   const tool = { name: 'mobile_ui', label: 'Mobile UI', description: '测试平板', executionMode: 'sequential',
     parameters: { type: 'object', properties: { action: { type: 'string' }, node: { type: 'string' } } },
     async execute() { deviceCalls++; return { content: [{ type: 'text', text: 'private-tablet-fixture' }] }; } };
-  const ctx = { sessionKey: 'agent:main:test', sessionId: 'test-session', runId: 'test-run', senderIsOwner: true, requester: { senderIsOwner: true } };
+  const ctx = { oneShotCliRun: true, sessionKey: 'agent:main:test', sessionId: 'test-session', runId: 'test-run', senderIsOwner: true, requester: { senderIsOwner: true } };
   for (const codeMode of [true, false]) {
     const config = { tools: { codeMode: { enabled: codeMode ? 'auto' : false, executor: 'node' }, toolSearch: { enabled: !codeMode, mode: 'tools' } } };
     const runtime = await createAgentHarnessToolSurfaceRuntimeAsync({ ...ctx, config, model: { compat: { codeMode: 'preferred' } }, modelToolsEnabled: true });

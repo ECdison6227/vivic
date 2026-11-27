@@ -1,21 +1,67 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { gatewayOwner, resolveOwner } from './activation.js';
+import { isTrustedProxyAddress, resolveClientIp } from 'openclaw/plugin-sdk/core';
+import { isLoopbackHost } from 'openclaw/plugin-sdk/ssrf-runtime';
+import { gatewayOwner, isHumanOperator, resolveOwner } from './activation.js';
 import { dispatchGatewayMethod } from 'openclaw/plugin-sdk/gateway-method-runtime';
 import { eligible, validId } from './enrollment.js';
 import { scheduleAccepted } from './background.js';
 import { newWakeRunId, PhoneError, requirePhone } from './control.js';
 import { clientError, readJson, sendError, sendJson } from './transport.js';
+import { sharedHistoryMessage } from './session-policy.js';
 
 const resumeInstruction = '请直接调用顶层工具 vivic_tablet，用 observe 观察新画面后继续执行。';
 const sessionPolicy = { scope: 'operator.write', sessionAccess: { mode: 'write', requiredTool: 'vivic_phone_task' } };
 const privatePath = '/vivic-phone/private';
+const insecureTransport = { code: 'INSECURE_TRANSPORT', message: '无法核实此连接的加密入口。平板画面和接管需要加密连接或本机回环直连，请直连网关 TLS 后重试' };
+
+function secureViewer(client, trustedProxies) {
+  const socket = client.webSocket?._socket;
+  const peer = resolveClientIp({ remoteAddr: socket?.remoteAddress });
+  // The host exposes the admitted client IP but not the upgrade's forwarding headers.
+  // An encrypted upstream socket cannot attest a proxy's public protocol.
+  if (!peer || client.remoteControlUiIngress || client.internal?.remoteIngressPrincipal ||
+      client.authPolicy?.authMethod === 'trusted-proxy' || isTrustedProxyAddress(peer, trustedProxies)) return false;
+  if (isLoopbackHost(peer)) return client.internal?.isLocalClient === true;
+  return socket.encrypted === true && peer === resolveClientIp({ remoteAddr: client.clientIp });
+}
+
+function privateTransport(req, trustedProxies) {
+  const peer = resolveClientIp({ remoteAddr: req.socket?.remoteAddress });
+  if (!peer) return;
+  const trusted = isTrustedProxyAddress(peer, trustedProxies);
+  const forwarded = Object.keys(req.headers).some(k => /^(forwarded$|x-forwarded-|x-real-ip$|tailscale-)/i.test(k));
+  if (!trusted && !forwarded && isLoopbackHost(peer)) return 'loopback';
+  if (req.socket.encrypted !== true) return;
+  if (!forwarded && !trusted) return 'tls';
+  const protocol = req.headers['x-forwarded-proto'];
+  if (!trusted || typeof protocol !== 'string' || protocol.toLowerCase() !== 'https') return;
+  // If the proxy also sends RFC 7239, accept only an unambiguous single hop.
+  const header = req.headers.forwarded;
+  if (header !== undefined && (typeof header !== 'string' || header.includes(',') ||
+      header.split(';').some(part => /^\s*proto\b/i.test(part) && !/^\s*proto\s*=\s*(?:https|"https")\s*$/i.test(part)))) return;
+  return 'tls';
+}
 
 function isAdmin(client) {
   const scopes = client?.connect?.scopes;
   return Array.isArray(scopes) && scopes.includes('operator.admin');
 }
-function forViewer(result, client) {
-  return result?.activation ? { ...result, activation: { ...result.activation, canConfirm: isAdmin(client) } } : result;
+function failedNotification(phone, t, client) {
+  if (!t?.notificationError) return;
+  if (t.abortRequested && !t.abortWork && ['stopped', 'cancelled'].includes(t.phase)) return 'abort';
+  if (t !== phone.task || !['running', 'awaiting_activation'].includes(t.phase)) return;
+  const notice = t.failedNotice;
+  if (!notice || notice.work || notice.sent || notice.epoch !== phone.epoch) return;
+  if (notice === t.startup && isAdmin(client)) return 'startup';
+  if (notice === t.resume) return 'resume';
+}
+function forViewer(result, client, phone) {
+  if (!result?.activation) return result;
+  const t = phone.history.get(result.taskId);
+  const retryActions = [];
+  if (t && t === phone.task && t.phase === 'awaiting_activation' && t.failureReason && isAdmin(client)) retryActions.push('retryActivation');
+  if (failedNotification(phone, t, client)) retryActions.push('retryNotification');
+  return { ...result, retryActions, activation: { ...result.activation, canConfirm: isAdmin(client) } };
 }
 
 function statusError(cause) {
@@ -24,6 +70,7 @@ function statusError(cause) {
   // the same envelope on .error when its membership check is pending or revoked.
   const error = cause?.error ?? cause;
   const code = error?.gatewayCode ?? error?.code;
+  if (code === 'GROUP_SHARED_SESSION') return { code, message: sharedHistoryMessage };
   if (code === 'FORBIDDEN' || error?.details?.code === 'MISSING_SCOPE')
     return { code: 'FORBIDDEN', message: '当前连接无权查询原会话的虚拟平板任务' };
   if (code === 'INVALID_REQUEST' && !error.retryable)
@@ -33,21 +80,21 @@ function statusError(cause) {
 
 function gatewaySender(client) {
   const internal = client?.internal;
-  requirePhone(client?.connId && client.connect?.role === 'operator' && internal?.authenticatedOperator === true &&
-    !client.invalidated && !client.connectionSignal?.aborted && !internal.syntheticClient && !internal.agentRuntimeIdentity &&
-    !internal.agentToolCaller && !internal.operatorRunAuthority, '需要原对话的已认证用户连接', 'FORBIDDEN');
+  requirePhone(isHumanOperator(client), '需要原对话的已认证用户连接', 'FORBIDDEN');
   const profile = client.authenticatedUserProfile?.profileId;
   requirePhone(typeof profile === 'string' && profile.trim(), '无法核验所有者账户', 'FORBIDDEN');
   const actor = internal.operatorRoleActor;
-  // Stock shared-token connections can have neither a named role actor nor a paired operator device.
+  // Without named roles, even limited device tokens can be attributed to gateway-owner.
   const shared = profile === gatewayOwner;
   requirePhone(!actor || actor.kind === 'system' || !shared && actor.kind === 'operator' && actor.profileId === profile,
     '网关连接与已认证账户不匹配', 'FORBIDDEN');
-  return { requesterSenderId: profile, senderIsOwner: shared || isAdmin(client) };
+  const sharedCredential = client.usesSharedGatewayAuth === true && ['token', 'password'].includes(client.authPolicy?.authMethod);
+  return { requesterSenderId: profile, senderIsOwner: isAdmin(client) || shared && sharedCredential };
 }
 
-export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod) {
+export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod, checkPolicy = () => {}, currentConfig = () => api.config) {
   let lease, scheduler, serviceRpc;
+  const proxies = () => currentConfig()?.gateway?.trustedProxies;
   const watchers = new Map();
   function subscribe({ client, context }, enabled, target, auth) {
     watchers.get(client.connId)?.close();
@@ -55,13 +102,14 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     requirePhone(client.connectionSignal && typeof context?.broadcastToConnIds === 'function', '此连接无法订阅进度');
     const conn = client.connId, connection = client.connectionSignal;
     const watch = {
-      push(t, event, status) {
+      push(phone, t, event, status) {
+        checkPolicy();
         if (t.sessionId !== target.sessionId || t.sessionKey !== target.sessionKey) return;
         requirePhone(!connection.aborted && !auth.signal.aborted, '订阅连接或授权已失效', 'FORBIDDEN');
         requirePhone(resolveOwner(t.ownerId, gatewaySender(client)), '当前账户无权访问原任务', 'FORBIDDEN');
         auth.assertCurrent();
-        context.broadcastToConnIds('vivic.phone.progress', { ...event, ...forViewer(status, client),
-          ...(t.finalFrame && { finalSnapshot: t.finalFrame }) }, new Set([conn]));
+        context.broadcastToConnIds('vivic.phone.progress', { ...event, ...forViewer(status, client, phone),
+          ...(t.finalFrame && (secureViewer(client, proxies()) ? { finalSnapshot: t.finalFrame } : { finalSnapshotError: insecureTransport })) }, new Set([conn]));
       },
       close() {
         if (watchers.get(conn) !== watch) return;
@@ -85,6 +133,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     getPhone()?.disconnect(l.conn);
   }
   function checkViewer(req, phone, auth) {
+    checkPolicy();
     requirePhone(auth && req.hasCurrentClientAuthority?.() !== false, '需要原对话的已认证用户连接', 'FORBIDDEN');
     const sender = gatewaySender(req.client);
     requirePhone(resolveOwner(phone?.activation.ownerId ?? phone?.task?.ownerId, sender), '当前账户无权访问本网关所有者的平板', 'FORBIDDEN');
@@ -98,6 +147,8 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
         const phone = getPhone();
         const check = () => {
           const sender = checkViewer(req, phone, auth);
+          if (name === 'frame' || name === 'takeover')
+            requirePhone(secureViewer(client, proxies()), insecureTransport.message, insecureTransport.code);
           if (name === 'confirmActivation') requirePhone(isAdmin(client), '首次启用虚拟平板需要管理员权限', 'ADMIN_REQUIRED');
           return sender;
         };
@@ -109,7 +160,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
         requirePhone(resolveOwner(t.ownerId, sender), '当前账户无权访问原任务', 'FORBIDDEN');
         const result = await handler(phone, t, params, { auth, client, sender, conn: client.connId, connection: client.connectionSignal, check });
         check();
-        respond(true, forViewer(result, client));
+        respond(true, forViewer(result, client, phone));
       } catch (e) { respond(false, undefined, clientError(e)); }
     }, sessionPolicy);
   }
@@ -121,6 +172,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
   const statusRead = new AsyncLocalStorage();
   api.registerGatewayMethod('vivic.phone.statusAccess', ({ client, sessionAccessAuthority: auth, respond }) => {
     try {
+      checkPolicy();
       const read = statusRead.getStore();
       requirePhone(read && !read.closed && client?.connId === read.conn && auth?.target.sessionKey === read.sessionKey,
         '需要原对话的状态查询', 'FORBIDDEN');
@@ -134,6 +186,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     const discover = params?.sessionKey === undefined;
     const read = { conn: client?.connId };
     try {
+      checkPolicy();
       requirePhone(params && typeof params === 'object' && !Array.isArray(params));
       const caller = gatewaySender(client);
       const phone = getPhone();
@@ -143,6 +196,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
       read.sessionKey = discover ? candidate.sessionKey : params.sessionKey;
       const reply = await statusRead.run(read,
         () => dispatch('vivic.phone.statusAccess', { ...params, sessionKey: read.sessionKey }));
+      checkPolicy();
       if (!reply.ok || !read.grant) throw reply.error ?? new Error('未取得会话授权');
       const sender = checkViewer(req, phone, read.grant);
       requirePhone(getPhone() === phone, '虚拟平板服务已停止', 'SERVICE_UNAVAILABLE');
@@ -161,7 +215,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
         subscribe(req, params.subscribe, read.target, read.grant);
         if (params.subscribe) delete read.grant; // The watcher now owns the retained grant.
       }
-      respond(true, forViewer(result, client));
+      respond(true, forViewer(result, client, phone));
     } catch (e) {
       const error = statusError(e);
       if (discover && error.code === 'FORBIDDEN') return respond(true, { tasks: [] });
@@ -174,34 +228,40 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
   async function notify(phone, t, notice, message, rpc, guard, retain) {
     // Retrying a transport failure may repeat an acknowledgement, never the device action or the turn.
     for (let attempt = 0; attempt < 2; attempt++) {
+      checkPolicy();
       guard();
       if (notice.epoch !== phone.epoch) return;
       try {
         await wake(phone, t, notice, message, rpc, retain);
-        if (t.notificationError) {
+        if (t.failedNotice === notice) {
+          delete t.failedNotice;
           delete t.notificationError;
           phone.event('progress');
         }
         return;
       } catch {
         guard();
-        if (attempt === 1) {
+        if (attempt === 1 && notice.epoch === phone.epoch) {
+          t.failedNotice = notice;
           t.notificationError = '原对话通知未送达，请在任务面板查看结果';
-          phone.event('notification_failed');
         }
       }
     }
   }
-  method('confirmActivation', (phone, t, p, c) => {
-    requirePhone(scheduler && serviceRpc, '虚拟平板后台服务未就绪', 'SERVICE_UNAVAILABLE');
-    const begin = phone.acceptActivation(t, p.accepted, p.version, resolveOwner(undefined, c.sender));
+  function finishNotice(phone, t, notice) {
+    delete notice.work;
+    if (t === phone.task && t.failedNotice === notice && notice.epoch === phone.epoch)
+      phone.event('notification_failed');
+  }
+  function scheduleStartup(phone, t, c, begin) {
     const startup = t.startup;
-    if (!begin && (t.phase !== 'running' || startup.sent || startup.work)) return phone.status(t);
+    if (startup.sent || startup.work) return phone.status(t);
     const revoked = () => {
       if (t.startup === startup) phone.failActivation(t, '启用授权已撤销或服务已停止');
     };
     startup.work = scheduleAccepted(scheduler, t.life.signal, c.auth, serviceRpc, true, async (rpc, check, signal, retain) => {
       const guard = () => {
+        checkPolicy();
         check();
         requirePhone(phone.task === t && t.startup === startup, '启用请求已失效', 'TASK_NOT_ACTIVE');
       };
@@ -218,8 +278,13 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
           : '虚拟平板已就绪。请查询原任务。' + resumeInstruction;
         await notify(phone, t, startup, message + ' 任务 ' + t.id, rpc, guard, retain);
       } finally { signal.removeEventListener('abort', revoked); }
-    }).catch(revoked).finally(() => { delete startup.work; });
+    }).catch(revoked).finally(() => finishNotice(phone, t, startup));
     return phone.status(t);
+  }
+  method('confirmActivation', (phone, t, p, c) => {
+    requirePhone(scheduler && serviceRpc, '虚拟平板后台服务未就绪', 'SERVICE_UNAVAILABLE');
+    const begin = phone.acceptActivation(t, p.accepted, p.version, resolveOwner(undefined, c.sender));
+    return scheduleStartup(phone, t, c, begin);
   });
   method('allowNode', async (phone, t, p, c) => {
     active(phone, t, p);
@@ -265,7 +330,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     t.retiredRuns.add(notice.key);
     // chat.send uses idempotencyKey as clientRunId. Reserve our own fresh key
     // before dispatch: the turn can begin before the acknowledgement returns.
-    const wakeGrant = phone.authorizeWake(t, notice, retain);
+    const wakeGrant = phone.authorizeWake(t, notice, retain, api.runContext);
     try {
       const response = await rpc('chat.send', { sessionKey: t.sessionKey, sessionId: t.sessionId, idempotencyKey: notice.key, message });
       requirePhone(response.ok, '原对话通知未送达');
@@ -287,6 +352,9 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
       drop();
       t.resume = { conn: c.conn, id: p.interventionId, intervention, epoch: phone.epoch, key: newWakeRunId() };
     }
+    return scheduleResume(phone, t, c);
+  }
+  function scheduleResume(phone, t, c) {
     const receipt = t.resume;
     if (!receipt.sent && !receipt.work) {
       const current = () => phone.task === t && t.resume === receipt && phone.epoch === receipt.epoch;
@@ -295,10 +363,10 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
           check(); requirePhone(current(), '交还入口已失效', 'TAKEOVER_EXPIRED');
         }, retain)).catch(() => {
           if (current()) {
+            t.failedNotice = receipt;
             t.notificationError = '交还已生效，原对话通知未送达，可重试交还请求';
-            phone.event('notification_failed');
           }
-        }).finally(() => { delete receipt.work; });
+        }).finally(() => finishNotice(phone, t, receipt));
     }
     return phone.status(t);
   }
@@ -316,6 +384,9 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
       t.abortRequested = true;
       drop();
     }
+    return scheduleAbort(phone, t, c);
+  }
+  function scheduleAbort(phone, t, c) {
     if (t.abortRequested && !t.abortWork) {
       // Device cancellation already retired the task. Abort only its recorded runs, even
       // if the user starts a new task before the gateway acknowledges these requests.
@@ -326,30 +397,48 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
           requirePhone(r.ok);
         }
         t.abortRequested = false;
+        const retried = !!t.notificationError;
         delete t.notificationError;
+        if (retried && phone.task === t) phone.event('progress');
       }).catch(() => {
         t.notificationError = '平板已停止，原对话中断通知未送达，可重试原请求';
-        if (phone.task === t) phone.event('notification_failed');
-      }).finally(() => { delete t.abortWork; });
+      }).finally(() => {
+        delete t.abortWork;
+        if (t.abortRequested && phone.task === t) phone.event('notification_failed');
+      });
     }
     return phone.status(t);
   }
   method('stop', (phone, t, p, c) => terminate(phone, t, p, c, false));
   method('cancel', (phone, t, p, c) => terminate(phone, t, p, c, true));
+  method('retryNotification', (phone, t, _p, c) => {
+    const kind = failedNotification(phone, t, c.client);
+    if (kind === 'resume') return scheduleResume(phone, t, c);
+    if (kind === 'startup') return scheduleStartup(phone, t, c, false);
+    if (kind === 'abort') return scheduleAbort(phone, t, c);
+    throw new PhoneError('当前没有可重试的原对话通知', { code: 'TASK_NOT_ACTIVE' });
+  });
 
   api.registerHttpRoute({ path: privatePath, match: 'exact', auth: 'plugin',
     async handler(req, res) {
       try {
-        const loopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket?.remoteAddress);
-        requirePhone(req.socket?.encrypted || loopback, '独占画面需要加密连接', 'FORBIDDEN');
+        checkPolicy();
+        const transport = () => {
+          const kind = privateTransport(req, proxies());
+          requirePhone(kind, insecureTransport.message, insecureTransport.code);
+          return kind;
+        };
+        const kind = transport();
         if (req.headers.origin) {
           const origin = new URL(req.headers.origin);
-          requirePhone(origin.protocol === 'https:' || loopback && ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname), '独占画面需要安全来源', 'FORBIDDEN');
+          requirePhone(origin.protocol === 'https:' || kind === 'loopback' && ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname), '独占画面需要安全来源', 'FORBIDDEN');
         }
         const l = lease;
         const phone = getPhone();
         // The bearer comes only from the authenticated, session-bound takeover response.
         const check = () => {
+          checkPolicy();
+          transport();
           requirePhone(!res.destroyed && l && l === lease && !l.connection?.aborted &&
             !l.auth.signal.aborted && req.headers.authorization === 'Bearer ' + l.token, '独占入口已失效', 'TAKEOVER_EXPIRED');
           l.auth.assertCurrent();
@@ -373,7 +462,7 @@ export function registerGateway(api, getPhone, dispatch = dispatchGatewayMethod)
     progress(phone, event) {
       const t = phone.task, status = phone.status(t);
       for (const watch of watchers.values()) {
-        try { watch.push(t, event, status); }
+        try { watch.push(phone, t, event, status); }
         catch (e) { if (statusError(e).code === 'FORBIDDEN') watch.close(); }
       }
     },

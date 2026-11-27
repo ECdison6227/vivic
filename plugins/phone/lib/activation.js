@@ -7,6 +7,13 @@ export const activationVersion = 3;
 export const activationNotice = '虚拟平板供本网关所有者使用。首次启用时优先绑定个人身份，没有个人身份时绑定网关所有者身份。启用后将安装 Vivic 安卓 App，开启无障碍控制，并向本网关配对这台专用平板。在虚拟平板上登录第三方账号可能触发平台风控，导致登录受限，甚至封号。能否与真手机同时在线由第三方平台决定，请自行判断是否启用。';
 
 export const gatewayOwner = 'gateway-owner';
+export function isHumanOperator(client) {
+  const internal = client?.internal;
+  return Boolean(client?.connId && client.connect?.role === 'operator' && internal?.authenticatedOperator === true &&
+    !client.invalidated && !client.connectionSignal?.aborted && !internal.syntheticClient && !internal.agentRuntimeIdentity &&
+    !internal.agentToolCaller && !internal.operatorRunAuthority);
+}
+
 export function ownerKey(profile, channel = 'webchat', account = '') {
   if (typeof profile !== 'string' || !profile.trim()) throw new PhoneError('无法核验所有者账户');
   // Keep existing gateway profile receipts byte-for-byte compatible. Other channels have their own ID namespaces.
@@ -15,9 +22,19 @@ export function ownerKey(profile, channel = 'webchat', account = '') {
 }
 export const gatewayOwnerKey = ownerKey(gatewayOwner);
 
+// For webchat, chat.send may supply the connect client ID as SenderId. These
+// protocol IDs identify software shared by many people, including paired phones.
+const gatewayClientIds = new Set([
+  'webchat-ui', 'openclaw-control-ui', 'openclaw-browser-copilot', 'openclaw-tui', 'webchat', 'cli', 'gateway-client',
+  'openclaw-macos', 'openclaw-linux', 'openclaw-ios', 'openclaw-watchos', 'openclaw-android', 'node-host',
+  'openclaw-worker', 'test', 'fingerprint', 'openclaw-probe',
+]);
+
+export const isGatewayClientSender = (channel, id) => (!channel || channel === 'webchat') && gatewayClientIds.has(id);
 export function toolIdentity(ctx) {
-  return { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId, senderIsOwner: ctx.senderIsOwner === true,
-    messageChannel: ctx.messageChannel ?? null, agentAccountId: ctx.agentAccountId, requesterSenderId: ctx.requesterSenderId };
+  const transportSender = isGatewayClientSender(ctx.messageChannel, ctx.requesterSenderId);
+  return { sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId, chatType: ctx.chatType, senderIsOwner: ctx.senderIsOwner === true,
+    messageChannel: ctx.messageChannel ?? null, agentAccountId: ctx.agentAccountId, requesterSenderId: transportSender ? undefined : ctx.requesterSenderId };
 }
 
 export function resolveOwner(bound, { senderIsOwner, requesterSenderId, messageChannel, agentAccountId }) {
