@@ -14,6 +14,7 @@ import { packageName, resetDesktop } from './desktop.js';
 import { startNodeLink } from './node-link.js';
 import { tabletName } from './node-policy.js';
 import { sampleMotion, ScreenSample } from './pixels.js';
+import { snapshotCoverage } from './screen.js';
 import { isUptimeTitle, verifySettingsUptime } from './settings-pane.js';
 import { windowContext } from './windows.js';
 import { timeZone, disabledControl, prepareGuest, quietUpdateChannels } from './android-profile.js';
@@ -395,10 +396,10 @@ export class AndroidDevice {
     const shell = async args => (await this.privateAdb(['shell', ...args], guard, signal, { diagnostic: true })).toString();
     await resetDesktop(shell, guard, observe, appPackage, signal);
   }
-  async screenContext(app, guard, observedTutorial = false, snapshot) {
+  async screenContext(app, guard, observedTutorial = false, snapshot, coverage = snapshotCoverage(snapshot)) {
     // SENDTO handlers include the selected SMS app irrespective of its package name.
     // Read visible window names separately: rootInActiveWindow can miss a SystemUI overlay.
-    const shell = async args => (await this.privateAdb(['shell', ...args], guard)).toString().trim();
+    const shell = async (args, options) => (await this.privateAdb(['shell', ...args], guard, undefined, options)).toString().trim();
     const handlers = await shell(['cmd', 'package', 'query-activities', '--brief', '--user', '0',
       '-a', 'android.intent.action.SENDTO', '-d', 'smsto:']);
     if (handlers !== 'No activities found') {
@@ -411,11 +412,10 @@ export class AndroidDevice {
     }
     const dump = await shell(['dumpsys', 'window', '-a', 'visible']);
     guard();
-    const context = await windowContext(dump, app, observedTutorial, shell);
+    const context = await windowContext(dump, app, observedTutorial, shell, coverage);
     const panes = context.settingsPanes;
-    const rootBounds = snapshot?.nodes[0]?.bounds;
-    const active = panes?.find(p => p.bounds.every((v, i) => v === rootBounds?.[i]));
-    if (!active) return context;
+    const active = panes?.find(p => p.bounds.every((v, i) => v === coverage?.root[i]));
+    if (!active || !snapshot) return context;
     const other = panes.find(p => p !== active);
     if (snapshot.nodes.some(isUptimeTitle)) {
       try {

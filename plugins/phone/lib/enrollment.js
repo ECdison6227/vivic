@@ -129,6 +129,25 @@ export class Enrollment {
     renameSync(tmp, this.file);
     this.record = record;
   }
+  async ensureNodeOnly(rpc, check, signal) {
+    if (this.record.nodeOnly === true) return;
+    const id = this.record.nodeId;
+    const current = () => { check(); signal.throwIfAborted(); };
+    current();
+    if (!validId(id)) throw new PhoneError('缺少专用节点的完整配对 ID');
+    const list = await rpc('device.pair.list', {}, signal);
+    current();
+    const tokens = list.ok && list.payload?.paired?.find(d => d.deviceId === id)?.tokens;
+    if (!Array.isArray(tokens) || !tokens.some(t => t?.role === 'node' && !t.revokedAtMs))
+      throw new PhoneError('网关未能核实专用平板的节点令牌');
+    if (tokens.some(t => t.role === 'operator' && !t.revokedAtMs)) {
+      const result = await rpc('device.token.revoke', { deviceId: id, role: 'operator' }, signal);
+      current();
+      if (!result.ok || result.payload?.deviceId !== id || result.payload.role !== 'operator' || !(result.payload.revokedAtMs > 0))
+        throw new PhoneError('网关未确认撤销专用平板的操作者令牌');
+    }
+    this.save({ nodeId: id, nodeOnly: true });
+  }
   async bindIdentity(device, rpc, check, taskSignal) {
     const timeout = AbortSignal.timeout(100000);
     const signal = AbortSignal.any([taskSignal, device.life.signal, timeout]);
@@ -147,6 +166,8 @@ export class Enrollment {
         if (r.completion?.setupId === this.record.setupId && validId(r.completion.deviceId)) this.save({ nodeId: r.completion.deviceId });
       }
       if (!this.record.nodeId) {
+        // Stock OpenClaw accepts the node-only bootstrap handoff from node-host,
+        // not openclaw-android. The relay withholds the live operator bearer.
         const setup = await call('device.pair.setupCode', { publicUrl: url, includeQr: false, bootstrapProfile: 'limited' });
         const ticket = JSON.parse(Buffer.from(setup.setupCode, 'base64url').toString());
         if (!setup.setupId || !(setup.expiresAtMs > Date.now()) || ticket.url !== url ||
@@ -179,6 +200,7 @@ export class Enrollment {
   }
   async enroll(device, rpc, check, taskSignal = device.life.signal) {
     if (!this.record.nodeId) await this.bindIdentity(device, rpc, check, taskSignal);
+    await this.ensureNodeOnly(rpc, check, AbortSignal.any([taskSignal, device.life.signal]));
     const id = this.record.nodeId;
     check(); taskSignal.throwIfAborted(); device.life.signal.throwIfAborted();
     device.nodeId = id;

@@ -6,6 +6,8 @@ import { PhoneError, nodeInvokeError } from './errors.js';
 
 const enrollmentScopes = {
   'device.pair.setupCode': ['operator.admin'], 'device.pair.setupStatus': ['operator.admin'],
+  'device.pair.list': ['operator.admin', 'operator.pairing'],
+  'device.token.revoke': ['operator.admin', 'operator.pairing'],
   'node.pair.list': ['operator.admin', 'operator.pairing'],
   'node.pair.approve': ['operator.admin', 'operator.pairing', 'operator.write'],
 };

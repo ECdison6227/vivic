@@ -33,6 +33,11 @@ const snapshot = (text = '设置', app = 'com.android.settings', snapshotId = ra
   package: app, windowTitle: app, snapshotId, nodes: [{ ref: 'n1', text, role: 'Button', bounds: [0,0,100,100],
     flags: { enabled: true, clickable: true }, actions: ['click'] }],
 });
+function textSnapshot(...args) {
+  const page = snapshot(...args);
+  Object.assign(page.nodes[0], { role: 'text', flags: { enabled: true }, actions: [] });
+  return page;
+}
 async function fixture(t, activation = { confirmed: true }, initial = ctx, debugDir) {
   if (!(activation instanceof TabletActivation)) {
     activation.ownerId = activation.confirmed ? ownerKey(ctx.requesterSenderId) : undefined;
@@ -542,7 +547,7 @@ test('观察和 act 自动返回的新快照均在进入模型前检查，敏感
 test('付款、发送和未知目标在派发前直接交给用户，等待期间无法重试或取帧', async t => {
   for (const [button, action, instruction] of [
     ['支付 100 元', { type: 'activate', ref: 'n1' }, '自己按画面提示'],
-    ['发送邮件', { type: 'tap', x: 10, y: 10 }, '自己按「发送邮件」'],
+    ['发送邮件', { type: 'activate', ref: 'n1' }, '自己按「发送邮件」'],
     ['提交订单', { type: 'activate', ref: 'n1' }, '自己按「提交订单」'],
     ['注销', { type: 'activate', ref: 'n1' }, '自己按「注销」'],
     ['未知操作', { type: 'tap', x: 250, y: 10 }, '自己按画面提示'],
@@ -558,6 +563,10 @@ test('付款、发送和未知目标在派发前直接交给用户，等待期�
     };
     await f.operate();
     const request = { action: 'act', confirmed: true, snapshotId: s.snapshotId, mobileAction: action };
+    if (button === '发送邮件') {
+      await assert.rejects(f.operate({ ...request, mobileAction: { type: 'tap', x: 10, y: 10 } }), /元素引用/);
+      assert.equal(f.phone.task.owner, 'agent');
+    }
     await assert.rejects(f.operate(request), e => e.message.includes(instruction));
     const notice = g.pushes.at(-1).payload;
     assert.equal(notice.kind, 'action_required');
@@ -590,8 +599,11 @@ test('邮件确认框同时有取消发送和发送时，自动和主动交接�
       await f.observe(s);
       await g.rpc('status', { subscribe: true });
       if (explicit) f.task({ action: 'request_user', reason: 'review', app: s.package, snapshotId: s.snapshotId, ref });
-      else await assert.rejects(f.operate({ action: 'act', confirmed: true, snapshotId: s.snapshotId,
-        mobileAction: { type: 'tap', x: 5, y: ref === 'cancel' ? 5 : 115 } }), { code: 'ACTION_REQUIRED' });
+      else {
+        const step = mobileAction => f.operate({ action: 'act', confirmed: true, snapshotId: s.snapshotId, mobileAction });
+        await assert.rejects(step({ type: 'tap', x: 5, y: ref === 'cancel' ? 5 : 115 }), /元素引用/);
+        await assert.rejects(step({ type: 'activate', ref }), { code: 'ACTION_REQUIRED' });
+      }
       const progress = g.pushes.at(-1).payload;
       assert.equal(progress.kind, 'action_required');
       for (const state of [await g.rpc('status'), progress]) {
@@ -640,7 +652,9 @@ test('过期按钮引用仍可交接且不会提示错误按钮，也不要求�
   const second = await fixture(t);
   await second.observe(s);
   await assert.rejects(second.operate({ action: 'act', snapshotId: s.snapshotId,
-    mobileAction: { type: 'tap', x: 5, y: 5 } }), /自己按「购买」完成/);
+    mobileAction: { type: 'tap', x: 5, y: 5 } }), /元素引用/);
+  await assert.rejects(second.operate({ action: 'act', snapshotId: s.snapshotId,
+    mobileAction: { type: 'activate', ref: 'n1' } }), /自己按「购买」完成/);
   assert.equal(second.phone.status().owner, 'waiting_user');
 });
 
@@ -804,12 +818,112 @@ test('finish 把设置开机计时证据限定到本次活动窗口的当前字�
   });
 });
 
+test('finish 复核助手看过的整屏像素，状态灯变色须重新观察', async t => {
+  for (const when of ['收尾前', '复读界面树期间', '面板刷新后', '面板看见变化后恢复', '动作仅返回界面树', '取帧失败']) await t.test(when, async t => {
+    const f = await fixture(t), page = snapshot('设备状态', 'example.monitor');
+    let red = false;
+    pixelTablet(f, pixel => pixel(128, 50, red ? 255 : 0, red ? 0 : 255, 0));
+    const { gateway } = pollingTablet(f, page);
+    const observed = await f.operate();
+    assert.ok(observed.content.some(c => c.type === 'image'));
+    if (when === '动作仅返回界面树') {
+      const waited = await f.operate({ action: 'act', snapshotId: observed.details.snapshotId, mobileAction: { type: 'wait', ms: 1 } });
+      assert.ok(waited.content.every(c => c.type === 'text'));
+    }
+    f.task({ action: 'progress', completed: 2, current: '已查看状态灯' });
+    if (when === '复读界面树期间') {
+      const observe = f.phone.rpc;
+      f.phone.rpc = async (...args) => { red = true; return observe(...args); };
+    } else red = true;
+    if (when.startsWith('面板')) assert.ok((await gateway.rpc('frame')).base64);
+    if (when === '面板看见变化后恢复') red = false;
+    if (when === '取帧失败') f.device.captureScreen = async () => { throw Error('截图不可用'); };
+    await assert.rejects(f.task({ action: 'finish', summary: '状态灯为绿' }), /重新 observe/);
+    assert.equal(f.phone.task.phase, 'running');
+    assert.equal(f.phone.task.summary, undefined);
+    assert.equal(f.phone.task.finalFrame, undefined);
+    assert.ok(!f.events.some(e => e.kind === 'completed'));
+    if (when !== '取帧失败') {
+      assert.ok((await f.operate()).content.some(c => c.type === 'image'));
+      assert.equal((await f.task({ action: 'finish', summary: red ? '状态灯为红' : '状态灯为绿' })).phase, 'completed');
+    }
+  });
+});
+
+test('只返回界面树的重新观察保留最后交给助手的状态灯截图', async t => {
+  for (const interrupted of [false, true]) await t.test(interrupted ? '中间观察曾失败' : '连续观察', async t => {
+    const f = await fixture(t), page = snapshot('设备状态', 'example.monitor');
+    let red = false, changing = false;
+    pixelTablet(f, (pixel, capture) => {
+      pixel(128, 50, red ? 255 : 0, red ? 0 : 255, 0);
+      if (changing) pixel(20, 20, capture % 255);
+    });
+    const { gateway } = pollingTablet(f, page);
+    const image = result => result.content.find(c => c.type === 'image')?.data;
+    const green = image(await f.operate());
+    assert.ok(green);
+    red = true;
+    if (interrupted) {
+      const rpc = f.phone.rpc;
+      f.phone.rpc = async () => { throw Error('观察中断'); };
+      await assert.rejects(f.operate(), /观察中断/);
+      f.phone.rpc = rpc;
+    }
+    changing = true;
+    assert.equal(image(await f.operate()), undefined);
+    changing = false;
+    const panel = await gateway.rpc('frame');
+    assert.ok(panel.base64 && panel.base64 !== green);
+    f.task({ action: 'progress', completed: 2, current: '已查看状态灯' });
+    await assert.rejects(f.task({ action: 'finish', summary: '状态灯为绿' }), /截图一致.*observe/);
+    assert.equal(f.phone.task.summary, undefined);
+    assert.equal(f.phone.task.finalFrame, undefined);
+    assert.ok(!f.events.some(e => e.kind === 'completed'));
+    assert.equal(image(await f.operate()), panel.base64);
+    assert.equal((await f.task({ action: 'finish', summary: '状态灯为红' })).phase, 'completed');
+    assert.equal(f.phone.task.finalFrame.base64, panel.base64);
+  });
+});
+
+test('仅凭界面树收尾时可接受计时跳秒，已有截图时同一次跳秒须重新观察', async t => {
+  for (const hadImage of [false, true]) await t.test(hadImage ? '有计时截图' : '仅有界面树', async t => {
+    const f = await fixture(t), page = snapshot('用时');
+    const timer = { ref: 'timer', role: 'text', className: 'android.widget.Chronometer',
+      bounds: [110, 10, 160, 45], flags: {}, text: '00:20' };
+    page.nodes.push(timer);
+    let hidden = !hadImage;
+    f.device.screenContext = async () => ({ semanticOnly: hidden });
+    pixelTablet(f, pixel => pixel(120, 22, hidden ? 30 + Math.floor(f.clock.now() / 400) % 200 : 20));
+    pollingTablet(f, page);
+    assert.equal((await f.operate()).content.some(c => c.type === 'image'), hadImage);
+    hidden = true;
+    timer.text = '00:21';
+    assert.ok((await f.operate()).content.every(c => c.type === 'text'));
+    timer.text = '00:22';
+    f.clock.advance(400);
+    const sample = f.device.sampleObservation.bind(f.device);
+    f.device.sampleObservation = async (...args) => {
+      const result = await sample(...args);
+      timer.text = '00:23';
+      return result;
+    };
+    f.task({ action: 'progress', completed: 2, current: '已查看用时' });
+    const done = f.task({ action: 'finish', summary: '已核实用时' });
+    if (hadImage) await assert.rejects(done, /截图一致.*observe/);
+    else assert.equal((await done).phase, 'completed');
+    assert.equal(f.phone.task.finalFrame, undefined);
+  });
+});
+
 test('finish 的被动文字、运动证据与最终截图', async t => {
-  const cases = ['已覆盖的计时', '首次没跳后补采', '同块相邻动画', '静态新提示', '运动块中原本静止的提示',
+  const cases = ['已覆盖的计时', '首次没跳后补采', '计时树跳秒但截图读数停住', '同块相邻动画', '静态新提示', '运动块中原本静止的提示',
     '补采时新提示消失', '面板看见提示后恢复', '文字在跳但描述只改一次', '可点击', '可编辑', '只有动作', '可点击行的标题',
     '节点增加', '节点删除', '窗口变化', '边界变化', '缓存像素相同但树变了', '补采时出现敏感文字', '最终截图前窗口改变'];
-  for (const kind of cases) await t.test(kind, async t => {
+  const scenarios = cases.map(kind => [kind, false]);
+  scenarios.push(['已覆盖的计时', true], ['首次没跳后补采', true]);
+  for (const [kind, semanticOnly] of scenarios) await t.test(kind + (semanticOnly ? '（纯语义）' : ''), async t => {
     const f = await fixture(t), page = snapshot('设置');
+    f.device.screenContext = async () => ({ semanticOnly });
     page.nodes[0].bounds = [120,70,192,106];
     const label = { ref: 'value', role: 'text', className:'android.widget.Chronometer', bounds: [5,6,26,27], flags: {}, actions: [], text: '00:20' };
     if (kind === '可点击') label.flags.clickable = true;
@@ -818,8 +932,13 @@ test('finish 的被动文字、运动证据与最终截图', async t => {
     if (kind === '可点击行的标题') label.parentRef = page.nodes[0].ref;
     if (kind === '文字在跳但描述只改一次') label.contentDescription = '00:20';
     page.nodes.push(label);
-    let finishing = false, repeated = 0, observedFrame, lastFrame;
+    let finishing = false, repeated = 0, observedFrame, lastFrame, observedTick;
     pixelTablet(f, pixel => {
+      if (kind === '计时树跳秒但截图读数停住') {
+        if (!finishing) observedTick = Math.floor(f.clock.now() / 400) % 200;
+        pixel(12,16,observedTick);
+        return;
+      }
       const inside = ['已覆盖的计时','运动块中原本静止的提示'].includes(kind) ||
         finishing && ['首次没跳后补采','补采时新提示消失','补采时出现敏感文字','文字在跳但描述只改一次'].includes(kind);
       if (inside || kind === '同块相邻动画') pixel(inside ? 12 : 29, 16, Math.floor(f.clock.now() / 400) % 200);
@@ -860,14 +979,15 @@ test('finish 的被动文字、运动证据与最终截图', async t => {
     if (kind === '窗口变化') page.windowTitle = '其他窗口';
     if (kind === '边界变化') label.bounds = [4,6,26,27];
     const finish = f.task({ action: 'finish', summary: '已核实用时' });
-    if (['已覆盖的计时','首次没跳后补采'].includes(kind)) {
+    if (semanticOnly) {
       assert.equal((await finish).phase, 'completed');
       assert.equal(repeated, Number(kind === '首次没跳后补采'));
-      assert.ok(lastFrame);
-      assert.notEqual(lastFrame, observedFrame);
-      assert.equal((await gateway.rpc('frame')).base64, lastFrame);
+      assert.equal(observedFrame, undefined);
+      assert.equal(lastFrame, undefined);
     } else {
-      await assert.rejects(finish, kind === '补采时出现敏感文字' ? /独占/ : /界面树已变化.*observe/);
+      const failure = ['已覆盖的计时','首次没跳后补采','计时树跳秒但截图读数停住'].includes(kind) ? /截图一致.*observe/ :
+        kind === '补采时出现敏感文字' ? /独占/ : /界面树已变化.*observe/;
+      await assert.rejects(finish, failure);
       assert.equal(f.phone.task.finalFrame, undefined);
       assert.equal(f.phone.task.summary, undefined);
     }
@@ -908,6 +1028,8 @@ test('finish 仅放行身份已核实的只读时钟、原生计时器和设置�
     const f = await fixture(t), page = snapshot('设置', options.app);
     page.nodes[0].bounds = [120,70,192,106];
     const { field = 'text', sampled = false, allowed = false, summary = '已核实当前状态' } = options;
+    // Exercise the semantic timer policy independently of visible-image equality.
+    f.device.screenContext = async () => ({ semanticOnly: true });
     if (options.title) page.nodes[0].text = options.title;
     const status = { ref:'status', role:options.role ?? 'text', className:options.className ?? 'android.widget.TextView',
       viewId:options.viewId, [field]:first, bounds:[5,6,26,27], flags:{}, actions:[] };
@@ -1173,6 +1295,35 @@ test('正常画面按像素读回，变化后拒绝旧帧；完成摘要和最�
   assert.equal(g.pushes.at(-1).payload.finalSnapshot.base64, 'frame-data');
 });
 
+test('旧配对先撤销操作者令牌，回执不符时不开机，重试沿用原节点', async t => {
+  const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const f = await fixture(t, { confirmed: true }, false);
+  f.device.enrollment = new Enrollment(dir);
+  f.device.enrollment.save({ nodeId: dedicated });
+  const begin = () => f.phone.taskAction({ ...ctx, runId: randomUUID() }, { action: 'begin', intent: '读取平板', plan: ['观察'] });
+  const normal = f.phone.rpc;
+  let revoked = false;
+  f.phone.rpc = async (method, params, signal, enrollment) => {
+    if (method === 'node.list') return normal(method);
+    assert.equal(enrollment, true);
+    signal.throwIfAborted();
+    if (method === 'device.pair.list') return { ok: true, payload: { paired: [
+      { deviceId: dedicated, tokens: [{ role: 'node' }, { role: 'operator' }] },
+    ] } };
+    assert.equal(method, 'device.token.revoke');
+    assert.deepEqual(params, { deviceId: dedicated, role: 'operator' });
+    return { ok: true, payload: { ...params, deviceId: revoked ? dedicated : other, revokedAtMs: Date.now() } };
+  };
+  await assert.rejects(begin(), /未确认撤销/);
+  assert.equal(f.device.starts, 0);
+  f.device.enrollment = new Enrollment(dir);
+  assert.deepEqual(f.device.enrollment.record, { nodeId: dedicated });
+  revoked = true;
+  assert.equal((await begin()).phase, 'running');
+  assert.deepEqual(new Enrollment(dir).record, { nodeId: dedicated, nodeOnly: true });
+});
+
 test('首次确认立即返回，冷启动及配对跨请求与连接断开继续，发一次 ready 并唤醒原会话', { timeout: 3000 }, async t => {
   const dir = await mkdtemp(join(import.meta.dirname, '.activation-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -1337,6 +1488,7 @@ test('启动、配对或 quietUpdates 失败不占用平板，同一任务重试
   f.device.enableControl = async () => {};
   f.device.quietUpdates = async () => stage('quietUpdates');
   const g = gatewayFixture(f, async method => {
+    if (method === 'device.pair.list') return { ok: true, payload: { paired: [{ deviceId: dedicated, tokens: [{ role: 'node' }] }] } };
     if (method === 'node.pair.list') { stage('配对'); return { ok: true, payload: { paired: [node] } }; }
     return { ok: true, payload: method === 'node.list' ? { nodes: [node] } : {} };
   });
@@ -1425,7 +1577,10 @@ test('截图隐藏时坐标点按改为提示按引用激活，不交给用户�
   page.nodes[0].text = '发送';
   const again = (await f.operate()).details;
   await assert.rejects(f.operate({ action: 'act', snapshotId: again.snapshotId, confirmed: true,
-    mobileAction: { type: 'tap', x: 50, y: 50 } }), { clientCode: 'ACTION_REQUIRED' });
+    mobileAction: { type: 'tap', x: 50, y: 50 } }), /元素引用/);
+  assert.equal(f.phone.task.owner, 'agent');
+  await assert.rejects(f.operate({ action: 'act', snapshotId: again.snapshotId, confirmed: true,
+    mobileAction: { type: 'activate', ref: 'n1' } }), { clientCode: 'ACTION_REQUIRED' });
 });
 
 // Feed the production Android 35 capture decoder its native RGBA rows.
@@ -1437,7 +1592,9 @@ function pixelTablet(f, paint) {
     assert.deepEqual(args, ['exec-out', 'screencap']);
     const image = new PNG({ width: 224, height: 140 });
     image.data.fill(255);
-    paint((x, y, value) => { image.data[(y * image.width + x) * 4] = value; }, ++captures);
+    paint((x, y, r, g = 255, b = 255) => {
+      image.data.set([r, g, b], (y * image.width + x) * 4);
+    }, ++captures);
     const header = Buffer.alloc(16);
     header.writeUInt32LE(image.width, 0);
     header.writeUInt32LE(image.height, 4);
@@ -1971,7 +2128,7 @@ test('本机原始帧管道覆盖 1.2 秒采样，完整首次 observe 含窗口
   const dir = await mkdtemp(join(import.meta.dirname, '.raw-adb-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const f = await fixture(t), device = new AndroidDevice(dir);
-  pollingTablet(f, snapshot());
+  pollingTablet(f, textSnapshot());
   device.adb = join(dir, 'adb');
   device.life = f.device.life;
   // A new local process supplies all 16.4 MB through stdout on every read.
@@ -3458,6 +3615,8 @@ test('聊天页带草稿的无描述 arrow 按钮在派发前交用户，普通�
       s.nodes[0].viewId = chat ? 'chat:id/arrow' : 'com.android.settings:id/nav_back';
       s.nodes.push({ ref:'title', role:'text', text:chat ? '小明' : '关于平板电脑', bounds:[0,100,100,120], flags:{} });
       if (chat) s.nodes.push({ ref:'draft', role:'text_field', text:'尚未发送', flags:{ enabled:true,editable:true }, bounds:[0,120,100,150] });
+      for (const n of s.nodes) n.parentRef = 'root';
+      s.nodes.unshift({ ref: 'root', role: 'node', bounds: [0,0,400,800], flags: {} });
       const sent = [];
       f.phone.rpc = async (_m,p) => {
         if (p.command === 'mobile.ui.act') sent.push(p.params.action);
@@ -3465,7 +3624,11 @@ test('聊天页带草稿的无描述 arrow 按钮在派发前交用户，普通�
       };
       const seen = await f.operate();
       const step = f.operate({ action:'act',snapshotId:seen.details.snapshotId,confirmed:true,mobileAction:action });
-      if (chat) {
+      if (chat && action.type === 'tap') {
+        await assert.rejects(step, /元素引用/);
+        assert.equal(f.phone.task.owner, 'agent');
+        assert.deepEqual(sent, []);
+      } else if (chat) {
         await assert.rejects(step,/用途不明确/);
         assert.equal(f.phone.task.owner,'waiting_user');
         assert.equal(f.phone.task.intervention.reason,'review');
@@ -3479,14 +3642,68 @@ test('聊天页带草稿的无描述 arrow 按钮在派发前交用户，普通�
   }
 });
 
-test('笔记详情页的无文字删除图标在元素激活和坐标点击派发前都转人工', async t => {
+test('笔记行旁 24dp 删除图标左侧 30dp 或更远的坐标均拒绝，同页安全引用可用', async t => {
+  const f = await fixture(t), s = snapshot('旅行笔记', 'example.notes');
+  Object.assign(s.nodes[0], { parentRef: 'root', bounds: [0,20,420,120] });
+  s.nodes.push({ ref: 'title', parentRef: 'n1', role: 'text', text: '旅行笔记', bounds: s.nodes[0].bounds, flags: {} },
+    { ...s.nodes[0], ref: 'menu', parentRef: 'root', text: null, bounds: [300,30,372,102] },
+    { ref: 'icon', parentRef: 'menu', viewId: 'example.notes:id/ic_delete', role: 'image', flags: {}, bounds: [300,30,372,102] });
+  s.nodes.unshift({ ref: 'root', role: 'node', bounds: [0,0,420,600], flags: {} },
+    { ref: 'heading', parentRef: 'root', role: 'text', text: '笔记', bounds: [0,0,420,20], flags: {} });
+  s.nodes.push({ ref: 'body', parentRef: 'root', role: 'text', text: '笔记正文', bounds: [0,120,420,600], flags: {} });
+  const base = wmWindow('afa', 'example.notes/.List', 'example.notes', 'ty=BASE_APPLICATION') + '\n  mFrame=[0,0][420,600]';
+  useWindows(f, () => [base]);
+  const { actions } = pollingTablet(f, s);
+  const observation = await f.operate(), seen = observation.details;
+  assert.ok(observation.content.some(c => c.type === 'image'));
+  const step = (id, mobileAction) => f.operate({ action: 'act', confirmed: true, snapshotId: id, mobileAction });
+  // At 3px/dp the touch delegate can reach 120px left of the 72px icon.
+  const near = { type: 'tap', x: 210, y: 54 };
+  const useRef = err => /这一页有删除类按钮.*元素引用.*activate ref/.test(err.message) && err.clientCode !== 'ACTION_REQUIRED';
+  await assert.rejects(step(seen.snapshotId, near), useRef);
+  assert.deepEqual(actions, []);
+  assert.equal(f.phone.task.owner, 'agent');
+  await step(seen.snapshotId, { type: 'activate', ref: 'n1' });
+  const next = (await f.operate()).details;
+  await assert.rejects(step(next.snapshotId, { type: 'tap', x: 8, y: 54 }), useRef);
+  await assert.rejects(step(next.snapshotId, near), useRef);
+  await assert.rejects(step(next.snapshotId, { type: 'activate', ref: 'menu' }), { clientCode: 'ACTION_REQUIRED' });
+  assert.equal(f.phone.task.owner, 'waiting_user');
+  assert.deepEqual(actions, [{ nodeId: dedicated, type: 'activate', ref: 'n1' }]);
+});
+
+test('点击含删除控件的笔记行须改用引用，远离图标也不派发坐标', async t => {
+  const f = await fixture(t), page = snapshot('旅行笔记', 'example.notes');
+  Object.assign(page.nodes[0], { bounds: [0,0,600,144] });
+  page.nodes.push({ ref: 'tools', parentRef: 'n1', role: 'node', bounds: [456,0,600,144], flags: {} },
+    { ...page.nodes[0], ref: 'menu', parentRef: 'tools', text: null, bounds: [456,0,600,144] },
+    { ref: 'icon', parentRef: 'menu', role: 'image', viewId: 'example.notes:id/ic_delete', bounds: [500,40,550,90], flags: {} },
+    { ...page.nodes[0], ref: 'details', parentRef: 'n1', text: '详情', bounds: [100,0,220,144] });
+  const { actions } = pollingTablet(f, page);
+  const seen = (await f.operate()).details;
+  const step = mobileAction => f.operate({ action: 'act', confirmed: true, snapshotId: seen.snapshotId, mobileAction });
+  await assert.rejects(step({ type: 'tap', x: 12, y: 72 }), /请改用元素引用（activate ref）/);
+  await assert.rejects(step({ type: 'tap', x: 130, y: 72 }), /请改用元素引用（activate ref）/);
+  assert.equal(f.phone.task.owner, 'agent');
+  assert.deepEqual(actions, []);
+  await step({ type: 'activate', ref: 'n1' });
+  assert.deepEqual(actions, [{ nodeId: dedicated, type: 'activate', ref: 'n1' }]);
+});
+
+test('无文字删除图标拒绝坐标点按，按引用激活时转人工', async t => {
   for (const action of [{ type:'activate',ref:'n1' },{ type:'tap',x:5,y:5 }]) {
     const f = await fixture(t), s = snapshot(null,'example.notes');
     s.nodes[0].viewId = 'example.notes:id/delete';
     s.nodes.push({ ref:'title', role:'text', text:'笔记详情', flags:{}, bounds:[0,120,200,160] });
     await f.observe(s);
     f.phone.rpc = assert.fail;
-    await assert.rejects(f.operate({ action:'act',snapshotId:s.snapshotId,confirmed:true,mobileAction:action }), /自己按画面提示完成/);
+    const step = f.operate({ action:'act',snapshotId:s.snapshotId,confirmed:true,mobileAction:action });
+    if (action.type === 'tap') {
+      await assert.rejects(step, /这一页有删除类按钮.*activate ref/);
+      assert.equal(f.phone.task.owner, 'agent');
+      continue;
+    }
+    await assert.rejects(step, /自己按画面提示完成/);
     assert.equal(f.phone.task.owner,'waiting_user');
     assert.equal(f.phone.task.intervention.reason,'review');
     assert.equal(f.phone.task.intervention.prompt,'请打开画面，亲自完成最后一步');
@@ -3528,7 +3745,7 @@ const e2e16Windows = [
   wmWindow('7f34a51', 'ShellDropTarget', sysui, 'ty=DRAG'),
   wmWindow('526804c', 'InputMethod', 'com.google.android.inputmethod.latin', 'ty=INPUT_METHOD') + '\n  mHasSurface=false',
   wmWindow('55709a2', settings + '/' + settings + '.Settings$NetworkDashboardActivity', settings, 'ty=BASE_APPLICATION'),
-  wmWindow('466f1a9', settings + '/' + settings + '.Settings', settings, 'ty=BASE_APPLICATION'),
+  wmWindow('466f1a9', settings + '/' + settings + '.Settings', settings, 'ty=BASE_APPLICATION') + '\n  mObscured=true',
   wmWindow('2ccd525', launcher + '/' + launcher + '.NexusLauncherActivity', launcher, 'ty=BASE_APPLICATION') + '\n  mObscured=true',
   wmWindow('4887410', 'top.edsionc.vivic.debug/ai.openclaw.app.MainActivity', 'top.edsionc.vivic.debug', 'ty=BASE_APPLICATION') + '\n  isOnScreen=false',
   wmWindow('5b7785b', 'com.android.systemui.wallpapers.ImageWallpaper', sysui, 'ty=WALLPAPER'),
@@ -3650,7 +3867,7 @@ test('phone-e2e-16：十三个窗口中设置在前台，动作后读到任务�
   const home = snapshot('设置', launcher, 'home');
   await f.observe(home);
   const bar = snapshot('任务栏旧引用', launcher, 'taskbar');
-  const network = snapshot('网络和互联网', settings, 'network');
+  const network = textSnapshot('网络和互联网', settings, 'network');
   const calls = [];
   const rpc = async (_, p) => {
     calls.push(p.command);
@@ -3742,7 +3959,7 @@ test('窗口可见性、层级、应用身份及输入标志共同决定介入�
   ]) {
     const f = await fixture(t);
     useWindows(f, () => layers, undefined, () => focus);
-    const viewed = await f.observe(snapshot('网络和互联网', settings));
+    const viewed = await f.observe(textSnapshot('网络和互联网', settings));
     assert.equal(viewed.content.some(c => c.type === 'image'), image);
     assert.equal(f.phone.task.intervention?.reason, reason);
     if (reason === 'overlay') assert.equal(f.phone.task.intervention.app, 'other.app');
@@ -3758,7 +3975,7 @@ test('phone-e2e-15：设置页上方的任务栏教学可观察、可点空白�
     let shown = true;
     const tutorial = snapshot(guideText, launcher);
     Object.assign(tutorial.nodes[0], { role: 'text', flags: { enabled: true }, actions: [], bounds: [870, 845, 1690, 945] });
-    const network = snapshot('网络和互联网', settings);
+    const network = textSnapshot('网络和互联网', settings);
     useWindows(f, () => shown ? [guideWindow, settingsWindow] : [settingsWindow]);
     const calls = [];
     const rpc = async (_method, p) => {
@@ -3791,9 +4008,21 @@ test('phone-e2e-15：设置页上方的任务栏教学可观察、可点空白�
   }
 });
 
+test('教学浮层有删除按钮时，空白坐标也不能转换成返回动作', async t => {
+  const f = await fixture(t), page = textSnapshot(guideText, launcher);
+  page.nodes.push({ ...snapshot('删除', launcher).nodes[0], ref: 'delete', bounds: [0,100,48,148] });
+  useWindows(f, () => [guideWindow, settingsWindow]);
+  const { actions } = pollingTablet(f, page);
+  const seen = (await f.operate()).details;
+  await assert.rejects(f.operate({ action: 'act', confirmed: true, snapshotId: seen.snapshotId,
+    mobileAction: { type: 'tap', x: 500, y: 400 } }), /这一页有删除类按钮.*activate ref/);
+  assert.equal(f.phone.task.owner, 'agent');
+  assert.deepEqual(actions, []);
+});
+
 test('SystemUI 教学气泡可观察，真实通知、输入、口令和未知覆盖窗口在模型与面板按各自原因停看', async t => {
   const bubble = wmWindow('bab', 'Bubbles', sysui);
-  const instruction = snapshot('了解如何移动气泡', sysui);
+  const instruction = textSnapshot('了解如何移动气泡', sysui);
   instruction.nodes[0].viewId = sysui + ':id/stack_education_title';
   const inputs = {
     field: { text: '', role: 'text_field', flags: { enabled: true, editable: true } },
@@ -3860,6 +4089,187 @@ test('系统任务栏窗口未显示教学时隐藏未核验像素；面板刷�
   assert.match((await g.rpc('frame')).error, /独占/);
   assert.equal(f.phone.task.intervention.reason, 'overlay');
   assert.equal(f.phone.observation, undefined);
+});
+
+test('同应用半屏弹窗下仍显示验证码时，助手、面板和收尾均隐藏截图', async t => {
+  const app = 'example.inbox';
+  for (const attrs of ['ty=APPLICATION_ATTACHED_DIALOG fl=DIM_BEHIND', 'ty=APPLICATION_PANEL', 'ty=BASE_APPLICATION', '内嵌面板']) {
+    const f = await fixture(t);
+    const underlying = snapshot('验证码 654321', app);
+    const modal = snapshot('请选择日期', app);
+    const base = wmWindow('abc', app + '/.Inbox', app, 'ty=BASE_APPLICATION') + '\n  mFrame=[0,0][200,200]';
+    const dialog = wmWindow('def', '日期', app, attrs) + '\n  mFrame=[0,100][200,200]';
+    underlying.nodes[0].bounds = [0,0,200,100];
+    modal.nodes[0].bounds = [0,100,200,200];
+    useWindows(f, () => attrs === '内嵌面板' ? [base] : [dialog, base]);
+    // rootInActiveWindow exposes only the date picker; screencap includes both labels.
+    f.device.privateScreenshot = async () => assert.fail('未核验的底层文字随截图带出：' + underlying.nodes[0].text);
+    const { gateway } = pollingTablet(f, modal);
+    const result = await f.operate();
+    assert.ok(result.content.every(c => c.type === 'text'));
+    assert.match(JSON.stringify(result), /请选择日期/);
+    assert.doesNotMatch(JSON.stringify(result), /654321/);
+    assert.equal((await gateway.rpc('frame')).code, 'FRAME_HIDDEN');
+    f.task({ action: 'progress', completed: 2, current: '已核实' });
+    assert.equal((await f.task({ action: 'finish', summary: '已打开日期选择' })).phase, 'completed');
+    assert.equal(f.phone.task.finalFrame, undefined);
+  }
+});
+
+test('同一活动的半屏弹窗被全屏根节点包住时，仅向助手返回弹窗树，面板和收尾均无图', async t => {
+  for (const viewId of ['example.inbox:id/design_bottom_sheet', undefined]) await t.test(viewId ?? '无标记容器', async t => {
+    const app = 'example.inbox', f = await fixture(t), page = snapshot('请选择日期', app);
+    const root = { ref: 'root', role: 'node', bounds: [0,0,200,200], flags: {} };
+    Object.assign(page.nodes[0], { parentRef: 'sheet', bounds: [10,120,190,160] });
+    page.nodes.unshift(root, { ...root, ref: 'decor', parentRef: 'root' },
+      { ...root, ref: 'sheet', parentRef: 'decor', viewId, bounds: [0,100,200,200] });
+    const base = wmWindow('abc', app + '/.Inbox', app, 'ty=BASE_APPLICATION') + '\n  mFrame=[0,0][200,200]';
+    useWindows(f, () => [base]);
+    f.device.privateScreenshot = async () => ({ signature: 'initial', format: 'png', base64: 'underlying-code-654321' });
+    const { gateway } = pollingTablet(f, page);
+    const observed = await f.operate();
+    assert.equal(observed.details.nodes.at(-1).text, '请选择日期');
+    assert.ok(observed.content.every(c => c.type === 'text'));
+    const panel = await gateway.rpc('frame');
+    assert.equal(panel.code, 'FRAME_HIDDEN');
+    f.task({ action: 'progress', completed: 2, current: '已核实' });
+    assert.equal((await f.task({ action: 'finish', summary: '已打开日期选择' })).phase, 'completed');
+    assert.equal(f.phone.task.finalFrame, undefined);
+    assert.doesNotMatch(JSON.stringify([observed, panel, f.events]), /654321/);
+  });
+});
+
+test('半屏面板上方的关闭遮罩不算内容覆盖，助手、普通面板和收尾均无图', async t => {
+  const app = 'example.inbox';
+  for (const [name, mask, flat] of [
+    ['带说明的 scrim', { viewId: app + ':id/scrim_view', contentDescription: '背景' }],
+    ['可点击的 touch_outside', { viewId: app + ':id/touch_outside', text: '返回' }],
+    ['return_area 上写着返回', { viewId: app + ':id/return_area', text: '返回' }],
+    ['变暗背景', { viewId: app + ':id/dimBackground', role: 'node', text: '背景' }],
+    ['仅有关闭提示', { text: '点击关闭' }],
+    ['轻触空白处取消', { text: '轻触空白处取消' }],
+    ['只读出背景的布局', { role: 'node', contentDescription: '背景' }],
+    ['无文字按钮', {}],
+    ['无内容的可点击布局', { role: 'node', className: 'android.widget.FrameLayout' }],
+    ['无内容的可点击视图', { role: 'node', className: 'android.view.View' }],
+    ['只有全屏遮罩和面板两个节点', { role: 'node', className: 'android.widget.FrameLayout', bounds: [0,0,200,200] }, true],
+  ]) await t.test(name, async t => {
+    const debugDir = await mkdtemp(join(import.meta.dirname, '.debug-'));
+    t.after(() => rm(debugDir, { recursive: true, force: true }));
+    const f = await fixture(t, undefined, ctx, debugDir), page = snapshot('请选择日期', app);
+    const screenshot = t.mock.method(f.device, 'privateScreenshot');
+    Object.assign(page.nodes[0], { parentRef: flat ? undefined : 'root', bounds: [0,100,200,200] });
+    page.nodes.unshift({ ...page.nodes[0], ref: 'backdrop', text: null, bounds: [0,0,200,100], ...mask });
+    // The bottom panel has readable content and is not itself a dismiss target.
+    Object.assign(page.nodes.at(-1), { role: 'text', flags: {}, actions: [] });
+    if (!flat) page.nodes.unshift({ ref: 'root', role: 'node', bounds: [0,0,200,200], flags: {} });
+    useWindows(f, () => [wmWindow('abc', app + '/.Inbox', app, 'ty=BASE_APPLICATION') + '\n  mFrame=[0,0][200,200]']);
+    const { gateway } = pollingTablet(f, page);
+    const observed = await f.operate();
+    assert.equal(observed.details.nodes.at(-1).text, '请选择日期');
+    const panel = await gateway.rpc('frame');
+    f.task({ action: 'progress', completed: 2, current: '已核实' });
+    assert.equal((await f.task({ action: 'finish', summary: '已打开日期选择' })).phase, 'completed');
+    assert.deepEqual([observed.content.some(c => c.type === 'image'), panel.code, f.phone.task.finalFrame !== undefined],
+      [false, 'FRAME_HIDDEN', false]);
+    assert.equal(screenshot.mock.callCount(), 0);
+    const files = await readdir(debugDir);
+    assert.ok(files.length);
+    for (const file of files) {
+      const record = await readFile(join(debugDir, file), 'utf8');
+      assert.match(record, /请选择日期/);
+      assert.doesNotMatch(record, /frame-data|"base64"|data:image/);
+    }
+  });
+});
+
+for (const [name, hints] of [
+  ['半屏关闭遮罩内铺满的返回标签不能证明底层验证码已被覆盖', ['返回']],
+  ['日期面板上方多个静态说明铺满半屏时，三个截图出口均隐藏底层验证码', ['轻触背景返回', '轻触背景返回']],
+]) test(name, async t => {
+  const f = await fixture(t), app = 'example.inbox', page = textSnapshot('请选择日期', app);
+  const root = { ref: 'root', role: 'node', bounds: [0,0,200,200], flags: {} };
+  const upper = [0,0,200,100];
+  Object.assign(page.nodes[0], { parentRef: 'root', bounds: [0,100,200,200] });
+  page.nodes.unshift(root, { ...root, ref: 'touch', parentRef: 'root', className: 'android.widget.FrameLayout', viewId: app + ':id/return_area',
+    bounds: upper, flags: { enabled: true, clickable: true }, actions: ['activate'] },
+    { ...root, ref: 'wrapper', parentRef: 'touch', bounds: upper },
+    ...hints.map((text, i) => ({ ref: 'caption' + i, parentRef: 'wrapper', role: 'text', className: 'android.widget.TextView',
+      text, bounds: [0, i * 100 / hints.length, 200, (i + 1) * 100 / hints.length], flags: { enabled: true }, actions: [] })));
+  useWindows(f, () => [wmWindow('abc', app + '/.Inbox', app, 'ty=BASE_APPLICATION') + '\n  mFrame=[0,0][200,200]']);
+  const pixels = Buffer.from('底层验证码 654321').toString('base64');
+  const screenshot = t.mock.method(f.device, 'privateScreenshot', async () => ({ signature: 'initial', format: 'png', base64: pixels }));
+  const { gateway } = pollingTablet(f, page);
+  const observed = await f.operate(), panel = await gateway.rpc('frame');
+  f.task({ action: 'progress', completed: 2, current: '已核实' });
+  const finished = await f.task({ action: 'finish', summary: '已打开日期选择' });
+  assert.equal(finished.phase, 'completed');
+  assert.ok(observed.details.nodes.some(n => n.text === '请选择日期'));
+  assert.deepEqual([observed.content.some(c => c.type === 'image'), panel.code, f.phone.task.finalFrame],
+    [false, 'FRAME_HIDDEN', undefined]);
+  assert.equal(screenshot.mock.callCount(), 0);
+  assert.ok(!JSON.stringify([observed, panel, finished, f.events]).includes(pixels));
+});
+
+test('半屏可点击图片只在像素中显示清空历史时，按图片引用也须交给用户', async t => {
+  const f = await fixture(t), page = textSnapshot('浏览记录', 'example.history');
+  const root = { ref: 'root', role: 'node', bounds: [0,0,200,200], flags: {} };
+  Object.assign(page.nodes[0], { parentRef: 'root', bounds: [0,0,200,100] });
+  // Only the app's drawing contains the action name. The accessibility node supplies no caption.
+  page.nodes.unshift(root);
+  page.nodes.push({ ref: 'art', parentRef: 'root', role: 'image', className: 'android.widget.ImageView',
+    bounds: [0,100,200,200], flags: { enabled: true, clickable: true }, actions: ['activate'] });
+  const { actions } = pollingTablet(f, page);
+  await f.observe(page);
+  await assert.rejects(f.operate({ action: 'act', snapshotId: page.snapshotId, confirmed: true,
+    mobileAction: { type: 'activate', ref: 'art' } }), /独占|暂停|自己/);
+  assert.deepEqual(actions, []);
+  assert.equal(f.phone.task.owner, 'waiting_user');
+  assert.equal(f.phone.task.intervention.reason, 'review');
+});
+
+test('浏览记录页的半屏原生 ImageButton 没有文字或描述时，引用和坐标都交给用户', async t => {
+  for (const action of [{ type: 'activate', ref: 'imageButton' }, { type: 'tap', x: 100, y: 150 }]) {
+    const f = await fixture(t), app = 'example.history', page = textSnapshot('浏览记录', app);
+    Object.assign(page.nodes[0], { parentRef: 'root', bounds: [0,0,200,100] });
+    page.nodes.unshift({ ref: 'root', role: 'node', className: 'android.widget.FrameLayout', bounds: [0,0,200,200], flags: {} });
+    page.nodes.push({ ref: 'imageButton', parentRef: 'root', role: 'button', className: 'android.widget.ImageButton',
+      text: null, contentDescription: null, bounds: [0,100,200,200], flags: { enabled: true, clickable: true }, actions: ['activate'] });
+    useWindows(f, () => [wmWindow('abc', app + '/.History', app, 'ty=BASE_APPLICATION') + '\n  mFrame=[0,0][200,200]']);
+    const { actions } = pollingTablet(f, page);
+    const seen = await f.operate();
+    assert.equal(seen.content.some(c => c.type === 'image'), false);
+    assert.ok(seen.details.nodes.some(n => n.ref === 'imageButton' && n.role === 'button'));
+    const protection = t.mock.method(f.phone, 'logProtection');
+    await assert.rejects(f.operate({ action: 'act', snapshotId: seen.details.snapshotId, confirmed: true, mobileAction: action }),
+      { clientCode: 'ACTION_REQUIRED' });
+    assert.equal(protection.mock.calls.at(-1).arguments[1].rule, 'opaque_region');
+    assert.equal(f.phone.task.owner, 'waiting_user');
+    assert.deepEqual(actions, []);
+  }
+});
+
+test('界面树保留原生空布局，半屏关闭层须有可核验的说明才能按引用激活', async t => {
+  const dismissId = 'example.inbox:id/touch_outside';
+  for (const label of [{}, { viewId: dismissId }, { viewId: dismissId, contentDescription: '关闭' }]) {
+    const f = await fixture(t), page = textSnapshot('选择日期', 'example.inbox');
+    const root = { ref: 'root', role: 'node', bounds: [0,0,200,200], flags: {} };
+    Object.assign(page.nodes[0], { parentRef: 'root', bounds: [0,100,200,200] });
+    page.nodes.unshift(root, { ...root, ref: 'layer', parentRef: 'root', bounds: [0,0,200,100],
+      ...label, className: 'android.widget.FrameLayout', flags: { enabled: true, clickable: true }, actions: ['activate'] });
+    const { actions } = pollingTablet(f, page);
+    const seen = await f.operate();
+    assert.ok(seen.details.nodes.some(n => n.text === '选择日期'));
+    const mobileAction = { type: 'activate', ref: 'layer' };
+    const step = f.operate({ action: 'act', snapshotId: seen.details.snapshotId, confirmed: true, mobileAction });
+    if (label.contentDescription) {
+      await step;
+      assert.deepEqual(actions, [{ nodeId: dedicated, ...mobileAction }]);
+    } else {
+      await assert.rejects(step, { clientCode: 'ACTION_REQUIRED' });
+      assert.deepEqual(actions, []);
+    }
+  }
 });
 
 test('设置覆盖旧活动时保留可核验的导航，未知应用覆盖设置时进入 overlay', async t => {
@@ -4236,7 +4646,11 @@ test('只向已确认的空输入框派发写入，非空时修改、清空和�
     };
     const work = f.operate({ action:'act', confirmed:true, snapshotId:s.snapshotId, mobileAction:action });
     if (allowed) { await work; assert.deepEqual(dispatched, [action]); }
-    else {
+    else if (action.type === 'tap') {
+      await assert.rejects(work, /元素引用/);
+      assert.equal(f.phone.task.owner, 'agent');
+      assert.deepEqual(dispatched, []);
+    } else {
       await assert.rejects(work, /独占画面|自己按「返回」/);
       assert.equal(f.phone.task.owner, 'waiting_user');
       assert.equal(f.phone.task.intervention.reason, 'review');

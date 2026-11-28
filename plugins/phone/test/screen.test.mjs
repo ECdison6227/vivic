@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inspectSnapshot, actionFinding, pressInstruction, redactScreenCodes, targetOf } from '../lib/screen.js';
+import { inspectSnapshot, actionFinding, needsInputCheck, pressInstruction, redactScreenCodes, snapshotCoverage, targetOf } from '../lib/screen.js';
 
 const node = (text, extra) => ({ text, ref: 'button', bounds: [0, 0, 80, 80], role: 'button',
   flags: { clickable: true, enabled: true }, actions: ['activate'], ...extra });
@@ -75,16 +75,78 @@ test('只提供桌面界面树时仍核验目标，支持无资源名的设置�
 });
 
 const activate = { type: 'activate', ref: 'button' }, tap = { type: 'tap', x: 2, y: 2 };
+const manualPageRule = (action, refRule) => action.type === 'tap' ? 'ambiguous_touch_area' : refRule;
 const label = (text, ref, parentRef) => node(text, { ref, parentRef, role: 'text', flags: {}, actions: [] });
+const controlsPage = (...nodes) => page({ ref: 'root', role: 'node', flags: {}, bounds: [0,0,400,800] },
+  ...nodes.map(n => ({ ...n, parentRef: n.parentRef ?? 'root' })));
 const field = (text, extra = {}) => node(text, { ref: 'field', role: 'text_field', bounds: [0,90,80,150],
   flags: { enabled: true, editable: true }, actions: ['set_text'], ...extra });
+
+test('四分之一屏的点击层须有层内可操作的子控件，静态文字不能证明覆盖', () => {
+  const root = { ...label(null, 'root'), bounds: [0,0,200,200] };
+  const layer = node('任意操作', { ref: 'layer', parentRef: 'root', bounds: [0,0,100,100] });
+  const wrapper = { ...label(null, 'wrapper', 'layer'), bounds: layer.bounds };
+  const child = label('可读内容', 'child', 'wrapper');
+  for (const extra of [[], [wrapper], [wrapper, { ...child, text: '  ' }], [wrapper, { ...child, bounds: [0,0,0,0] }],
+    [wrapper, { ...child, bounds: [0,100,100,180] }]]) {
+    assert.deepEqual(snapshotCoverage(page(root, layer, ...extra)).content, []);
+  }
+  const card = page(root, layer, wrapper, child);
+  assert.deepEqual(snapshotCoverage(card).content, []);
+  const control = node(null, { ref: 'control', parentRef: 'wrapper', bounds: [10,10,42,42] });
+  for (const unusable of [{ ...control, flags: { enabled: false, clickable: true } }, { ...control, bounds: [0,100,20,120] }])
+    assert.deepEqual(snapshotCoverage(page(...card.nodes, unusable)).content, []);
+  for (const usable of [control, { ...control, flags: { enabled: true, editable: true }, actions: ['set_text'] }])
+    assert.deepEqual(snapshotCoverage(page(...card.nodes, usable)).content, [child.bounds]);
+  const small = { ...layer, bounds: [0,0,100,99] };
+  assert.deepEqual(snapshotCoverage(page(root, small)).content, [small.bounds]);
+});
+
+test('小于四分之一屏的关闭遮罩也排除整棵子树，面板中的独立文字仍参与覆盖', () => {
+  const root = { ...label(null, 'root'), bounds: [0,0,200,200] };
+  const mask = node(null, { ref: 'mask', parentRef: 'root', bounds: [0,0,200,30] });
+  const wrapper = { ...label(null, 'wrapper', 'mask'), bounds: mask.bounds };
+  const caption = { ...label('返回', 'back', 'wrapper'), bounds: mask.bounds };
+  const detail = { ...label('日期', 'detail', 'wrapper'), bounds: mask.bounds };
+  const panel = { ...label('选择日期', 'panel', 'root'), bounds: [0,30,200,200] };
+  assert.deepEqual(snapshotCoverage(page(root, mask, wrapper, caption, detail, panel)).content, [panel.bounds]);
+  mask.viewId = 'app:id/touch_outside';
+  assert.deepEqual(snapshotCoverage(page(root, mask, wrapper, detail, panel)).content, [panel.bounds]);
+});
+
+test('整屏截图和界面树都不能授权激活只有不可见标签的大图', () => {
+  const root = { ...label(null, 'root'), bounds: [0,0,200,200] };
+  const picture = node(null, { parentRef: 'root', role: 'image', bounds: [0,0,200,100] });
+  const clipped = { ...label('说明', 'caption', picture.ref), bounds: [0,0,0,0] };
+  for (const semanticOnly of [false, true]) {
+    assert.equal(actionFinding(activate, page(root, picture, clipped), semanticOnly)?.rule, 'opaque_region');
+  }
+  const button = node(null, { parentRef: 'root', bounds: [0,0,100,100] });
+  for (const action of [activate, tap]) {
+    assert.equal(actionFinding(action, page(root, button))?.rule, 'opaque_region');
+    assert.equal(actionFinding(action, page(root, { ...button, bounds: [0,0,100,99] })), undefined);
+    assert.equal(actionFinding(action, page(root, { ...button, contentDescription: '浏览记录' })), undefined);
+    assert.equal(actionFinding(action, page(root, button, label('浏览记录', 'caption', button.ref))), undefined);
+  }
+});
+
+test('只有无障碍描述的大图卡片即使带独立按钮也交给用户；清空类文字按删除处理', () => {
+  const root = { ...label(null, 'root'), bounds: [0,0,200,200] };
+  const card = node(null, { ref: 'card', parentRef: 'root', role: 'image', contentDescription: '浏览记录', bounds: [0,0,200,100] });
+  const help = node('帮助', { ref: 'help', parentRef: 'card', bounds: [150,0,200,40] });
+  assert.equal(actionFinding({ type: 'activate', ref: 'card' }, page(root, card, help))?.rule, 'opaque_region');
+  const clear = node('清空历史', { ref: 'clear', parentRef: 'root', bounds: [0,150,80,190] });
+  assert.equal(actionFinding({ type: 'activate', ref: 'clear' }, page(root, clear))?.rule, 'manual_button');
+});
 
 test('介入提示只引用规范化后完整一致的白名单按钮文案', () => {
   const button = (s, action = activate) => pressInstruction(action, s, actionFinding(action, s)).prompt;
   for (const name of ['发送', '确认发送', '付款', '确认付款', '立即支付', '支付', '提交', '确认提交', '删除', '确认删除',
     '下单', '提交订单', '确认', 'Send', 'Pay', 'Submit', 'Delete', 'Confirm'])
     assert.equal(button(page(node(name))), '请你自己按『' + name + '』');
-  assert.equal(button(page(node(null, { contentDescription: '  Ｐａｙ   Ｎｏｗ  ' })), tap), '请你自己按『Pay Now』');
+  const pay = page(node(null, { contentDescription: '  Ｐａｙ   Ｎｏｗ  ' }));
+  assert.equal(button(pay), '请你自己按『Pay Now』');
+  assert.equal(actionFinding(tap, pay).rule, 'ambiguous_touch_area');
   const clippedLabel = { ...label('发送', 'caption', 'button'), bounds: [0, 0, 0, 0] };
   assert.equal(button(page(node(null, { viewId: 'mail:id/send' }), clippedLabel), tap), '请打开画面，亲自完成最后一步');
   assert.equal(button(page(node(''), label('继续', 'title', 'button'), field('保密草稿'))), '请你自己按『继续』');
@@ -110,7 +172,7 @@ test('语义激活选最近可点击祖先，裁剪的文字仍参与按钮与�
   const row = node(null, { ref:'row', parentRef:'button' });
   const title = { ...label('关于平板电脑','n93','layout'), bounds:[192,2545,592,1536] };
   const layout = { ...label(null,'layout','row'), role:'node' };
-  const s = page(node('外层'), row, layout, title);
+  const s = page(node('外层', { bounds: [0,0,800,1600] }), row, layout, title);
   const action = { type:'activate', ref:'n93' };
   assert.equal(targetOf(action,s), row);
   assert.equal(actionFinding(action,s), undefined);
@@ -128,7 +190,7 @@ test('语义激活选最近可点击祖先，裁剪的文字仍参与按钮与�
   s.nodes[0].role = 'dialog';
   s.nodes.push({ ...label('总计 ¥ 12.00','price','button'),bounds:[192,2555,592,1536] });
   assert.equal(actionFinding(action,s).rule, 'manual_dialog');
-  assert.equal(actionFinding({ type:'tap', x:193, y:2546 },s).rule, 'ambiguous_or_disabled_target');
+  assert.equal(actionFinding({ type:'tap', x:193, y:2546 },s).rule, 'ambiguous_touch_area');
 });
 
 test('禁用的行、断链、循环、重名或过期的引用均不派发，其他动作不借用祖先', () => {
@@ -142,15 +204,15 @@ test('禁用的行、断链、循环、重名或过期的引用均不派发，�
   assert.equal(actionFinding({ type:'set_text',ref:'n93' },page(node('行'),title)).rule, 'ambiguous_or_disabled_target');
 });
 
-test('判断当前按钮及其文字子节点，普通页面其他操作不影响导航', () => {
+test('引用只核验所属按钮及文字子节点，坐标点按核验整页', () => {
   for (const word of ['付款','支付','购买','下单','提交订单','确认支付','转账','发送消息','发送邮件','发表评论','提交表单',
     'Send','Pay','Buy','Place order','Submit','Post','删除','清除','重置','卸载','恢复出厂','注销','格式化','停用',
     'Delete','Clear','Erase','Reset','Uninstall','Remove','Factory reset','Sign out','Deactivate']) {
     for (const action of [tap, activate]) {
-      assert.equal(actionFinding(action, page(node('', { contentDescription: word }))).rule, 'manual_button', word);
-      assert.equal(actionFinding(action, page(node(''), label(word, 'title', 'button'))).rule, 'manual_button', word);
+      assert.equal(actionFinding(action, page(node('', { contentDescription: word }))).rule, manualPageRule(action, 'manual_button'), word);
+      assert.equal(actionFinding(action, page(node(''), label(word, 'title', 'button'))).rule, manualPageRule(action, 'manual_button'), word);
       const setting = page(node('关于平板'), node(word, { ref: 'sibling', bounds: [0, 90, 100, 120] }));
-      assert.equal(actionFinding(action, setting), undefined, word);
+      assert.equal(actionFinding(action, setting)?.rule, manualPageRule(action, undefined), word);
     }
   }
   assert.equal(actionFinding(activate, page(node('展开'), node('删除', { parentRef: 'button', ref:'delete' }))), undefined);
@@ -163,28 +225,99 @@ test('独立控件或所属图标的危险资源名触发人工，包名和其�
   for (const id of ['delete','trash','remove','send','submit','pay','ic_trash_can','trashcan','actionSendMessage','FABSendMessage','btn-confirm-payment','btndelete','ibsend','ivtrash']) {
     for (const s of [page(node(null,{ viewId:'notes.app:id/' + id })), page(node(null),icon(id))]) {
       for (const action of [tap,activate]) {
-        assert.equal(actionFinding(action,s)?.rule,'manual_button',id);
+        assert.equal(actionFinding(action,s)?.rule,manualPageRule(action, 'manual_button'),id);
         assert.match(pressInstruction(action,s).current, /自己按画面提示完成/);
       }
     }
   }
   for (const id of ['back','navigate_up','arrow_back','open_settings','about_tablet']) {
-    const s = page(node(null,{ viewId:'com.delete.pay:id/' + id }),node(null,{ ref:'separate',parentRef:'button',
+    const s = controlsPage(node(null,{ viewId:'com.delete.pay:id/' + id }),node(null,{ ref:'separate',
       bounds:[90,0,160,80],viewId:'notes.app:id/delete' }));
-    for (const action of [tap,activate]) assert.equal(actionFinding(action,s),undefined,id);
+    for (const action of [tap,activate]) assert.equal(actionFinding(action,s)?.rule,manualPageRule(action, undefined),id);
   }
   const dialog = page({ ...label(null,'sheet'),role:'dialog' },node('取消',{ parentRef:'sheet' }),
     node(null,{ parentRef:'sheet',ref:'confirm',viewId:'store:id/pay',bounds:[90,0,160,80] }));
   assert.equal(actionFinding(activate,dialog)?.rule,'manual_dialog');
 });
 
-test('风险弹窗只限制其范围内的点击，金额和危险文字可来自同一弹窗中的其他节点', () => {
+test('无文字删除标识交给用户，open_trash 只打开废纸篓', () => {
+  for (const action of [activate, tap]) {
+    for (const id of ['delete', 'btn_delete', 'ic_delete', 'open_trash_and_delete']) {
+      const s = page(node(null, { viewId: 'com.x:id/' + id }));
+      assert.equal(actionFinding(action, s)?.rule, manualPageRule(action, 'manual_button'), id);
+      const clipped = { ...label(null, 'icon', 'button'), role: 'image', viewId: 'com.x:id/' + id, bounds: [0,0,0,0] };
+      assert.equal(actionFinding(action, page(node(null), clipped))?.rule, manualPageRule(action, 'manual_button'), id);
+    }
+    const open = node(null, { viewId: 'com.x:id/open_trash' });
+    assert.equal(actionFinding(action, controlsPage(open)), undefined);
+    assert.equal(actionFinding(action, controlsPage(open), false, true), undefined);
+    assert.equal(actionFinding(action, controlsPage({ ...open, contentDescription: 'Open trash' })), undefined);
+    assert.equal(actionFinding(action, controlsPage({ ...open, contentDescription: 'Delete' }))?.rule, manualPageRule(action, 'manual_button'));
+    assert.equal(actionFinding(action, controlsPage(open, label('删除', 'title', 'button')))?.rule, manualPageRule(action, 'manual_button'));
+  }
+});
+
+test('删除按钮尺寸和距离均不改变整页坐标限制，普通按钮仍可按引用激活', () => {
+  for (const scale of [1, 2, 3]) {
+    for (const size of [16, 48, 80]) {
+      const bounds = [100, 100, 100 + size, 100 + size];
+      const s = page(node('笔记', { bounds: [0,0,300 * scale,300 * scale] }), node('删除', {
+        ref: 'delete', bounds: bounds.map(v => v * scale),
+      }));
+      const [l, t, r, b] = bounds;
+      for (const [x,y] of [[l - 4, t + 5], [l - 30, t + 5], [r + 30, t + 5],
+        [l + 5, t - 30], [l + 5, b + 30]]) {
+        const action = { type: 'tap', x: x * scale, y: y * scale };
+        assert.equal(actionFinding(action, s)?.rule, 'ambiguous_touch_area',
+          JSON.stringify({ size, scale, x, y }));
+      }
+      assert.equal(actionFinding(activate, s), undefined);
+      assert.equal(actionFinding({ type: 'tap', x: 4 * scale, y: 4 * scale }, s)?.rule, 'ambiguous_touch_area');
+    }
+  }
+});
+
+test('独立危险图标即使没有可点击父引用也限制整页，已裁剪的独立图标不限制其他控件', () => {
+  for (const id of ['ic_delete', 'ic_send']) {
+    const icon = { ...label(null, 'icon'), role: 'image', viewId: 'app:id/' + id, bounds: [200,0,210,10] };
+    const s = page(node('打开'), icon);
+    assert.equal(actionFinding(tap, s)?.rule, 'ambiguous_touch_area');
+    assert.equal(actionFinding(activate, s), undefined);
+    icon.bounds = [0,0,0,0];
+    assert.equal(actionFinding(tap, s), undefined);
+  }
+});
+
+test('结账页的无标签子按钮使整页拒绝坐标，查看账单的引用仍可用', () => {
+  const s = { ...page(node('查看账单', { bounds: [0,0,400,100] }),
+    node(null, { ref: 'payment', parentRef: 'button', bounds: [280,40,300,60] })), windowTitle: 'Checkout' };
+  const risk = { type: 'activate', ref: 'payment' };
+  assert.equal(actionFinding(risk, s).rule, 'unlabeled_transaction_action');
+  assert.equal(actionFinding({ type: 'tap', x: 270, y: 50 }, s)?.rule, 'ambiguous_touch_area');
+  assert.equal(actionFinding({ type: 'tap', x: 5, y: 50 }, s)?.rule, 'ambiguous_touch_area');
+  assert.equal(actionFinding(activate, s), undefined);
+});
+
+test('草稿页的返回和关闭图标在初查、派发前复查和交接提示中一致', () => {
+  for (const [id, name] of [['ic_back', '关闭'], ['btn_close', 'Close'], ['navigate_up', null]]) {
+    const s = page(node(null), { ...label(name, 'icon', 'button'), viewId: 'com.x:id/' + id }, field('原文'));
+    for (const action of [activate, tap]) {
+      assert.ok(needsInputCheck(action, s));
+      const finding = actionFinding(action, s);
+      assert.equal(finding?.rule, manualPageRule(action, 'back_with_existing_text'));
+      if (action.type === 'activate') assert.match(pressInstruction(action, s, finding).prompt, /草稿/);
+      else assert.match(finding.message, /元素引用/);
+    }
+  }
+});
+
+test('风险弹窗按范围核验引用并拒绝整页坐标，金额和危险文字可来自弹窗其他节点', () => {
   for (const marker of [{ role: 'dialog' }, { viewId: 'android:id/parentPanel' }, { viewId: 'app:id/design_bottom_sheet' }]) {
     for (const warning of ['是否删除？', '发送邮件', '¥ 39.90', '39.90 元', '合计：39.90']) {
       const s = page(label('页面', 'root'), node('日历', { ref:'outside', parentRef:'root', bounds:[0,90,80,160] }),
         { ...label(null, 'modal', 'root'), ...marker }, label(warning, 'warning', 'modal'),
         label(null, 'buttons', 'modal'), node('详情', { parentRef:'buttons' }));
-      for (const action of [tap, activate]) assert.equal(actionFinding(action, s).rule, 'manual_dialog', warning);
+      for (const action of [tap, activate]) assert.equal(actionFinding(action, s).rule, manualPageRule(action, 'manual_dialog'), warning);
       assert.equal(actionFinding({ type: 'activate', ref: 'outside' }, s), undefined);
       s.nodes[3].text = '请选择日期';
       assert.equal(actionFinding(activate, s), undefined);
@@ -205,14 +338,14 @@ test('填写过的表单主按钮转人工，空表单与有草稿的普通导�
   for (const button of [node('保存'), node(null, { viewId:'app:id/primaryButton' }),
     node('', { contentDescription:'Done' }), node('下一步')]) {
     for (const action of [activate, tap]) {
-      assert.equal(actionFinding(action, page(button, field('草稿'))).rule, 'filled_form_primary');
-      assert.equal(actionFinding(action, page(button, field(''))), undefined);
+      assert.equal(actionFinding(action, controlsPage(button, field('草稿'))).rule, manualPageRule(action, 'filled_form_primary'));
+      assert.equal(actionFinding(action, controlsPage(button, field(''))), undefined);
     }
   }
-  assert.equal(actionFinding(activate, page(node(''), label('确定', 'caption', 'button'), field('草稿'))).rule, 'filled_form_primary');
-  assert.equal(actionFinding(activate, page(node('展开'), field('草稿'))), undefined);
-  assert.equal(actionFinding(activate, page(node('继续', { viewId:'app:id/secondary_button' }), field('草稿'))).rule, 'unclear_draft_action');
-  assert.equal(actionFinding(activate, page(node('联系人', { role:'tab' }), field('草稿'))), undefined);
+  assert.equal(actionFinding(activate, controlsPage(node(''), label('确定', 'caption', 'button'), field('草稿'))).rule, 'filled_form_primary');
+  assert.equal(actionFinding(activate, controlsPage(node('展开'), field('草稿'))), undefined);
+  assert.equal(actionFinding(activate, controlsPage(node('继续', { viewId:'app:id/secondary_button' }), field('草稿'))).rule, 'unclear_draft_action');
+  assert.equal(actionFinding(activate, controlsPage(node('联系人', { role:'tab' }), field('草稿'))), undefined);
 });
 
 test('聊天草稿旁的空白、箭头或不明按钮须交接，空输入框和普通设置页可导航', () => {
@@ -220,28 +353,28 @@ test('聊天草稿旁的空白、箭头或不明按钮须交接，空输入框�
   for (const action of [activate,tap]) {
     for (const button of [node(null,arrow),node('→',arrow),node('',{ ...arrow,contentDescription:'按钮' })]) {
       for (const draft of [field('未发送的草稿'),field('草稿',{ bounds:[0,0,0,0] })]) {
-        assert.equal(actionFinding(action,page(button,label('联系人','contact'),draft)).rule,'unclear_draft_action');
+        assert.equal(actionFinding(action,controlsPage(button,label('联系人','contact'),draft)).rule,manualPageRule(action, 'unclear_draft_action'));
       }
-      assert.equal(actionFinding(action,page(button,field(''))),undefined);
+      assert.equal(actionFinding(action,controlsPage(button,field(''))),undefined);
     }
-    const settings = { ...page(node(null,{ viewId:'com.android.settings:id/nav_back' }),label('关于平板电脑','title')),package:'com.android.settings' };
+    const settings = { ...controlsPage(node(null,{ viewId:'com.android.settings:id/nav_back' }),label('关于平板电脑','title')),package:'com.android.settings' };
     assert.equal(actionFinding(action,settings),undefined);
   }
 });
 
 test('没有草稿时，普通无文字按钮可导航，结账、支付或发送上下文仍转人工', () => {
-  for (const s of [page(node(null), label('¥', 'symbol'), label('99.00','price')),
-    page(node(''), label('收件人：','to')), page(node(''), field('', { viewId:'app:id/recipientChips' })),
-    page(node(null), field('', { contentDescription:'付款金额' })), { ...page(node('')), windowTitle:'9.99 €' },
-    { ...page(node('')), windowTitle:'Checkout' }, page(node(''), { ...label('撰写邮件','title'), viewId:'app:id/toolbar_title' })]) {
+  for (const s of [controlsPage(node(null), label('¥', 'symbol'), label('99.00','price')),
+    controlsPage(node(''), label('收件人：','to')), controlsPage(node(''), field('', { viewId:'app:id/recipientChips' })),
+    controlsPage(node(null), field('', { contentDescription:'付款金额' })), { ...controlsPage(node('')), windowTitle:'9.99 €' },
+    { ...controlsPage(node('')), windowTitle:'Checkout' }, controlsPage(node(''), { ...label('撰写邮件','title'), viewId:'app:id/toolbar_title' })]) {
     for (const action of [activate, tap]) {
-      assert.equal(actionFinding(action, s).rule, 'unlabeled_transaction_action');
+      assert.equal(actionFinding(action, s).rule, manualPageRule(action, 'unlabeled_transaction_action'));
       const labeled = { ...s, nodes:[...s.nodes, label('菜单','caption','button')] };
       assert.equal(actionFinding(action, labeled), undefined);
     }
   }
   for (const text of ['', '继续', '关于平板', '网络和互联网', '菜单', '展开', '上一层']) {
-    const ordinary = page(node(text), label('普通页面', 'heading'));
+    const ordinary = controlsPage(node(text), label('普通页面', 'heading'));
     assert.equal(actionFinding(activate, ordinary), undefined);
     assert.equal(actionFinding(tap, ordinary), undefined);
   }
@@ -291,6 +424,22 @@ test('独立凭据标签与任意非空值可出现在同一行、多行或不�
   for (const empty of [key,{ ...key,text:'Password:   \n ' }]) assert.ok(inspectSnapshot(page(empty)).snapshot);
 });
 
+test('可点击凭据行先核对同一行的中英文标签和多词密码', () => {
+  const list = { ...label(null, 'list'), role: 'list' };
+  for (const [key, value] of [['密码', '春晨 山谷 灯火'], ['Password', 'river dusk silver leaf'], ['密码', 'Google']]) {
+    const title = { ...label(key, 'title', 'button'), viewId: 'android:id/title' };
+    const summary = { ...label(null, 'value', 'wrapper'), contentDescription: value };
+    for (const row of [node(null, { parentRef: 'list' }),
+      { ...label(null, 'button', 'list'), role: 'list_item' }]) {
+      const s = page(list, row, title, label(null, 'wrapper', 'button'), summary);
+      const result = inspectSnapshot(s);
+      assert.equal(result.sensitive, 'password');
+      assert.equal(result.snapshot, undefined);
+      assert.ok(!JSON.stringify(result).includes(value));
+    }
+  }
+});
+
 test('凭据关键词出现在导航标题、说明中时可正常观察', () => {
   for (const text of ['密码、通行密钥和帐号', '有关登录和自动填充的建议', 'Password settings',
     'Learn how to change your password: SpringMorning!', '按此重置密码：SpringMorning!', '密码管理',
@@ -298,7 +447,7 @@ test('凭据关键词出现在导航标题、说明中时可正常观察', () =>
     assert.ok(inspectSnapshot(page(label(text, 'text'))).snapshot, text);
   }
   const list = { ...label(null, 'list'), role:'list' }, row = node(null, { parentRef:'list' });
-  const other = label('Google', 'next', 'button');
+  const other = node('Google', { ref:'next', parentRef:'list' });
   for (const title of [node('密码'), node('Password', { role:'menu_item' }),
     label('密码', 'title', 'button'), { ...label('密码：Google', 'title', 'button'), viewId:'android:id/title' }]) {
     const s = page(list, ...(title.ref === 'button' ? [] : [row]), title, other);

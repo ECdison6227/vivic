@@ -41,6 +41,11 @@ test('后台 SDK 连接固定本网关及 TLS，分别限制启用、单步确�
       return { accepted: true };
     });
     await assert.rejects(rpc('node.pair.approve', {}, signal, false), /未获准/);
+    for (const method of ['device.pair.list', 'device.token.revoke']) {
+      await assert.rejects(rpc(method, {}, signal, false), /未获准/);
+      await rpc(method, {}, signal, true);
+      assert.deepEqual(calls.pop(), [method, ['operator.admin','operator.pairing']]);
+    }
     await assert.rejects(rpc('node.invoke', { command: 'system.run' }, signal, true), /未获准/);
     await assert.rejects(rpc('config.set', {}, signal, true), /未获准/);
     for (const [method,params,first] of [['chat.send',{},false],['node.invoke',{ command: 'mobile.ui.act' },false],['device.pair.setupCode',{},true]]) {

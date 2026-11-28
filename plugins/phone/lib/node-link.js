@@ -107,6 +107,17 @@ export function relayNodeLink(guest, upstream, admit, device) {
           const bound = device.nodeId ?? device.enrollment?.record.nodeId;
           if (bound ? bound !== proof.nodeId : !proof.ticket || device.linkTicket !== proof.ticket ||
               proof.ticket.expiresAtMs <= Date.now()) return close();
+          // Stock Android only retires its one-use setup code after storing both
+          // role slots. Never deliver the extra bearer, even if enrollment is interrupted.
+          const auth = frame.payload.auth;
+          if (auth.deviceTokens !== undefined) {
+            if (!Array.isArray(auth.deviceTokens) || auth.deviceTokens.some(t => t?.role !== 'operator')) return close();
+            for (const handoff of auth.deviceTokens) {
+              handoff.deviceToken = 'disabled-by-vivic-phone';
+              handoff.scopes = [];
+            }
+            data = JSON.stringify(frame);
+          }
           authenticated = true;
           clearTimeout(timeout);
         }

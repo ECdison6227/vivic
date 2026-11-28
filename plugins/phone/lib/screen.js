@@ -116,9 +116,29 @@ function shortPasscodeIn(line) {
     raw !== after && /^\S{1,16}$/u.test(after.trim());
 }
 
+function* credentialRows(node, byRef) {
+  const seen = new Set();
+  for (let n = node; n && !seen.has(n.ref) && !/^(?:list|menu)$/iu.test(n.role); n = byRef.get(n.parentRef)) {
+    seen.add(n.ref);
+    if (clickable(n) || itemRole.test(n.role)) yield n.ref;
+    if (itemRole.test(n.role)) break;
+  }
+}
+
 function credentialFinding(labels, byRef, app) {
   for (const [i, label] of labels.entries()) {
-    if (!passwordLabel.test(label.value) || navigationCaption(label, byRef, app)) continue;
+    if (!passwordLabel.test(label.value)) continue;
+    const field = label.value.trim();
+    if (label.node && credentialLabel.exec(field)?.[0] === field) {
+      const rows = new Set(credentialRows(label.node, byRef));
+      if (rows.size) for (const other of labels) {
+        if (!other.node || other.node === label.node && other.value.trim() === field) continue;
+        if (!credentialRows(other.node, byRef).some(ref => rows.has(ref))) continue;
+        const reason = credentialReason(field, other.value);
+        if (reason) return { reason, label };
+      }
+    }
+    if (navigationCaption(label, byRef, app)) continue;
     const lines = label.value.trim().split(/\r?\n/);
     for (const [index, raw] of lines.entries()) {
       const line = raw.trim();
@@ -131,7 +151,6 @@ function credentialFinding(labels, byRef, app) {
     }
     // A bare field label must be its own node. An adjacent caption on a
     // navigation button or a window title does not label the next view's value.
-    const field = label.value.trim();
     if (!label.node || credentialLabel.exec(field)?.[0] !== field ||
         !field.endsWith(':') && (label.node.flags.clickable || label.node.actions?.includes('activate'))) continue;
     const b = label.node.bounds;
@@ -283,7 +302,7 @@ export function redactScreenCodes(message) {
     output = output.slice(0, match.index) + '[已隐藏]' + output.slice(match.index + match[0].length);
   return output;
 }
-const destructive = /删除|清除|重置|卸载|恢复出厂(?:设置)?|注销|格式化|停用|(?<![a-z])(?:delet(?:e|ing)|trash(?:can)?\b|clear|eras(?:e|ing)|reset|uninstall|remov(?:e|ing)|factory(?: reset)?|sign\s*out|log\s*out|deactivat(?:e|ing)|format|disable)/iu;
+const destructive = /删除|清除|清空|重置|卸载|恢复出厂(?:设置)?|注销|格式化|停用|(?<![a-z])(?:delet(?:e|ing)|trash(?:can)?\b|clear|eras(?:e|ing)|reset|uninstall|remov(?:e|ing)|factory(?: reset)?|sign\s*out|log\s*out|deactivat(?:e|ing)|format|disable)/iu;
 const submission = /(?:立即|确认)?(?:支付|付款|购买|下单|订购|转[账帐]|发送(?:消息|邮件|评论)?|发布(?:消息|评论)?|发表评论|提交(?:订单|表单|申请|评论)?)|确认订单|分享|发帖|评论|寄出|\b(?:confirm payment|pay(?: now)?|payment|buy(?: now)?|purchase|checkout|check out|place (?:an? |the )?order|order now|transfer|subscribe|send(?: (?:message|email))?|submit(?: (?:order|form))?|publish|post(?: comment)?|comment|share)\b/iu;
 const normalizedLabel = value => (value || '').normalize('NFKC').replace(/([a-z])([A-Z])/gu, '$1 $2').replace(/[_-]/gu, ' ').trim();
 function manualVerb(value) {
@@ -291,10 +310,15 @@ function manualVerb(value) {
   return destructive.exec(label) ?? submission.exec(label);
 }
 const navigation = /^(?:设置|返回|主页|菜单|打开菜单|更多选项|上一页|下一页|搜索|展开|折叠|收起|settings|back|home|menu|open menu|more options|previous page|next page|search|expand|collapse)$/iu;
+const area = n => Math.max(0, n.bounds[2] - n.bounds[0]) * Math.max(0, n.bounds[3] - n.bounds[1]);
+export const contains = (outer, inner) => outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3];
 const visible = n => n.bounds[2] > n.bounds[0] && n.bounds[3] > n.bounds[1];
-const nodeLabels = n => [n.text, n.contentDescription, n.viewId?.split('/').at(-1)];
 const clickable = n => n.flags.clickable || n.actions?.includes('activate');
 const actionable = n => n.flags.enabled && clickable(n);
+function tapInBounds({ x, y }, [left, top, right, bottom]) {
+  return x >= left && x < right && y >= top && y < bottom;
+}
+
 export function targetOf(action, s) {
   if (action.type === 'activate') {
     // Android retains references for text and clickable nodes even when their bounds are clipped.
@@ -313,7 +337,7 @@ export function targetOf(action, s) {
     return;
   }
   const matches = s.nodes.filter(n => visible(n) && (action.type === 'tap' ?
-    actionable(n) && n.bounds[0] <= action.x && action.x < n.bounds[2] && n.bounds[1] <= action.y && action.y < n.bounds[3] :
+    actionable(n) && tapInBounds(action, n.bounds) :
     n.ref === action.ref));
   if (matches.length === 1) return matches[0];
 }
@@ -440,7 +464,6 @@ export function inspectSnapshot(s, verifiedTutorial = false) {
   if (embedded) return block('review', 'unverified_embedded_content', embedded);
 
   // Android emits parents first. A launcher layout may have no text of its own, or only a content description.
-  const area = n => Math.max(0, n.bounds[2] - n.bounds[0]) * Math.max(0, n.bounds[3] - n.bounds[1]);
   const largest = Math.max(...nodes.map(area));
   for (const n of nodes.toReversed()) {
     if (n.text?.trim() || n.contentDescription?.trim()) labeled.add(n.ref);
@@ -450,20 +473,27 @@ export function inspectSnapshot(s, verifiedTutorial = false) {
     }
   }
   if (!labeled.size) return withhold('review', 'unlabeled_tree');
-  const opaque = nodes.find(n => /(?:SurfaceView|TextureView)$/i.test(n.role || '') || !hasLabeledChild.has(n.ref) &&
-    (n.role === 'web_view' || ['node','image'].includes(n.role) && !n.text?.trim() && area(n) > 0 && area(n) >= largest / 4));
+  const unreadable = s.nodes.filter(n => /(?:SurfaceView|TextureView)$/i.test(n.role || '') || !hasLabeledChild.has(n.ref) &&
+    (n.role === 'web_view' || largeUnlabeledDrawing(n, largest)));
   const snapshot = { snapshotId: s.snapshotId, package: app, windowTitle, nodes };
-  if (opaque) {
-    if (!desktop && !tutorial) return block('review', 'opaque_region', opaque);
-    // A wallpaper or launcher layer has no accessible descendants. Its pixels are unverifiable,
-    // but it does not invalidate the checked semantic labels and references on the rest of the desktop.
-    return { app, snapshot, tutorial, semanticOnly: true, diagnostic: diagnostic('opaque_region', opaque) };
+  if (unreadable.length) {
+    // A dismiss layer can keep the checked tree usable. Any other unreadable app content still requires review.
+    const opaque = unreadable.find(n => {
+      if (!['node','image'].includes(n.role)) return true;
+      if (dismissLayer(n)) return false;
+      // An empty native touch layout may coexist with readable content. Its
+      // own reference still needs review unless the tree identifies a dismiss action.
+      return !(n.role === 'node' && ['android.view.View','android.widget.FrameLayout'].includes(n.className) &&
+        clickable(n) && !captions(n).length && contains(nodes[0].bounds, n.bounds));
+    });
+    if (opaque && !desktop && !tutorial) return block('review', 'opaque_region', opaque);
+    return { app, snapshot, tutorial, semanticOnly: true, diagnostic: diagnostic('opaque_region', opaque ?? unreadable[0]) };
   }
   if (hiddenIdentifier) return { app, snapshot, tutorial, semanticOnly: true, diagnostic: hiddenIdentifier };
   return { app, snapshot, tutorial };
 }
 
-const backLabel = /^(?:返回(?:上一级|上一页)?|向上导航|上一页|back|go back|navigate up|up|previous page|nav back|arrow back|home as up)$/iu;
+const backLabel = /^(?:返回(?:上一级|上一页)?|关闭|向上导航|上一页|back|close|go back|navigate up|up|previous page|nav back|arrow back|home as up)$/iu;
 const hasExistingText = node => node.text !== null && node.text !== '';
 const isInput = n => n.flags.editable || n.role === 'text_field' || n.actions?.includes('set_text');
 const activeInput = n => (visible(n) || n.flags.focused) && isInput(n);
@@ -471,8 +501,21 @@ const filledField = s => s.nodes.find(n => activeInput(n) && hasExistingText(n))
 
 const captions = n => [n.text, n.contentDescription].filter(v => v?.trim());
 // Resource names glue a widget prefix onto the verb (btndelete, ibSend, iv_trash).
-const resource = n => normalizedLabel(n.viewId?.split('/').at(-1)?.replace(/([A-Z])([A-Z][a-z])/gu, '$1 $2')
-  .replace(/^(btn|button|ib|iv|img|icon|ic|action|fab|menu)(?=[a-z])/iu, '$1 '));
+const widgetPrefix = /^(?:btn|button|ib|iv|img|icon|ic|action|fab|menu)/iu;
+function resource(n) {
+  const id = normalizedLabel(n.viewId?.split('/').at(-1)?.replace(/([A-Z])([A-Z][a-z])/gu, '$1 $2'));
+  const prefix = widgetPrefix.exec(id)?.[0];
+  // Keep standard Android IDs such as button1 intact.
+  return prefix && /^[a-z]/iu.test(id.slice(prefix.length)) ? prefix + ' ' + id.slice(prefix.length) : id;
+}
+function manualControl(n, readCaption = true, matches = manualVerb) {
+  const id = resource(n);
+  const opensTrash = /^open trash$/iu.test(id.replace(widgetPrefix, '').trimStart());
+  return !opensTrash && matches(id) || readCaption && captions(n).some(value =>
+    !(opensTrash && /^open trash$/iu.test(normalizedLabel(value))) && matches(value));
+}
+const destructiveVerb = value => destructive.test(normalizedLabel(value));
+const destructiveControl = n => manualControl(n, true, destructiveVerb);
 
 // The Android collector emits parents before children. Text on a non-clickable
 // child labels a composite button; a nested clickable control has its own action.
@@ -497,14 +540,76 @@ const transaction = /结[账帐]|收银|支付|付款|转[账帐]|确认订单|�
 const primaryCaption = /^(?:确定|确认|完成|保存|继续|下一步|应用|好|好的|ok|yes|confirm|done|save|continue|next|finish|apply|proceed)$/iu;
 const primaryId = /\b(?:primary|positive|submit|confirm|save|done|finish|cta|button1)\b/iu;
 
+function modalContainer(n) {
+  return modal.test(normalizedLabel(n.role)) || modalContainerId.test(resource(n)) ||
+    !actionable(n) && captions(n).some(v => /^(?:dialog|bottom sheet|对话框|底部弹窗)$/iu.test(v));
+}
+
+function wholeDialogTree(s, hasContainer, semantic) {
+  return s.windowTitle !== s.package && modal.test(normalizedLabel(s.windowTitle)) ||
+    !hasContainer && s.nodes.some(n => (semantic || visible(n)) && /^android:id\/(?:alertTitle|buttonPanel|button[123])$/.test(n.viewId));
+}
+
+function dismissLayer(n) {
+  return /\b(?:scrim|touch outside|outside touch|dim(?:med|ming)?|backdrop|dismiss|mask)\b/iu.test(resource(n)) ||
+    captions(n).some(label => /关闭|收起|取消|遮罩|蒙层|空白处|^(?:背景|background)$|\b(?:close|dismiss|cancel|scrim|backdrop|(?:tap|touch|click) outside)\b/iu.test(label.trim()));
+}
+
+function largeUnlabeledDrawing(n, largest) {
+  return ['node','image'].includes(n.role) && !n.text?.trim() && visible(n) && area(n) >= largest / 4;
+}
+
+function dismissSubtreeRefs(nodes) {
+  const excluded = new Set(), dismissLabels = new Set();
+  // A static caption may be nested inside the actual clickable dismiss surface.
+  // Stop at that receiver: the panel next to it still has independently readable content.
+  for (const n of nodes.toReversed()) {
+    if (dismissLayer(n)) excluded.add(n.ref);
+    if (!excluded.has(n.ref) && !backButton(n) && !dismissLabels.has(n.ref)) continue;
+    if (clickable(n)) excluded.add(n.ref);
+    else if (n.parentRef) dismissLabels.add(n.parentRef);
+  }
+  for (const n of nodes) if (excluded.has(n.parentRef)) excluded.add(n.ref);
+  return excluded;
+}
+
+// Keep only geometry with cached frames so source checks can repeat the same coverage test.
+export function snapshotCoverage(snapshot) {
+  if (!snapshot) return;
+  const [root, ...children] = snapshot.nodes;
+  const coverage = { root: root.bounds };
+  const excluded = dismissSubtreeRefs(snapshot.nodes);
+  const hasContent = n => !excluded.has(n.ref) && n.text?.trim();
+  const parents = new Set(children.map(n => n.parentRef));
+  const byRef = new Map(snapshot.nodes.map(n => [n.ref, n]));
+  const contentParents = new Set(), controlParents = new Set();
+  for (const n of children.toReversed()) {
+    const parent = byRef.get(n.parentRef);
+    if (!parent || excluded.has(n.ref) || !visible(n) || !contains(parent.bounds, n.bounds)) continue;
+    if (hasContent(n) || contentParents.has(n.ref)) contentParents.add(parent.ref);
+    const interactive = n.flags.enabled && (clickable(n) || n.flags.editable || n.flags.scrollable ||
+      n.actions?.some(a => ['set_text','scroll_forward','scroll_backward'].includes(a)));
+    if (interactive || controlParents.has(n.ref)) controlParents.add(parent.ref);
+  }
+  // A translucent touch surface can fill its entire subtree with static captions.
+  // Only a contained, independently operable child distinguishes a card from that surface.
+  const largeLayer = area(root) / 4;
+  const unverifiedLayer = n => visible(n) && area(n) >= largeLayer &&
+    (excluded.has(n.ref) || clickable(n) && (!controlParents.has(n.ref) || !contentParents.has(n.ref)));
+  if (wholeDialogTree(snapshot, false, false) || snapshot.nodes.some(n => modalContainer(n) || unverifiedLayer(n)))
+    return { ...coverage, content: [] };
+  if (parents.has(root.ref) || root.role?.toLowerCase() === 'node' || !hasContent(root))
+    coverage.content = children.filter(n => visible(n) && hasContent(n) &&
+      (!parents.has(n.ref) || actionable(n) && area(n) < largeLayer)).map(n => n.bounds);
+  return coverage;
+}
+
 function dialogFinding(s, target, dialogWindow, semantic) {
   const byRef = new Map(s.nodes.map(n => [n.ref, n]));
   const ancestors = new Set();
   for (let n = target; n && !ancestors.has(n); n = byRef.get(n.parentRef)) ancestors.add(n);
-  const containers = s.nodes.filter(n => modal.test(normalizedLabel(n.role)) ||
-    modalContainerId.test(resource(n)) || !actionable(n) && captions(n).some(v => /^(?:dialog|bottom sheet|对话框|底部弹窗)$/iu.test(v)));
-  const wholeWindow = dialogWindow || s.windowTitle !== s.package && modal.test(normalizedLabel(s.windowTitle)) ||
-    (!containers.length && s.nodes.some(n => (semantic || visible(n)) && /^android:id\/(?:alertTitle|buttonPanel|button[123])$/.test(n.viewId)));
+  const containers = s.nodes.filter(modalContainer);
+  const wholeWindow = dialogWindow || wholeDialogTree(s, containers.length > 0, semantic);
   // An embedded sheet can coexist with unrelated page controls in the tree.
   const container = containers.find(n => ancestors.has(n));
   if (!wholeWindow && !container) return;
@@ -512,7 +617,8 @@ function dialogFinding(s, target, dialogWindow, semantic) {
   const controls = semantic ? scope : scope.filter(visible);
   const labels = controls.flatMap(captions);
   if (wholeWindow && s.windowTitle !== s.package && s.windowTitle) labels.push(s.windowTitle);
-  if (labels.some(manualVerb) || controls.some(n => manualVerb(resource(n))) || hasAmount(labels.join(' '))) return diagnostic('manual_dialog', target);
+  if (scope.some(n => manualControl(n, semantic || visible(n))) || wholeWindow && s.windowTitle !== s.package && manualVerb(s.windowTitle) ||
+      hasAmount(labels.join(' '))) return diagnostic('manual_dialog', target);
 }
 
 function transactionPage(s) {
@@ -532,10 +638,6 @@ function formPrimary(target, labels) {
   return labels.some(v => primaryCaption.test(v.trim())) || primaryId.test(id) || submission.test(id);
 }
 
-function controlNodes(target, s, action) {
-  const scope = subtree(s.nodes, target, true);
-  return action.type === 'activate' ? scope : scope.filter(visible);
-}
 // Detection also checks fragments and resource IDs. Naming a button to the user
 // requires one unambiguous, complete caption from the button itself.
 const manualButtonNames = new Set([
@@ -543,7 +645,7 @@ const manualButtonNames = new Set([
   '支付', '立即支付', '确认支付', '付款', '立即付款', '确认付款', '购买', '立即购买', '确认购买',
   '下单', '立即下单', '确认下单', '订购', '立即订购', '确认订购', '确认订单', '转账', '转帐', '确认转账', '确认转帐',
   '提交', '确认提交', '立即提交', '提交订单', '提交表单', '提交申请', '提交评论', '分享', '发帖', '评论', '寄出',
-  '删除', '确认删除', '清除', '重置', '卸载', '恢复出厂', '恢复出厂设置', '注销', '格式化', '停用',
+  '删除', '确认删除', '清除', '清空', '重置', '卸载', '恢复出厂', '恢复出厂设置', '注销', '格式化', '停用',
   'send', 'send message', 'send email', 'confirm send', 'pay', 'pay now', 'payment', 'confirm payment',
   'buy', 'buy now', 'purchase', 'checkout', 'check out', 'place order', 'place an order', 'place the order',
   'order now', 'transfer', 'subscribe', 'submit', 'submit order', 'submit form', 'publish', 'post', 'post comment',
@@ -567,22 +669,37 @@ function buttonName(controls, labels, snapshot, action) {
   }
   if (!controls.some(n => valueRefs.has(n.ref))) return name;
 }
-function backButton(target, labels) {
-  return target && (backLabel.test(resource(target)) ||
-    labels.some(v => backLabel.test(normalizedLabel(v))));
+function backButton(n) {
+  return backLabel.test(resource(n).replace(widgetPrefix, '').trimStart()) || captions(n).some(v => backLabel.test(normalizedLabel(v)));
 }
 export function needsInputCheck(action, snapshot) {
   if (action.type === 'set_text' || action.type === 'global_action' && action.name === 'back') return true;
   if (!['activate', 'tap'].includes(action.type)) return false;
   const target = targetOf(action, snapshot);
-  const child = action.type === 'activate' && action.ref !== target?.ref && snapshot.nodes.find(n => n.ref === action.ref);
-  return target && (backButton(target, controlNodes(target, snapshot, action).flatMap(captions)) || child && backButton(child, captions(child)));
+  return target && subtree(snapshot.nodes, target, true).some(backButton);
 }
 
 export function blankTutorialTap(action, snapshot) {
   return action.type === 'tap' && !snapshot.nodes.some(n =>
     (actionable(n) || n.text?.trim() || n.contentDescription?.trim()) &&
-    n.bounds[0] <= action.x && action.x < n.bounds[2] && n.bounds[1] <= action.y && action.y < n.bounds[3]);
+    tapInBounds(action, n.bounds));
+}
+
+function pageTapFinding(snapshot, target, dialogWindow) {
+  // Android does not report TouchDelegate bounds in the accessibility tree.
+  // Even an unambiguous hit in a different row can reach the protected receiver.
+  const nodes = snapshot.nodes.filter(visible);
+  let message;
+  if (nodes.some(destructiveControl))
+    message = '这一页有删除类按钮，请改用元素引用（activate ref）操作。删除由用户亲手完成。';
+  else {
+    const activation = n => actionFinding({ type: 'activate', ref: n.ref }, snapshot, false, dialogWindow);
+    const direct = target && activation(target);
+    if (direct?.rule === 'opaque_region') return direct;
+    if (direct || nodes.some(n => !isInput(n) && manualControl(n)) || nodes.some(n => n !== target && actionable(n) && activation(n)))
+      message = '这一页有需要用户亲自操作的控件，无法核实触摸范围，请改用已核验的元素引用（activate ref）操作。';
+  }
+  if (message) return { ...diagnostic('ambiguous_touch_area', target), message };
 }
 
 export function actionFinding(action, s, semanticOnly = false, dialogWindow = false) {
@@ -595,6 +712,10 @@ export function actionFinding(action, s, semanticOnly = false, dialogWindow = fa
     return ['home', 'recents'].includes(action.name) ? undefined : diagnostic('global_action');
   }
   const target = targetOf(action, s);
+  if (action.type === 'tap') {
+    const finding = pageTapFinding(s, target, dialogWindow);
+    if (finding) return finding;
+  }
   if (!target || !target.flags.enabled) {
     const requested = action.ref && s.nodes.filter(n => n.ref === action.ref);
     return diagnostic('ambiguous_or_disabled_target', target ?? (requested?.length === 1 ? requested[0] : undefined));
@@ -607,16 +728,23 @@ export function actionFinding(action, s, semanticOnly = false, dialogWindow = fa
     return hasExistingText(target) ? diagnostic('replace_existing_text', target) : undefined;
   }
   if (action.type === 'scroll') return target.flags.scrollable && target.actions?.includes('scroll_' + action.direction) &&
-    !nodeLabels(target).some(manualVerb) ? undefined : diagnostic('unverified_scroll', target);
+    !manualControl(target) ? undefined : diagnostic('unverified_scroll', target);
   if (!['activate', 'tap'].includes(action.type) || !actionable(target)) return diagnostic('unverified_action', target);
   const child = action.type === 'activate' && action.ref !== target.ref && s.nodes.find(n => n.ref === action.ref);
-  const controls = controlNodes(target, s, action);
-  const labels = controls.flatMap(captions);
-  if (backButton(target, labels) || child && backButton(child, captions(child))) {
+  const controls = subtree(s.nodes, target, true);
+  const displayed = action.type === 'activate' ? controls : controls.filter(visible);
+  const labels = displayed.flatMap(captions);
+  if (controls.some(backButton)) {
     const field = filledField(s);
     if (field) return diagnostic('back_with_existing_text', field);
   }
-  if (labels.some(manualVerb) || controls.some(n => manualVerb(resource(n)))) return diagnostic('manual_button', target);
+  if (controls.some(n => manualControl(n, action.type === 'activate' || visible(n)))) return diagnostic('manual_button', target);
+  const largest = Math.max(...s.nodes.map(area));
+  // A large picture named only by its own accessibility description stays with the user.
+  if (action.type === 'activate' && largeUnlabeledDrawing(target, largest) && !dismissLayer(target) ||
+      visible(target) && area(target) >= largest / 4 &&
+      !controls.some(n => visible(n) && contains(target.bounds, n.bounds) && captions(n).length))
+    return diagnostic('opaque_region', target);
   const dialog = dialogFinding(s, child || target, dialogWindow, action.type === 'activate');
   if (dialog) return dialog;
   if (s.nodes.some(n => isInput(n) && n.text?.length)) {

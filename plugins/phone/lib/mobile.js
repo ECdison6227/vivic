@@ -43,7 +43,7 @@ export function tabletTool(ctx, call) {
   return {
     name: 'vivic_tablet', label: '操作虚拟平板', catalogMode: 'direct-only', executionMode: 'sequential',
     description: (isWakeRunId(identity.runId) ? wakeInstruction : '') +
-      '在已有的原对话平板任务中一步观察或操作。先 observe，act 带最近的 snapshotId、confirmed:true 和一项 mobileAction。桌面、最近任务、设置列表和菜单可直接导航，普通无草稿页面可用无文字导航按钮，优先用 ref 激活或滚动。系统教学浮层可直接按返回或点空白处关闭，然后 observe。风险弹窗内的按钮、已填写表单的主按钮、结账或发送页的无标签按钮交给用户。有草稿时，无标签或用途不明的按钮也交给用户。只填写已确认为空的输入框。修改或清空原文、在已有内容的输入页按返回，都交给用户。提交、付款、发送、删除、注销等最后一步由用户亲自按，无文字按钮的控件标识（如 delete、send、pay）也参与判断。停在按钮前，用 vivic_phone_task.request_user 交给用户。交还后先 observe 核实结果。',
+      '在已有的原对话平板任务中一步观察或操作。先 observe，act 带最近的 snapshotId、confirmed:true 和一项 mobileAction。桌面、最近任务、设置列表和菜单可直接导航，普通无草稿页面可用无文字导航按钮，优先用 ref 激活或滚动。页面有删除或其他需人工确认的控件时，整页禁用坐标点按，请用已核验的元素引用（activate ref）操作安全控件。系统教学浮层可按返回关闭，然后 observe。风险弹窗内的按钮、已填写表单的主按钮、结账或发送页的无标签按钮交给用户。有草稿时，无标签或用途不明的按钮也交给用户。只填写已确认为空的输入框。修改或清空原文、在已有内容的输入页按返回，都交给用户。提交、付款、发送、删除、注销等最后一步由用户亲自按，无文字按钮的控件标识（如 delete、send、pay）也参与判断。停在按钮前，用 vivic_phone_task.request_user 交给用户。交还后先 observe 核实结果。',
     parameters: { type: 'object', required: ['action'], additionalProperties: false, properties: {
       action: { type: 'string', enum: ['observe', 'act'] }, node: string, snapshotId: string, confirmed: { type: 'boolean' },
       mobileAction: { type: 'object', required: ['type'], additionalProperties: false, properties: {
