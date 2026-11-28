@@ -33,6 +33,11 @@ const snapshot = (text = '设置', app = 'com.android.settings', snapshotId = ra
   package: app, windowTitle: app, snapshotId, nodes: [{ ref: 'n1', text, role: 'Button', bounds: [0,0,100,100],
     flags: { enabled: true, clickable: true }, actions: ['click'] }],
 });
+function textSnapshot(...args) {
+  const page = snapshot(...args);
+  Object.assign(page.nodes[0], { role: 'text', flags: { enabled: true }, actions: [] });
+  return page;
+}
 async function fixture(t, activation = { confirmed: true }, initial = ctx, debugDir) {
   if (!(activation instanceof TabletActivation)) {
     activation.ownerId = activation.confirmed ? ownerKey(ctx.requesterSenderId) : undefined;
@@ -454,7 +459,7 @@ test('观察和 act 自动返回的新快照均在进入模型前检查，敏感
 test('付款、发送和未知目标在派发前直接交给用户，等待期间无法重试或取帧', async t => {
   for (const [button, action, instruction] of [
     ['支付 100 元', { type: 'activate', ref: 'n1' }, '自己按画面提示'],
-    ['发送邮件', { type: 'tap', x: 10, y: 10 }, '自己按「发送邮件」'],
+    ['发送邮件', { type: 'activate', ref: 'n1' }, '自己按「发送邮件」'],
     ['提交订单', { type: 'activate', ref: 'n1' }, '自己按「提交订单」'],
     ['注销', { type: 'activate', ref: 'n1' }, '自己按「注销」'],
     ['未知操作', { type: 'tap', x: 250, y: 10 }, '自己按画面提示'],
@@ -470,6 +475,10 @@ test('付款、发送和未知目标在派发前直接交给用户，等待期�
     };
     await f.operate();
     const request = { action: 'act', confirmed: true, snapshotId: s.snapshotId, mobileAction: action };
+    if (button === '发送邮件') {
+      await assert.rejects(f.operate({ ...request, mobileAction: { type: 'tap', x: 10, y: 10 } }), /元素引用/);
+      assert.equal(f.phone.task.owner, 'agent');
+    }
     await assert.rejects(f.operate(request), e => e.message.includes(instruction));
     const notice = g.pushes.at(-1).payload;
     assert.equal(notice.kind, 'action_required');
@@ -502,8 +511,11 @@ test('邮件确认框同时有取消发送和发送时，自动和主动交接�
       await f.observe(s);
       await g.rpc('status', { subscribe: true });
       if (explicit) f.task({ action: 'request_user', reason: 'review', app: s.package, snapshotId: s.snapshotId, ref });
-      else await assert.rejects(f.operate({ action: 'act', confirmed: true, snapshotId: s.snapshotId,
-        mobileAction: { type: 'tap', x: 5, y: ref === 'cancel' ? 5 : 115 } }), { code: 'ACTION_REQUIRED' });
+      else {
+        const step = mobileAction => f.operate({ action: 'act', confirmed: true, snapshotId: s.snapshotId, mobileAction });
+        await assert.rejects(step({ type: 'tap', x: 5, y: ref === 'cancel' ? 5 : 115 }), /元素引用/);
+        await assert.rejects(step({ type: 'activate', ref }), { code: 'ACTION_REQUIRED' });
+      }
       const progress = g.pushes.at(-1).payload;
       assert.equal(progress.kind, 'action_required');
       for (const state of [await g.rpc('status'), progress]) {
@@ -552,7 +564,9 @@ test('过期按钮引用仍可交接且不会提示错误按钮，也不要求�
   const second = await fixture(t);
   await second.observe(s);
   await assert.rejects(second.operate({ action: 'act', snapshotId: s.snapshotId,
-    mobileAction: { type: 'tap', x: 5, y: 5 } }), /自己按「购买」完成/);
+    mobileAction: { type: 'tap', x: 5, y: 5 } }), /元素引用/);
+  await assert.rejects(second.operate({ action: 'act', snapshotId: s.snapshotId,
+    mobileAction: { type: 'activate', ref: 'n1' } }), /自己按「购买」完成/);
   assert.equal(second.phone.status().owner, 'waiting_user');
 });
 
@@ -1473,7 +1487,10 @@ test('截图隐藏时坐标点按改为提示按引用激活，不交给用户�
   page.nodes[0].text = '发送';
   const again = (await f.operate()).details;
   await assert.rejects(f.operate({ action: 'act', snapshotId: again.snapshotId, confirmed: true,
-    mobileAction: { type: 'tap', x: 50, y: 50 } }), { clientCode: 'ACTION_REQUIRED' });
+    mobileAction: { type: 'tap', x: 50, y: 50 } }), /元素引用/);
+  assert.equal(f.phone.task.owner, 'agent');
+  await assert.rejects(f.operate({ action: 'act', snapshotId: again.snapshotId, confirmed: true,
+    mobileAction: { type: 'activate', ref: 'n1' } }), { clientCode: 'ACTION_REQUIRED' });
 });
 
 // Feed the production Android 35 capture decoder its native RGBA rows.
@@ -2021,7 +2038,7 @@ test('本机原始帧管道覆盖 1.2 秒采样，完整首次 observe 含窗口
   const dir = await mkdtemp(join(import.meta.dirname, '.raw-adb-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const f = await fixture(t), device = new AndroidDevice(dir);
-  pollingTablet(f, snapshot());
+  pollingTablet(f, textSnapshot());
   device.adb = join(dir, 'adb');
   device.life = f.device.life;
   // A new local process supplies all 16.4 MB through stdout on every read.
@@ -3515,7 +3532,11 @@ test('聊天页带草稿的无描述 arrow 按钮在派发前交用户，普通�
       };
       const seen = await f.operate();
       const step = f.operate({ action:'act',snapshotId:seen.details.snapshotId,confirmed:true,mobileAction:action });
-      if (chat) {
+      if (chat && action.type === 'tap') {
+        await assert.rejects(step, /元素引用/);
+        assert.equal(f.phone.task.owner, 'agent');
+        assert.deepEqual(sent, []);
+      } else if (chat) {
         await assert.rejects(step,/用途不明确/);
         assert.equal(f.phone.task.owner,'waiting_user');
         assert.equal(f.phone.task.intervention.reason,'review');
@@ -3529,11 +3550,12 @@ test('聊天页带草稿的无描述 arrow 按钮在派发前交用户，普通�
   }
 });
 
-test('笔记行旁小图标的触摸范围有歧义时，按当前密度复查并要求改用元素引用', async t => {
+test('笔记行旁 24dp 删除图标左侧 30dp 或更远的坐标均拒绝，同页安全引用可用', async t => {
   const f = await fixture(t), s = snapshot('旅行笔记', 'example.notes');
   Object.assign(s.nodes[0], { parentRef: 'root', bounds: [0,20,420,120] });
-  s.nodes.push({ ...s.nodes[0], ref: 'menu', parentRef: 'root', text: null, bounds: [300,42,360,66] },
-    { ref: 'icon', parentRef: 'menu', viewId: 'example.notes:id/ic_delete', role: 'image', flags: {}, bounds: [300,42,360,66] });
+  s.nodes.push({ ref: 'title', parentRef: 'n1', role: 'text', text: '旅行笔记', bounds: s.nodes[0].bounds, flags: {} },
+    { ...s.nodes[0], ref: 'menu', parentRef: 'root', text: null, bounds: [300,30,372,102] },
+    { ref: 'icon', parentRef: 'menu', viewId: 'example.notes:id/ic_delete', role: 'image', flags: {}, bounds: [300,30,372,102] });
   s.nodes.unshift({ ref: 'root', role: 'node', bounds: [0,0,420,120], flags: {} },
     { ref: 'heading', parentRef: 'root', role: 'text', text: '笔记', bounds: [0,0,420,20], flags: {} });
   const base = wmWindow('afa', 'example.notes/.List', 'example.notes', 'ty=BASE_APPLICATION') + '\n  mFrame=[0,0][420,120]';
@@ -3542,25 +3564,19 @@ test('笔记行旁小图标的触摸范围有歧义时，按当前密度复查�
   const observation = await f.operate(), seen = observation.details;
   assert.ok(observation.content.some(c => c.type === 'image'));
   const step = (id, mobileAction) => f.operate({ action: 'act', confirmed: true, snapshotId: id, mobileAction });
-  // The 480 dpi override extends even a centered 48dp target by 42px on each side.
-  // At the physical 320 dpi the entire extra width would be only 36px.
-  const near = { type: 'tap', x: 260, y: 54 };
-  const useRef = err => /引用/.test(err.message) && err.clientCode !== 'ACTION_REQUIRED';
+  // At 3px/dp the touch delegate can reach 120px left of the 72px icon.
+  const near = { type: 'tap', x: 210, y: 54 };
+  const useRef = err => /这一页有删除类按钮.*元素引用.*activate ref/.test(err.message) && err.clientCode !== 'ACTION_REQUIRED';
   await assert.rejects(step(seen.snapshotId, near), useRef);
   assert.deepEqual(actions, []);
   assert.equal(f.phone.task.owner, 'agent');
   await step(seen.snapshotId, { type: 'activate', ref: 'n1' });
   const next = (await f.operate()).details;
-  await step(next.snapshotId, { type: 'tap', x: 8, y: 54 });
-  assert.deepEqual(actions.map(a => a.type), ['activate', 'tap']);
-  const context = f.device.screenContext;
-  f.device.screenContext = async (...args) => ({ ...await context(...args), minTouchSize: 96 });
-  const smaller = (await f.operate()).details;
-  f.device.screenContext = context;
-  await assert.rejects(step(smaller.snapshotId, near), useRef);
-  await assert.rejects(step((await f.operate()).details.snapshotId, { type: 'activate', ref: 'menu' }), { clientCode: 'ACTION_REQUIRED' });
+  await assert.rejects(step(next.snapshotId, { type: 'tap', x: 8, y: 54 }), useRef);
+  await assert.rejects(step(next.snapshotId, near), useRef);
+  await assert.rejects(step(next.snapshotId, { type: 'activate', ref: 'menu' }), { clientCode: 'ACTION_REQUIRED' });
   assert.equal(f.phone.task.owner, 'waiting_user');
-  assert.equal(actions.length, 2);
+  assert.deepEqual(actions, [{ nodeId: dedicated, type: 'activate', ref: 'n1' }]);
 });
 
 test('点击含删除控件的笔记行须改用引用，远离图标也不派发坐标', async t => {
@@ -3570,26 +3586,31 @@ test('点击含删除控件的笔记行须改用引用，远离图标也不派�
     { ...page.nodes[0], ref: 'menu', parentRef: 'tools', text: null, bounds: [456,0,600,144] },
     { ref: 'icon', parentRef: 'menu', role: 'image', viewId: 'example.notes:id/ic_delete', bounds: [500,40,550,90], flags: {} },
     { ...page.nodes[0], ref: 'details', parentRef: 'n1', text: '详情', bounds: [100,0,220,144] });
-  f.device.screenContext = async () => ({ minTouchSize: 144 });
   const { actions } = pollingTablet(f, page);
   const seen = (await f.operate()).details;
   const step = mobileAction => f.operate({ action: 'act', confirmed: true, snapshotId: seen.snapshotId, mobileAction });
-  await assert.rejects(step({ type: 'tap', x: 12, y: 72 }), /已核验的元素引用/);
-  await assert.rejects(step({ type: 'tap', x: 130, y: 72 }), /已核验的元素引用/);
+  await assert.rejects(step({ type: 'tap', x: 12, y: 72 }), /请改用元素引用（activate ref）/);
+  await assert.rejects(step({ type: 'tap', x: 130, y: 72 }), /请改用元素引用（activate ref）/);
   assert.equal(f.phone.task.owner, 'agent');
   assert.deepEqual(actions, []);
   await step({ type: 'activate', ref: 'n1' });
   assert.deepEqual(actions, [{ nodeId: dedicated, type: 'activate', ref: 'n1' }]);
 });
 
-test('笔记详情页的无文字删除图标在元素激活和坐标点击派发前都转人工', async t => {
+test('无文字删除图标拒绝坐标点按，按引用激活时转人工', async t => {
   for (const action of [{ type:'activate',ref:'n1' },{ type:'tap',x:5,y:5 }]) {
     const f = await fixture(t), s = snapshot(null,'example.notes');
     s.nodes[0].viewId = 'example.notes:id/delete';
     s.nodes.push({ ref:'title', role:'text', text:'笔记详情', flags:{}, bounds:[0,120,200,160] });
     await f.observe(s);
     f.phone.rpc = assert.fail;
-    await assert.rejects(f.operate({ action:'act',snapshotId:s.snapshotId,confirmed:true,mobileAction:action }), /自己按画面提示完成/);
+    const step = f.operate({ action:'act',snapshotId:s.snapshotId,confirmed:true,mobileAction:action });
+    if (action.type === 'tap') {
+      await assert.rejects(step, /这一页有删除类按钮.*activate ref/);
+      assert.equal(f.phone.task.owner, 'agent');
+      continue;
+    }
+    await assert.rejects(step, /自己按画面提示完成/);
     assert.equal(f.phone.task.owner,'waiting_user');
     assert.equal(f.phone.task.intervention.reason,'review');
     assert.equal(f.phone.task.intervention.prompt,'请打开画面，亲自完成最后一步');
@@ -3607,7 +3628,6 @@ function useWindows(f, layers, showing = () => '1', focus = () => '') {
   device.privateAdb = async (args, guard) => {
     guard();
     if (args.includes('query-activities')) return Buffer.from('No activities found');
-    if (args.join(' ') === 'shell wm density') return Buffer.from('Physical density: 320\nOverride density: 480');
     if (args.includes('launcher_taskbar_education_showing')) {
       assert.deepEqual(args.slice(1), ['settings', '--user', '0', 'get', 'secure', 'launcher_taskbar_education_showing']);
       return Buffer.from(showing());
@@ -3754,7 +3774,7 @@ test('phone-e2e-16：十三个窗口中设置在前台，动作后读到任务�
   const home = snapshot('设置', launcher, 'home');
   await f.observe(home);
   const bar = snapshot('任务栏旧引用', launcher, 'taskbar');
-  const network = snapshot('网络和互联网', settings, 'network');
+  const network = textSnapshot('网络和互联网', settings, 'network');
   const calls = [];
   const rpc = async (_, p) => {
     calls.push(p.command);
@@ -3846,7 +3866,7 @@ test('窗口可见性、层级、应用身份及输入标志共同决定介入�
   ]) {
     const f = await fixture(t);
     useWindows(f, () => layers, undefined, () => focus);
-    const viewed = await f.observe(snapshot('网络和互联网', settings));
+    const viewed = await f.observe(textSnapshot('网络和互联网', settings));
     assert.equal(viewed.content.some(c => c.type === 'image'), image);
     assert.equal(f.phone.task.intervention?.reason, reason);
     if (reason === 'overlay') assert.equal(f.phone.task.intervention.app, 'other.app');
@@ -3862,7 +3882,7 @@ test('phone-e2e-15：设置页上方的任务栏教学可观察、可点空白�
     let shown = true;
     const tutorial = snapshot(guideText, launcher);
     Object.assign(tutorial.nodes[0], { role: 'text', flags: { enabled: true }, actions: [], bounds: [870, 845, 1690, 945] });
-    const network = snapshot('网络和互联网', settings);
+    const network = textSnapshot('网络和互联网', settings);
     useWindows(f, () => shown ? [guideWindow, settingsWindow] : [settingsWindow]);
     const calls = [];
     const rpc = async (_method, p) => {
@@ -3895,9 +3915,21 @@ test('phone-e2e-15：设置页上方的任务栏教学可观察、可点空白�
   }
 });
 
+test('教学浮层有删除按钮时，空白坐标也不能转换成返回动作', async t => {
+  const f = await fixture(t), page = textSnapshot(guideText, launcher);
+  page.nodes.push({ ...snapshot('删除', launcher).nodes[0], ref: 'delete', bounds: [0,100,48,148] });
+  useWindows(f, () => [guideWindow, settingsWindow]);
+  const { actions } = pollingTablet(f, page);
+  const seen = (await f.operate()).details;
+  await assert.rejects(f.operate({ action: 'act', confirmed: true, snapshotId: seen.snapshotId,
+    mobileAction: { type: 'tap', x: 500, y: 400 } }), /这一页有删除类按钮.*activate ref/);
+  assert.equal(f.phone.task.owner, 'agent');
+  assert.deepEqual(actions, []);
+});
+
 test('SystemUI 教学气泡可观察，真实通知、输入、口令和未知覆盖窗口在模型与面板按各自原因停看', async t => {
   const bubble = wmWindow('bab', 'Bubbles', sysui);
-  const instruction = snapshot('了解如何移动气泡', sysui);
+  const instruction = textSnapshot('了解如何移动气泡', sysui);
   instruction.nodes[0].viewId = sysui + ':id/stack_education_title';
   const inputs = {
     field: { text: '', role: 'text_field', flags: { enabled: true, editable: true } },
@@ -4019,6 +4051,7 @@ test('半屏面板上方的关闭遮罩不算内容覆盖，助手、普通面�
   for (const [name, mask, flat] of [
     ['带说明的 scrim', { viewId: app + ':id/scrim_view', contentDescription: '背景' }],
     ['可点击的 touch_outside', { viewId: app + ':id/touch_outside', text: '返回' }],
+    ['return_area 上写着返回', { viewId: app + ':id/return_area', text: '返回' }],
     ['变暗背景', { viewId: app + ':id/dimBackground', role: 'node', text: '背景' }],
     ['仅有关闭提示', { text: '点击关闭' }],
     ['轻触空白处取消', { text: '轻触空白处取消' }],
@@ -4028,9 +4061,14 @@ test('半屏面板上方的关闭遮罩不算内容覆盖，助手、普通面�
     ['无内容的可点击视图', { role: 'node', className: 'android.view.View' }],
     ['只有全屏遮罩和面板两个节点', { role: 'node', className: 'android.widget.FrameLayout', bounds: [0,0,200,200] }, true],
   ]) await t.test(name, async t => {
-    const f = await fixture(t), page = snapshot('请选择日期', app);
+    const debugDir = await mkdtemp(join(import.meta.dirname, '.debug-'));
+    t.after(() => rm(debugDir, { recursive: true, force: true }));
+    const f = await fixture(t, undefined, ctx, debugDir), page = snapshot('请选择日期', app);
+    const screenshot = t.mock.method(f.device, 'privateScreenshot');
     Object.assign(page.nodes[0], { parentRef: flat ? undefined : 'root', bounds: [0,100,200,200] });
     page.nodes.unshift({ ...page.nodes[0], ref: 'backdrop', text: null, bounds: [0,0,200,100], ...mask });
+    // The bottom panel has readable content and is not itself a dismiss target.
+    Object.assign(page.nodes.at(-1), { role: 'text', flags: {}, actions: [] });
     if (!flat) page.nodes.unshift({ ref: 'root', role: 'node', bounds: [0,0,200,200], flags: {} });
     useWindows(f, () => [wmWindow('abc', app + '/.Inbox', app, 'ty=BASE_APPLICATION') + '\n  mFrame=[0,0][200,200]']);
     const { gateway } = pollingTablet(f, page);
@@ -4041,6 +4079,14 @@ test('半屏面板上方的关闭遮罩不算内容覆盖，助手、普通面�
     assert.equal((await f.task({ action: 'finish', summary: '已打开日期选择' })).phase, 'completed');
     assert.deepEqual([observed.content.some(c => c.type === 'image'), panel.code, f.phone.task.finalFrame !== undefined],
       [false, 'FRAME_HIDDEN', false]);
+    assert.equal(screenshot.mock.callCount(), 0);
+    const files = await readdir(debugDir);
+    assert.ok(files.length);
+    for (const file of files) {
+      const record = await readFile(join(debugDir, file), 'utf8');
+      assert.match(record, /请选择日期/);
+      assert.doesNotMatch(record, /frame-data|"base64"|data:image/);
+    }
   });
 });
 
@@ -4418,7 +4464,11 @@ test('只向已确认的空输入框派发写入，非空时修改、清空和�
     };
     const work = f.operate({ action:'act', confirmed:true, snapshotId:s.snapshotId, mobileAction:action });
     if (allowed) { await work; assert.deepEqual(dispatched, [action]); }
-    else {
+    else if (action.type === 'tap') {
+      await assert.rejects(work, /元素引用/);
+      assert.equal(f.phone.task.owner, 'agent');
+      assert.deepEqual(dispatched, []);
+    } else {
       await assert.rejects(work, /独占画面|自己按「返回」/);
       assert.equal(f.phone.task.owner, 'waiting_user');
       assert.equal(f.phone.task.intervention.reason, 'review');

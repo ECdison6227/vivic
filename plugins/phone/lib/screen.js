@@ -311,11 +311,12 @@ function manualVerb(value) {
 }
 const navigation = /^(?:设置|返回|主页|菜单|打开菜单|更多选项|上一页|下一页|搜索|展开|折叠|收起|settings|back|home|menu|open menu|more options|previous page|next page|search|expand|collapse)$/iu;
 const area = n => Math.max(0, n.bounds[2] - n.bounds[0]) * Math.max(0, n.bounds[3] - n.bounds[1]);
+export const contains = (outer, inner) => outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3];
 const visible = n => n.bounds[2] > n.bounds[0] && n.bounds[3] > n.bounds[1];
 const clickable = n => n.flags.clickable || n.actions?.includes('activate');
 const actionable = n => n.flags.enabled && clickable(n);
-function tapInBounds({ x, y }, [left, top, right, bottom], dx = 0, dy = 0) {
-  return x >= left - dx && x < right + dx && y >= top - dy && y < bottom + dy;
+function tapInBounds({ x, y }, [left, top, right, bottom]) {
+  return x >= left && x < right && y >= top && y < bottom;
 }
 
 export function targetOf(action, s) {
@@ -480,8 +481,7 @@ export function inspectSnapshot(s, verifiedTutorial = false) {
     const opaque = unreadable.find(n => {
       if (!['node','image'].includes(n.role)) return true;
       if (dismissLayer(n)) return false;
-      const layout = n.className ? ['android.view.View','android.widget.FrameLayout'].includes(n.className) : byRef.has(n.parentRef);
-      return !(layout && n.role === 'node' && clickable(n) && !captions(n).length);
+      return !(clickable(n) && contains(nodes[0].bounds, n.bounds));
     });
     if (opaque && !desktop && !tutorial) return block('review', 'opaque_region', opaque);
     return { app, snapshot, tutorial, semanticOnly: true, diagnostic: diagnostic('opaque_region', opaque ?? unreadable[0]) };
@@ -513,11 +513,6 @@ function manualControl(n, readCaption = true, matches = manualVerb) {
 }
 const destructiveVerb = value => destructive.test(normalizedLabel(value));
 const destructiveControl = n => manualControl(n, true, destructiveVerb);
-
-export function needsTouchDensity(snapshot) {
-  return snapshot && (snapshot.nodes.some(n => manualControl(n)) || filledField(snapshot) || transactionPage(snapshot)) &&
-    snapshot.nodes.some(n => actionable(n) && visible(n));
-}
 
 // The Android collector emits parents before children. Text on a non-clickable
 // child labels a composite button; a nested clickable control has its own action.
@@ -562,16 +557,24 @@ export function snapshotCoverage(snapshot) {
   if (!snapshot) return;
   const [root, ...children] = snapshot.nodes;
   const coverage = { root: root.bounds };
+  const hasContent = n => n.text?.trim() && !dismissLayer(n);
   const parents = new Set(children.map(n => n.parentRef));
-  // Even a labeled ancestor cannot attest to pixels behind a large dismiss target.
+  const byRef = new Map(snapshot.nodes.map(n => [n.ref, n]));
+  const contentParents = new Set();
+  for (const n of children.toReversed()) {
+    const parent = byRef.get(n.parentRef);
+    if (parent && visible(n) && contains(parent.bounds, n.bounds) && (hasContent(n) || contentParents.has(n.ref)))
+      contentParents.add(parent.ref);
+  }
+  // An accessibility label on a large touch surface describes an action, not its opacity.
+  // Empty layout children are no stronger evidence than the surface's own label.
   const largeLayer = area(root) / 4;
   if (wholeDialogTree(snapshot, false, false) || snapshot.nodes.some(n => modalContainer(n) ||
-      visible(n) && area(n) >= largeLayer && (dismissLayer(n) || clickable(n) && !parents.has(n.ref) && !n.text?.trim())))
+      visible(n) && area(n) >= largeLayer && (dismissLayer(n) || clickable(n) && !contentParents.has(n.ref))))
     return { ...coverage, content: [] };
-  const hasContent = n => n.text?.trim() && !dismissLayer(n);
   if (parents.has(root.ref) || root.role?.toLowerCase() === 'node' || !hasContent(root))
     coverage.content = children.filter(n => visible(n) && hasContent(n) &&
-      (!parents.has(n.ref) || actionable(n))).map(n => n.bounds);
+      (!parents.has(n.ref) || actionable(n) && area(n) < largeLayer)).map(n => n.bounds);
   return coverage;
 }
 
@@ -656,44 +659,20 @@ export function blankTutorialTap(action, snapshot) {
     tapInBounds(action, n.bounds));
 }
 
-function destructiveTapFinding(action, snapshot, target, minTouchSize) {
-  const owners = new Set(snapshot.nodes.filter(destructiveControl).map(n => n.ref));
-  if (!owners.size) return;
-  // A static label belongs to its first clickable ancestor. Every clickable
-  // container above that receiver may delegate a tap anywhere in its own bounds.
-  const containers = new Set();
-  for (const n of snapshot.nodes.toReversed()) {
-    if (!n.parentRef) continue;
-    if (owners.has(n.ref)) (clickable(n) ? containers : owners).add(n.parentRef);
-    if (containers.has(n.ref)) containers.add(n.parentRef);
-  }
-  if (target && owners.has(target.ref)) return diagnostic('manual_button', target);
-  // minTouchSize is 48dp in native pixels. Infinity keeps an unknown density conservative.
-  const pad = minTouchSize / 3, side = minTouchSize + pad;
-  const nearby = snapshot.nodes.some(n => {
-    if (!clickable(n) || !visible(n)) return false;
-    if (containers.has(n.ref) && tapInBounds(action, n.bounds)) return true;
-    if (!owners.has(n.ref)) return false;
-    const [left, top, right, bottom] = n.bounds;
-    const dx = Math.max(pad, (side - (right - left)) / 2), dy = Math.max(pad, (side - (bottom - top)) / 2);
-    return tapInBounds(action, n.bounds, dx, dy);
-  });
-  if (nearby) return diagnostic('ambiguous_touch_area', target);
+function pageTapFinding(snapshot, target, dialogWindow) {
+  // Android does not report TouchDelegate bounds in the accessibility tree.
+  // Even an unambiguous hit in a different row can reach the protected receiver.
+  const nodes = snapshot.nodes.filter(visible);
+  let message;
+  if (nodes.some(destructiveControl))
+    message = '这一页有删除类按钮，请改用元素引用（activate ref）操作。删除由用户亲手完成。';
+  else if (nodes.some(n => !isInput(n) && manualControl(n)) ||
+      nodes.some(n => actionable(n) && actionFinding({ type: 'activate', ref: n.ref }, snapshot, false, dialogWindow)))
+    message = '这一页有需要用户亲自操作的控件，无法核实触摸范围，请改用已核验的元素引用（activate ref）操作。';
+  if (message) return { ...diagnostic('ambiguous_touch_area', target), message };
 }
 
-function nearManualControl(action, snapshot, target, minTouchSize, dialogWindow) {
-  if (!needsTouchDensity(snapshot)) return false;
-  return snapshot.nodes.some(n => {
-    if (n === target || !actionable(n) || !visible(n)) return false;
-    const [left, top, right, bottom] = n.bounds;
-    // A parent can put the extra touch area on either side of the icon.
-    const dx = Math.max(0, minTouchSize - (right - left)), dy = Math.max(0, minTouchSize - (bottom - top));
-    return tapInBounds(action, n.bounds, dx, dy) &&
-      actionFinding({ type: 'activate', ref: n.ref }, snapshot, false, dialogWindow);
-  });
-}
-
-export function actionFinding(action, s, semanticOnly = false, dialogWindow = false, minTouchSize = Infinity) {
+export function actionFinding(action, s, semanticOnly = false, dialogWindow = false) {
   if (action.type === 'wait') return;
   if (action.type === 'global_action') {
     if (action.name === 'back') {
@@ -704,12 +683,10 @@ export function actionFinding(action, s, semanticOnly = false, dialogWindow = fa
   }
   const target = targetOf(action, s);
   if (action.type === 'tap') {
-    const finding = destructiveTapFinding(action, s, target, minTouchSize);
+    const finding = pageTapFinding(s, target, dialogWindow);
     if (finding) return finding;
   }
   if (!target || !target.flags.enabled) {
-    if (action.type === 'tap' && nearManualControl(action, s, target, minTouchSize, dialogWindow))
-      return diagnostic('ambiguous_touch_area');
     const requested = action.ref && s.nodes.filter(n => n.ref === action.ref);
     return diagnostic('ambiguous_or_disabled_target', target ?? (requested?.length === 1 ? requested[0] : undefined));
   }
@@ -741,8 +718,6 @@ export function actionFinding(action, s, semanticOnly = false, dialogWindow = fa
       return diagnostic('unclear_draft_action', target);
   }
   if (!labels.length && transactionPage(s)) return diagnostic('unlabeled_transaction_action', target);
-  if (action.type === 'tap' && nearManualControl(action, s, target, minTouchSize, dialogWindow))
-    return diagnostic('ambiguous_touch_area', target);
 }
 
 // Only a visible action name belongs in progress events. An accessible caption

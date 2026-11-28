@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as pause } from 'node:timers/promises';
 import { PNG } from 'pngjs';
-import { clockLabels, clockWidget, digest, isHome, nativeClockClass, nativeListClass, systemUi } from './screen.js';
+import { clockLabels, clockWidget, contains, digest, isHome, nativeClockClass, nativeListClass, systemUi } from './screen.js';
 
 const tile = 32;
 const windowMs = 1200;
@@ -123,7 +123,6 @@ function movingBlocks(intervals) {
   return moving;
 }
 
-const contains = (outer, inner) => outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3];
 const intersects = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
 const area = b => (b[2] - b[0]) * (b[3] - b[1]);
 // Keep the app pixels in a tile crossed by a bar edge, even a single scanline.

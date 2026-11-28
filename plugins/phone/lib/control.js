@@ -27,7 +27,7 @@ const interventionText = reason => reason === 'overlay' ? '请在独占画面核
   reason === 'review' ? '需要用户在独占画面核对当前页面' : '需要用户在独占画面完成验证';
 const credentialPrompt = { login: '请你在平板上完成登录', password: '请你在平板上完成密码验证',
   verification_code: '请你在平板上完成验证码验证', captcha: '请你在平板上完成人机验证' };
-const tutorialHint = '系统教学提示，可按返回或点空白处关闭，然后重新观察。';
+const tutorialHint = '系统教学提示，请按返回关闭，然后重新观察。页面没有需人工确认的控件时也可点空白处关闭。';
 const tutorialFrameHint = '无障碍只能核验教学浮层与底层应用中的一层，本次截图已隐藏。';
 const keyboardFrameHint = '系统键盘已展开，本次隐藏截图，可通过界面树中的输入框继续。';
 function frameHint(page) {
@@ -548,7 +548,7 @@ export class Phone {
         if (needsInputCheck(action, observed.snapshot)) this.checkMobileAction(action, page, node, flight.debugTarget);
         if (!sameActionPage(observed, page, target, p.mobileAction.ref, comparison))
           reject('operate.sameActionPage', '快照失效，页面或输入目标已变化，请重新 observe', treeDetails);
-        this.checkMobileAction(observed.tutorial ? action : p.mobileAction, page, node, flight.debugTarget);
+        this.checkMobileAction(p.mobileAction, page, node, flight.debugTarget);
         if (dedicated) {
           const { pixels } = observed;
           const bounds = target?.bounds;
@@ -592,11 +592,17 @@ export class Phone {
       return await this.mobileResult(identity, outcome ? { outcome, snapshot, requiresReobserve } : snapshot, current, observe);
     } finally { if (flight) this.clearFlight(flight); }
   }
-  checkMobileAction(action, { snapshot, semanticOnly, dialogWindow, minTouchSize }, node, target) {
-    const finding = actionFinding(action, snapshot, semanticOnly, dialogWindow, minTouchSize);
+  checkMobileAction(action, { snapshot, semanticOnly, dialogWindow, tutorial }, node, target) {
+    let finding = actionFinding(action, snapshot, semanticOnly, dialogWindow);
+    if (finding?.rule === 'ambiguous_touch_area') throw new PhoneError(finding.message);
+    if (tutorial && action.type !== 'wait') {
+      if (blankTutorialTap(action, snapshot)) {
+        action = { type: 'global_action', name: 'back' };
+        finding = actionFinding(action, snapshot, semanticOnly, dialogWindow);
+      }
+      requirePhone(action.type === 'global_action' && action.name === 'back', tutorialHint);
+    }
     if (!finding) return action.type === 'activate' ? { ...action, ref: targetOf(action, snapshot).ref } : action;
-    if (finding.rule === 'ambiguous_touch_area')
-      throw new PhoneError('附近有需要用户亲自按的控件，无法确认谁会收到坐标点按，请改用已核验的元素引用');
     // Without a checked image, a coordinate tap cannot be verified, but the same control
     // may still be safe by reference. Point the model there instead of handing over.
     if (action.type === 'tap' && ['unverified_visual_target', 'unverified_desktop_target'].includes(finding.rule)) {
@@ -648,10 +654,6 @@ export class Phone {
       if (action.type === 'global_action' && action.name === 'notifications') {
         this.protect(o.snapshot.package, 'verification_code', node, diagnostic('open_notifications'), undefined, target);
         throw new PhoneError('通知可能含验证码，需要用户介入', { code: 'SECURE_SCREEN_BLOCKED' });
-      }
-      if (o.tutorial && action.type !== 'wait') {
-        if (blankTutorialTap(action, o.snapshot)) action = { type: 'global_action', name: 'back' };
-        requirePhone(action.type === 'global_action' && action.name === 'back', tutorialHint);
       }
       action = this.checkMobileAction(action, o, node, target);
       requirePhone(action.type === 'wait' || p.confirmed === true, '改动操作须带 confirmed=true');
@@ -816,7 +818,7 @@ export class Phone {
             delete this.task.needsFreshFrame;
           }
         }
-        this.observation = { node: f.node, runId: f.runId, snapshot, semanticOnly, tutorial, dialogWindow, minTouchSize: page.minTouchSize, keyboardVisible: page.keyboardVisible, systemBars: page.systemBars, settingsUptime: page.settingsUptime, activeUptime: page.activeUptime,
+        this.observation = { node: f.node, runId: f.runId, snapshot, semanticOnly, tutorial, dialogWindow, keyboardVisible: page.keyboardVisible, systemBars: page.systemBars, settingsUptime: page.settingsUptime, activeUptime: page.activeUptime,
           nativeSnapshotId: f.node !== this.device.nodeId || pixels?.valid ? snapshot.snapshotId : undefined, pixels };
         this.completionObservation = { observed: this.observation, unproven: new Map() };
         if (this.debugDir) {
@@ -882,7 +884,7 @@ export class Phone {
     if (page.app === '当前应用' || page.sensitive && page.sensitive !== 'review') return page;
     // Only the dedicated device exposes its package resolver and visible windows.
     const coverage = snapshotCoverage(page.snapshot);
-    const { privateSource, sourceApp, retryForeground, dialogWindow, tutorial, tutorialOwner, semanticOnly, keyboardVisible, systemBars, settingsUptime, activeUptime, minTouchSize } = node === this.device.nodeId ? await this.device.screenContext(page.app, guard, page.tutorial, page.snapshot, coverage) :
+    const { privateSource, sourceApp, retryForeground, dialogWindow, tutorial, tutorialOwner, semanticOnly, keyboardVisible, systemBars, settingsUptime, activeUptime } = node === this.device.nodeId ? await this.device.screenContext(page.app, guard, page.tutorial, page.snapshot, coverage) :
       { privateSource: page.app !== 'com.android.settings' && !isHome(page.app) && 'unverified_external_source' };
     guard();
     if (retryForeground) return { retryForeground };
@@ -895,7 +897,7 @@ export class Phone {
     if (page.diagnostic) this.logProtection(page.app, page.diagnostic);
     else if (this.debugDir && semanticOnly) this.logProtection(page.app, diagnostic(keyboardVisible ? 'keyboard_visible' : 'unverified_window_pixels'));
     if (page.withholdWidgetText) throw new PhoneError('桌面文字含疑似短码或无法完整核验，已隐藏本次画面和文字。可刷新或在任务面板接管查看', { code: 'FRAME_HIDDEN' });
-    return { ...page, tutorial, semanticOnly: semanticOnly || page.semanticOnly, keyboardVisible, dialogWindow, systemBars, settingsUptime, activeUptime, minTouchSize, coverage };
+    return { ...page, tutorial, semanticOnly: semanticOnly || page.semanticOnly, keyboardVisible, dialogWindow, systemBars, settingsUptime, activeUptime, coverage };
   }
   async checkFrameSource(frame, guard) {
     const { privateSource, sourceApp, retryForeground, semanticOnly, tutorial, dialogWindow, systemBars } = await this.device.screenContext(
