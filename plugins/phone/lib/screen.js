@@ -474,14 +474,17 @@ export function inspectSnapshot(s, verifiedTutorial = false) {
   }
   if (!labeled.size) return withhold('review', 'unlabeled_tree');
   const unreadable = s.nodes.filter(n => /(?:SurfaceView|TextureView)$/i.test(n.role || '') || !hasLabeledChild.has(n.ref) &&
-    (n.role === 'web_view' || ['node','image'].includes(n.role) && !n.text?.trim() && area(n) > 0 && area(n) >= largest / 4));
+    (n.role === 'web_view' || largeUnlabeledDrawing(n, largest)));
   const snapshot = { snapshotId: s.snapshotId, package: app, windowTitle, nodes };
   if (unreadable.length) {
     // A dismiss layer can keep the checked tree usable. Any other unreadable app content still requires review.
     const opaque = unreadable.find(n => {
       if (!['node','image'].includes(n.role)) return true;
       if (dismissLayer(n)) return false;
-      return !(clickable(n) && contains(nodes[0].bounds, n.bounds));
+      // An empty native touch layout may coexist with readable content. Its
+      // own reference still needs review unless the tree identifies a dismiss action.
+      return !(n.role === 'node' && ['android.view.View','android.widget.FrameLayout'].includes(n.className) &&
+        clickable(n) && !captions(n).length && contains(nodes[0].bounds, n.bounds));
     });
     if (opaque && !desktop && !tutorial) return block('review', 'opaque_region', opaque);
     return { app, snapshot, tutorial, semanticOnly: true, diagnostic: diagnostic('opaque_region', opaque ?? unreadable[0]) };
@@ -552,12 +555,31 @@ function dismissLayer(n) {
     captions(n).some(label => /关闭|收起|取消|遮罩|蒙层|空白处|^(?:背景|background)$|\b(?:close|dismiss|cancel|scrim|backdrop|(?:tap|touch|click) outside)\b/iu.test(label.trim()));
 }
 
+function largeUnlabeledDrawing(n, largest) {
+  return ['node','image'].includes(n.role) && !n.text?.trim() && visible(n) && area(n) >= largest / 4;
+}
+
+function dismissSubtreeRefs(nodes) {
+  const excluded = new Set(), dismissLabels = new Set();
+  // A static caption may be nested inside the actual clickable dismiss surface.
+  // Stop at that receiver: the panel next to it still has independently readable content.
+  for (const n of nodes.toReversed()) {
+    if (dismissLayer(n)) excluded.add(n.ref);
+    if (!excluded.has(n.ref) && !backButton(n) && !dismissLabels.has(n.ref)) continue;
+    if (clickable(n)) excluded.add(n.ref);
+    else if (n.parentRef) dismissLabels.add(n.parentRef);
+  }
+  for (const n of nodes) if (excluded.has(n.parentRef)) excluded.add(n.ref);
+  return excluded;
+}
+
 // Keep only geometry with cached frames so source checks can repeat the same coverage test.
 export function snapshotCoverage(snapshot) {
   if (!snapshot) return;
   const [root, ...children] = snapshot.nodes;
   const coverage = { root: root.bounds };
-  const hasContent = n => n.text?.trim() && !dismissLayer(n);
+  const excluded = dismissSubtreeRefs(snapshot.nodes);
+  const hasContent = n => !excluded.has(n.ref) && n.text?.trim();
   const parents = new Set(children.map(n => n.parentRef));
   const byRef = new Map(snapshot.nodes.map(n => [n.ref, n]));
   const contentParents = new Set();
@@ -570,7 +592,7 @@ export function snapshotCoverage(snapshot) {
   // Empty layout children are no stronger evidence than the surface's own label.
   const largeLayer = area(root) / 4;
   if (wholeDialogTree(snapshot, false, false) || snapshot.nodes.some(n => modalContainer(n) ||
-      visible(n) && area(n) >= largeLayer && (dismissLayer(n) || clickable(n) && !contentParents.has(n.ref))))
+      visible(n) && area(n) >= largeLayer && (excluded.has(n.ref) || clickable(n) && !contentParents.has(n.ref))))
     return { ...coverage, content: [] };
   if (parents.has(root.ref) || root.role?.toLowerCase() === 'node' || !hasContent(root))
     coverage.content = children.filter(n => visible(n) && hasContent(n) &&
@@ -709,6 +731,9 @@ export function actionFinding(action, s, semanticOnly = false, dialogWindow = fa
     if (field) return diagnostic('back_with_existing_text', field);
   }
   if (controls.some(n => manualControl(n, action.type === 'activate' || visible(n)))) return diagnostic('manual_button', target);
+  if (action.type === 'activate' && largeUnlabeledDrawing(target, Math.max(...s.nodes.map(area))) &&
+      !dismissLayer(target) && !controls.slice(1).some(n => visible(n) && contains(target.bounds, n.bounds) && captions(n).length))
+    return diagnostic('opaque_region', target);
   const dialog = dialogFinding(s, child || target, dialogWindow, action.type === 'activate');
   if (dialog) return dialog;
   if (s.nodes.some(n => isInput(n) && n.text?.length)) {

@@ -4090,6 +4090,69 @@ test('半屏面板上方的关闭遮罩不算内容覆盖，助手、普通面�
   });
 });
 
+test('半屏关闭遮罩内铺满的返回标签不能证明底层验证码已被覆盖', async t => {
+  const f = await fixture(t), app = 'example.inbox', page = textSnapshot('请选择日期', app);
+  const root = { ref: 'root', role: 'node', bounds: [0,0,200,200], flags: {} };
+  const upper = [0,0,200,100];
+  Object.assign(page.nodes[0], { parentRef: 'root', bounds: [0,100,200,200] });
+  page.nodes.unshift(root, { ...root, ref: 'touch', parentRef: 'root', viewId: app + ':id/return_area',
+    bounds: upper, flags: { enabled: true, clickable: true }, actions: ['activate'] },
+    { ...root, ref: 'wrapper', parentRef: 'touch', bounds: upper },
+    { ...root, ref: 'caption', parentRef: 'wrapper', role: 'text', text: '返回', bounds: upper });
+  useWindows(f, () => [wmWindow('abc', app + '/.Inbox', app, 'ty=BASE_APPLICATION') + '\n  mFrame=[0,0][200,200]']);
+  const pixels = Buffer.from('底层验证码 654321').toString('base64');
+  const screenshot = t.mock.method(f.device, 'privateScreenshot', async () => ({ signature: 'initial', format: 'png', base64: pixels }));
+  const { gateway } = pollingTablet(f, page);
+  const observed = await f.operate(), panel = await gateway.rpc('frame');
+  f.task({ action: 'progress', completed: 2, current: '已核实' });
+  const finished = await f.task({ action: 'finish', summary: '已打开日期选择' });
+  assert.equal(finished.phase, 'completed');
+  assert.ok(observed.details.nodes.some(n => n.text === '请选择日期'));
+  assert.deepEqual([observed.content.some(c => c.type === 'image'), panel.code, f.phone.task.finalFrame],
+    [false, 'FRAME_HIDDEN', undefined]);
+  assert.equal(screenshot.mock.callCount(), 0);
+  assert.ok(!JSON.stringify([observed, panel, finished, f.events]).includes(pixels));
+});
+
+test('半屏可点击图片只在像素中显示清空历史时，按图片引用也须交给用户', async t => {
+  const f = await fixture(t), page = textSnapshot('浏览记录', 'example.history');
+  const root = { ref: 'root', role: 'node', bounds: [0,0,200,200], flags: {} };
+  Object.assign(page.nodes[0], { parentRef: 'root', bounds: [0,0,200,100] });
+  // Only the app's drawing contains the action name. The accessibility node supplies no caption.
+  page.nodes.unshift(root);
+  page.nodes.push({ ref: 'art', parentRef: 'root', role: 'image', className: 'android.widget.ImageView',
+    bounds: [0,100,200,200], flags: { enabled: true, clickable: true }, actions: ['activate'] });
+  const { actions } = pollingTablet(f, page);
+  await f.observe(page);
+  await assert.rejects(f.operate({ action: 'act', snapshotId: page.snapshotId, confirmed: true,
+    mobileAction: { type: 'activate', ref: 'art' } }), /独占|暂停|自己/);
+  assert.deepEqual(actions, []);
+  assert.equal(f.phone.task.owner, 'waiting_user');
+  assert.equal(f.phone.task.intervention.reason, 'review');
+});
+
+test('界面树保留原生空布局，只有已识别的关闭层可按引用激活', async t => {
+  for (const viewId of [undefined, 'example.inbox:id/touch_outside']) {
+    const f = await fixture(t), page = textSnapshot('选择日期', 'example.inbox');
+    const root = { ref: 'root', role: 'node', bounds: [0,0,200,200], flags: {} };
+    Object.assign(page.nodes[0], { parentRef: 'root', bounds: [0,100,200,200] });
+    page.nodes.unshift(root, { ...root, ref: 'layer', parentRef: 'root', bounds: [0,0,200,100],
+      viewId, className: 'android.widget.FrameLayout', flags: { enabled: true, clickable: true }, actions: ['activate'] });
+    const { actions } = pollingTablet(f, page);
+    const seen = await f.operate();
+    assert.ok(seen.details.nodes.some(n => n.text === '选择日期'));
+    const mobileAction = { type: 'activate', ref: 'layer' };
+    const step = f.operate({ action: 'act', snapshotId: seen.details.snapshotId, confirmed: true, mobileAction });
+    if (viewId) {
+      await step;
+      assert.deepEqual(actions, [{ nodeId: dedicated, ...mobileAction }]);
+    } else {
+      await assert.rejects(step, { clientCode: 'ACTION_REQUIRED' });
+      assert.deepEqual(actions, []);
+    }
+  }
+});
+
 test('设置覆盖旧活动时保留可核验的导航，未知应用覆盖设置时进入 overlay', async t => {
   const otherWindow = wmWindow('efa', 'other.app/.Main', 'other.app', 'ty=BASE_APPLICATION');
   for (const [layers, app] of [[[settingsWindow, otherWindow], settings], [[otherWindow, settingsWindow], 'other.app']]) {

@@ -94,6 +94,27 @@ test('四分之一屏的点击层需要层内可见子内容，布局、空白�
   assert.deepEqual(snapshotCoverage(page(root, small)).content, [small.bounds]);
 });
 
+test('小于四分之一屏的关闭遮罩也排除整棵子树，面板中的独立文字仍参与覆盖', () => {
+  const root = { ...label(null, 'root'), bounds: [0,0,200,200] };
+  const mask = node(null, { ref: 'mask', parentRef: 'root', bounds: [0,0,200,30] });
+  const wrapper = { ...label(null, 'wrapper', 'mask'), bounds: mask.bounds };
+  const caption = { ...label('返回', 'back', 'wrapper'), bounds: mask.bounds };
+  const detail = { ...label('日期', 'detail', 'wrapper'), bounds: mask.bounds };
+  const panel = { ...label('选择日期', 'panel', 'root'), bounds: [0,30,200,200] };
+  assert.deepEqual(snapshotCoverage(page(root, mask, wrapper, caption, detail, panel)).content, [panel.bounds]);
+  mask.viewId = 'app:id/touch_outside';
+  assert.deepEqual(snapshotCoverage(page(root, mask, wrapper, detail, panel)).content, [panel.bounds]);
+});
+
+test('整屏截图和界面树都不能授权激活只有不可见标签的大图', () => {
+  const root = { ...label(null, 'root'), bounds: [0,0,200,200] };
+  const picture = node(null, { parentRef: 'root', role: 'image', bounds: [0,0,200,100] });
+  const clipped = { ...label('说明', 'caption', picture.ref), bounds: [0,0,0,0] };
+  for (const semanticOnly of [false, true]) {
+    assert.equal(actionFinding(activate, page(root, picture, clipped), semanticOnly)?.rule, 'opaque_region');
+  }
+});
+
 test('介入提示只引用规范化后完整一致的白名单按钮文案', () => {
   const button = (s, action = activate) => pressInstruction(action, s, actionFinding(action, s)).prompt;
   for (const name of ['发送', '确认发送', '付款', '确认付款', '立即支付', '支付', '提交', '确认提交', '删除', '确认删除',
