@@ -573,3 +573,64 @@ test('模型可选的每种平板操作在普通页面上都能通过校验，�
     assert.equal(actionFinding({ type: 'global_action', name }, ordinary), undefined,
       `全局操作 ${name} 会被平板规则拒绝，不要放进模型可选列表`);
 });
+
+test('真机桌面的壁纸遮罩和「主屏幕」说明层不让整屏截图隐藏，其他读不到的绘制区仍隐藏', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const real = JSON.parse(await readFile(new URL('./fixtures/real-home/snapshot.json', import.meta.url)));
+  const launcher = real.package;
+  const clone = () => structuredClone(real);
+  const r = inspectSnapshot(clone());
+  assert.ok(r.snapshot && !r.semanticOnly && !r.sensitive, JSON.stringify(r.diagnostic));
+  const edit = (ref, change) => { const s = clone(); change(s.nodes.find(n => n.ref === ref), s); return s; };
+  const page = real.nodes.find(n => n.contentDescription === '主屏幕' && n.parentRef === 'n4').ref;
+  const variants = {
+    '说明层可点': edit(page, n => { n.flags.clickable = true; n.actions = ['activate']; }),
+    '说明层带操作': edit(page, n => { n.actions = ['scroll_forward']; }),
+    '说明层有子节点': edit(page, (n, s) => s.nodes.push({ ...structuredClone(n), ref: 'x1', parentRef: n.ref, contentDescription: null })),
+    '说明层带资源标识': edit(page, n => { n.viewId = launcher + ':id/photo'; }),
+    '说明层是图片': edit(page, n => { n.role = 'image'; }),
+    '说明层不在桌面拖放层下': edit(page, n => { n.parentRef = 'n3'; }),
+    '遮罩可点': edit('n5', n => { n.flags.clickable = true; }),
+    '说明层是别的描述': edit(page, n => { n.contentDescription = '图片预览'; }),
+    '最近任务打开': edit('n5', (n, s) => s.nodes.push({ ...structuredClone(n), ref: 'x2', viewId: launcher + ':id/overview_panel' })),
+    '工作区没铺满': edit('n6', n => { n.bounds = [0, 0, 1280, 1600]; }),
+    '大块无文字小部件图片': edit(page, n => { n.role = 'image'; n.viewId = 'com.example.widget:id/photo'; n.contentDescription = null; n.parentRef = 'n8'; }),
+    '其他应用同样结构': (() => { const s = clone(); s.package = 'com.example.app';
+      for (const n of s.nodes) if (n.viewId?.startsWith(launcher)) n.viewId = n.viewId.replace(launcher, s.package); return s; })(),
+  };
+  for (const [name, s] of Object.entries(variants)) {
+    const v = inspectSnapshot(s);
+    assert.ok(v.semanticOnly || v.sensitive, name);
+  }
+});
+
+test('真机桌面走窗口核验：静止桌面可出图，壁纸遮罩之外的读不到层或最近任务仍只回界面树', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { windowContext } = await import('../lib/windows.js');
+  const real = JSON.parse(await readFile(new URL('./fixtures/real-home/snapshot.json', import.meta.url)));
+  const dump = await readFile(new URL('./fixtures/real-home/windows.txt', import.meta.url), 'utf8');
+  const shell = async () => { throw new Error('不应再查系统'); };
+  // As in classifyScreen: the tree check and the window check both have to allow pixels.
+  const context = async s => { const page = inspectSnapshot(s);
+    const c = await windowContext(dump, s.package, false, shell, snapshotCoverage(page.snapshot ?? s));
+    return { ...c, semanticOnly: c.semanticOnly || page.semanticOnly || !!page.sensitive }; };
+  const ok = await context(structuredClone(real));
+  assert.ok(!ok.semanticOnly && !ok.privateSource, JSON.stringify(ok));
+  const launcher = real.package;
+  const page = real.nodes.find(n => n.contentDescription === '主屏幕' && n.parentRef === 'n4');
+  const variants = {
+    '最近任务打开': s => s.nodes.push({ ...structuredClone(page), ref: 'x2', contentDescription: null, viewId: launcher + ':id/overview_panel' }),
+    '说明层是别的描述': s => { s.nodes.find(n => n.ref === page.ref).contentDescription = '图片预览'; },
+    '桌面上多一层可点大块': s => s.nodes.push({ ...structuredClone(page), ref: 'x3', contentDescription: null, flags: { ...page.flags, clickable: true } }),
+  };
+  for (const [name, change] of Object.entries(variants)) {
+    const s = structuredClone(real); change(s);
+    assert.ok((await context(s)).semanticOnly, name);
+  }  // A third-party live wallpaper can draw notification text behind the desktop.
+  const start = dump.indexOf('Window{1d523af'), end = dump.indexOf('Window #', start);
+  const live = dump.slice(0, start) + dump.slice(start, end)
+    .replaceAll('com.android.systemui.wallpapers.ImageWallpaper', 'org.kustom.wallpaper.KustomWallpaper')
+    .replace('package=com.android.systemui', 'package=org.kustom.wallpaper') + dump.slice(end);
+  const c = await windowContext(live, real.package, false, shell, snapshotCoverage(inspectSnapshot(structuredClone(real)).snapshot));
+  assert.ok(c.semanticOnly || c.privateSource, '第三方动态壁纸');
+});

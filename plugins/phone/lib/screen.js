@@ -473,8 +473,9 @@ export function inspectSnapshot(s, verifiedTutorial = false) {
     }
   }
   if (!labeled.size) return withhold('review', 'unlabeled_tree');
+  const launcherWorkspace = desktop && launcherDesktop(nodes, app);
   const unreadable = s.nodes.filter(n => /(?:SurfaceView|TextureView)$/i.test(n.role || '') || !hasLabeledChild.has(n.ref) &&
-    (n.role === 'web_view' || largeUnlabeledDrawing(n, largest)));
+    (n.role === 'web_view' || largeUnlabeledDrawing(n, largest)) && !(launcherWorkspace && launcherLayer(n, nodes, app)));
   const snapshot = { snapshotId: s.snapshotId, package: app, windowTitle, nodes };
   if (unreadable.length) {
     // A dismiss layer can keep the checked tree usable. Any other unreadable app content still requires review.
@@ -555,6 +556,26 @@ function dismissLayer(n) {
     captions(n).some(label => /关闭|收起|取消|遮罩|蒙层|空白处|^(?:背景|background)$|\b(?:close|dismiss|cancel|scrim|backdrop|(?:tap|touch|click) outside)\b/iu.test(label.trim()));
 }
 
+// Pixel Launcher keeps two empty layers directly in its own drag layer: the
+// wallpaper scrim and the page node described 「主屏幕」 / "Home" over the
+// workspace. Neither has children or actions; icons and widgets stay checked.
+function launcherLayer(n, nodes, app) {
+  if (n.role !== 'node' || n.text?.trim() || clickable(n) || n.flags?.scrollable || n.flags?.editable ||
+      n.actions?.length || nodes.some(c => c.parentRef === n.ref)) return false;
+  if (nodes.find(p => p.ref === n.parentRef)?.viewId !== app + ':id/drag_layer') return false;
+  return n.viewId === app + ':id/scrim_view' || !n.viewId && /^(?:主屏幕|Home(?: screen)?)$/i.test(n.contentDescription?.trim() ?? '');
+}
+
+// The launcher's own workspace fills its drag layer and no overview is open
+// (recent-task thumbnails show other apps' pixels).
+function launcherDesktop(nodes, app) {
+  if (!isHome(app)) return false;
+  const drag = nodes.find(n => n.viewId === app + ':id/drag_layer');
+  return !!drag && nodes.some(n => n.parentRef === drag.ref && n.viewId === app + ':id/workspace' && visible(n) &&
+      contains(n.bounds, drag.bounds) && contains(drag.bounds, nodes[0].bounds)) &&
+    !nodes.some(n => visible(n) && /:id\/(?:overview_panel|snapshot|task\w*|split_\w+)$/.test(n.viewId ?? ''));
+}
+
 function largeUnlabeledDrawing(n, largest) {
   return ['node','image'].includes(n.role) && !n.text?.trim() && visible(n) && area(n) >= largest / 4;
 }
@@ -578,7 +599,11 @@ export function snapshotCoverage(snapshot) {
   if (!snapshot) return;
   const [root, ...children] = snapshot.nodes;
   const coverage = { root: root.bounds };
-  const excluded = dismissSubtreeRefs(snapshot.nodes);
+  // On the verified desktop the wallpaper shows through the launcher's empty
+  // layers; only the root must cover the frame. The window check accepts that
+  // only for the system's static image wallpaper (a live one can draw anything).
+  const workspace = launcherDesktop(snapshot.nodes, snapshot.package);
+  const excluded = dismissSubtreeRefs(workspace ? snapshot.nodes.filter(n => !launcherLayer(n, snapshot.nodes, snapshot.package)) : snapshot.nodes);
   const hasContent = n => !excluded.has(n.ref) && n.text?.trim();
   const parents = new Set(children.map(n => n.parentRef));
   const byRef = new Map(snapshot.nodes.map(n => [n.ref, n]));
@@ -598,6 +623,7 @@ export function snapshotCoverage(snapshot) {
     (excluded.has(n.ref) || clickable(n) && (!controlParents.has(n.ref) || !contentParents.has(n.ref)));
   if (wholeDialogTree(snapshot, false, false) || snapshot.nodes.some(n => modalContainer(n) || unverifiedLayer(n)))
     return { ...coverage, content: [] };
+  if (workspace) return { ...coverage, desktop: true };
   if (parents.has(root.ref) || root.role?.toLowerCase() === 'node' || !hasContent(root))
     coverage.content = children.filter(n => visible(n) && hasContent(n) &&
       (!parents.has(n.ref) || actionable(n) && area(n) < largeLayer)).map(n => n.bounds);

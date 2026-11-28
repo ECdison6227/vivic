@@ -340,7 +340,7 @@ class ObservedPixels {
     return edge.outside.every(({ bounds, hash }) => sample.regionSignature(bounds) === hash) &&
       edge.areas.every(bar => !bar.protected || sample.regionSignature(bar.bounds) === bar.hash);
   }
-  bindMotionNodes({ nodes, package: app }, systemBars, reference, settingsUptime) {
+  bindMotionNodes({ nodes, package: app }, systemBars, reference, settingsUptime, { clocksOnly = false } = {}) {
     if (!this.#valid) return;
     const screen = [0, 0, this.#width, this.#height];
     const windows = (systemBars ?? []).filter(a => contains(screen, a.bounds) && area(a.bounds) < area(screen));
@@ -353,7 +353,7 @@ class ObservedPixels {
       // strokes. No rounding to tile edges and no credit from panel samples.
       clocks.push({ type: 'CLOCK', bounds: settingsUptime.bounds, siblingPane: settingsUptime.pane });
     }
-    for (const region of [...windows, ...clocks]) {
+    for (const region of [...clocksOnly ? [] : windows, ...clocks]) {
       const { bounds } = region;
       const hash = reference.regionSignature(bounds);
       if (!hash) continue;
@@ -674,6 +674,21 @@ async function slowObservation(capture, first, firstFrozen, signal, clock, onAnc
   return { before: last.sample, pixels: new ObservedPixels(reference, intervals, valid, sampling), reused: false };
 }
 
+// A baseline from one panel refresh: only the clock areas of the tree read
+// between its two captures may change. No sampled motion credit.
+export function refreshPixels(before, page) {
+  const pixels = new ObservedPixels(before, [], true, false);
+  pixels.bindMotionNodes(page.snapshot, page.systemBars, before, page.settingsUptime);
+  return pixels;
+}
+// The baseline a finish compares against: the exact image the assistant saw,
+// where only clocks verified in its tree may change. System bars carry state
+// (network, battery), so unlike the live view they are compared too.
+export function completionPixels(image, page) {
+  const pixels = new ObservedPixels(image, [], true, false);
+  pixels.bindMotionNodes(page.snapshot, page.systemBars, image, page.settingsUptime, { clocksOnly: true });
+  return pixels;
+}
 export async function sampleMotion(capture, signal, { first, settle = false, cached, debug, onAnchor } = {}, clock = samplingClock) {
   const requested = clock.now();
   let firstFrozen;

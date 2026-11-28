@@ -6,7 +6,7 @@ import { elapsedSeconds } from './settings-pane.js';
 import { packageName } from './desktop.js';
 import { debugTarget, debugTreeDiff, observationIds, writeDebugSnapshot } from './debug-snapshots.js';
 import { NodePermits } from './node-policy.js';
-import { inputNode } from './pixels.js';
+import { completionPixels, inputNode, refreshPixels } from './pixels.js';
 import { activationNotice, activationVersion, gatewayOwnerKey, resolveOwner } from './activation.js';
 
 import { PhoneError } from './errors.js';
@@ -66,7 +66,8 @@ const finishChanged = '界面树已变化，请重新 observe 核实结果后再
 const finishImageChanged = '无法确认画面与助手观察时的截图一致，请重新 observe 核实结果后再调用 finish';
 
 function checkCompletionImage(image, sample) {
-  if (image && image.signature !== sample?.signature) image.changed = true;
+  if (image && image.signature !== sample?.signature && !(sample && image.pixels?.check(sample, 'completionImage')))
+    image.changed = true;
 }
 
 function verifiedCompletionTimer(observed, page, original, current) {
@@ -836,12 +837,14 @@ export class Phone {
         if (after) {
           pixels = f.pixels;
           pixels.bindTargets(snapshot.nodes, before, after);
-          if (after.signature !== before.signature) this.logProtection(app, diagnostic('frame_changed'));
+          // As in watch(): verified clock motion alone doesn't hide the frame.
+          if (after.signature !== before.signature && !pixels.check(after, 'mobileResult.frame'))
+            this.logProtection(app, diagnostic('frame_changed'));
           else if (f.observing && !semanticOnly) {
             const frame = await this.device.privateScreenshot(guard, after);
             guard();
             this.frame = { ...frame, app, tutorial, dialogWindow, systemBars: page.systemBars,
-              coverage: page.coverage, displayFrameId: randomUUID() };
+              coverage: page.coverage, pixels: completionPixels(after, page), displayFrameId: randomUUID() };
             delete this.task.needsFreshFrame;
           }
         }
@@ -865,7 +868,7 @@ export class Phone {
       // A new tree or a panel frame cannot replace the last image delivered to the assistant.
       if (this.frame) {
         content.push({ type: 'image', mimeType: 'image/' + this.frame.format, data: this.frame.base64 });
-        this.task.observedImage = { signature: this.frame.signature };
+        this.task.observedImage = { signature: this.frame.signature, pixels: this.frame.pixels };
       } else if (f.node === this.device.nodeId && f.before) {
         checkCompletionImage(this.task.observedImage, f.before);
         checkCompletionImage(this.task.observedImage, after);
@@ -1199,9 +1202,9 @@ export class Phone {
       const before = await this.device.captureScreen(guard);
       guard();
       const image = this.task.observedImage;
-      checkCompletionImage(image, before);
       const pixels = this.observation?.pixels; // External nodes have no dedicated-screen samples.
       pixels?.check(before, 'watch.beforeTree');
+      checkCompletionImage(image, before);
       if (this.frame?.signature === before.signature) {
         const frame = this.frame;
         if (await this.checkFrameSource(frame, guard)) return publicFrame(frame);
@@ -1212,16 +1215,21 @@ export class Phone {
       requirePhone(!s.semanticOnly, frameHint(s) + (s.tutorial ? tutorialHint : ''), 'FRAME_HIDDEN');
       const after = await this.device.captureScreen(guard);
       guard();
+      // Changes confined to the clock areas verified against the assistant's
+      // still-current tree, or against the tree read between these two
+      // captures (a ticking second hand), don't hide the live view.
+      const refresh = refreshPixels(before, s);
+      const verified = pixels?.check(after, 'watch.afterTree') && this.observation?.pixels === pixels ||
+        refresh.check(after, 'watch.refreshTree');
       checkCompletionImage(image, after);
-      if (before.signature !== after.signature) {
-        pixels?.check(after, 'watch.afterTree');
+      if (!verified) {
         this.logProtection(s.app, diagnostic('frame_changed'));
         throw new PhoneError('画面正在变化，请刷新', { code: 'FRAME_HIDDEN' });
       }
       const frame = await this.device.privateScreenshot(guard, after);
       guard();
       this.frame = { ...frame, app: s.app, tutorial: s.tutorial, dialogWindow: s.dialogWindow, systemBars: s.systemBars,
-        coverage: s.coverage, displayFrameId: randomUUID() };
+        coverage: s.coverage, pixels: completionPixels(after, s), displayFrameId: randomUUID() };
       return publicFrame(this.frame);
     }, check);
     this.panelRead = read;

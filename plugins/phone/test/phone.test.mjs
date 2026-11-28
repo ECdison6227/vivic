@@ -850,6 +850,39 @@ test('finish 复核助手看过的整屏像素，状态灯变色须重新观察'
   });
 });
 
+test('finish 不把观察时学到的闪烁区域当成可变：闪绿的状态灯转红须重新观察', async t => {
+  const f = await fixture(t), page = snapshot('设备状态', 'example.monitor');
+  let red = false;
+  // A ProgressBar-owned blinking light is learned as motion while sampling.
+  page.nodes.push({ ref: 'lamp', role: 'node', className: 'android.widget.ProgressBar', bounds: [120, 40, 136, 60], flags: { enabled: true } });
+  pixelTablet(f, (pixel, capture) => pixel(128, 50, red ? 255 : 0, red ? 0 : 160 + capture % 2 * 95, 0));
+  pollingTablet(f, page);
+  f.device.sampleObservation = AndroidDevice.prototype.sampleObservation;
+  assert.ok((await f.operate()).content.some(c => c.type === 'image'));
+  f.task({ action: 'progress', completed: 2, current: '已查看状态灯' });
+  red = true;
+  await assert.rejects(f.task({ action: 'finish', summary: '状态灯为绿' }), /截图一致.*observe/);
+  assert.equal(f.phone.task.summary, undefined);
+  assert.ok(!f.events.some(e => e.kind === 'completed'));
+});
+
+test('finish 逐像素核对系统状态栏：无线网络图标消失须重新观察，面板照常出图', async t => {
+  const f = await fixture(t), page = textSnapshot('无线网络：已连接');
+  page.nodes[0].bounds = [0, 27, 224, 140];
+  let wifi = true;
+  useWindows(f, () => [wmWindow('abc', 'StatusBar', sysui, 'ty=STATUS_BAR') + '\n  mDisplayId=0\n  mFrame=[0,0][224,27]',
+    settingsWindow + '\n  mDisplayId=0\n  mFrame=[0,27][224,140]']);
+  const { gateway } = pollingTablet(f, page);
+  pixelTablet(f, pixel => { if (wifi) pixel(200, 10, 0, 0, 0); });
+  assert.ok((await f.operate()).content.some(c => c.type === 'image'));
+  f.task({ action: 'progress', completed: 2, current: '已查看网络' });
+  wifi = false;
+  assert.ok((await gateway.rpc('frame')).base64); // The live view still exempts verified system bars.
+  await assert.rejects(f.task({ action: 'finish', summary: '无线网络已连接' }), /截图一致.*observe/);
+  assert.equal(f.phone.task.summary, undefined);
+  assert.ok(!f.events.some(e => e.kind === 'completed'));
+});
+
 test('只返回界面树的重新观察保留最后交给助手的状态灯截图', async t => {
   for (const interrupted of [false, true]) await t.test(interrupted ? '中间观察曾失败' : '连续观察', async t => {
     const f = await fixture(t), page = snapshot('设备状态', 'example.monitor');
@@ -1683,15 +1716,111 @@ test('真机桌面秒针每 1000ms 跳动，20 个随机相位下 App 轮询后�
       return samples[tick % 2];
     };
     const seen = await f.operate();
-    assert.ok(seen.content.every(c => c.type === 'text'));
+    assert.ok(seen.content.some(c => c.type === 'image'), '秒针相位 ' + phase);
     assert.ok(performance.now() - start >= 1200 && ticks.size >= 2, '秒针相位 ' + phase);
     await new Promise(resolve => setTimeout(resolve, Math.max(0, 1300 - (performance.now() - start))));
-    assert.equal((await gateway.rpc('frame')).code, 'FRAME_HIDDEN');
+    assert.ok((await gateway.rpc('frame')).base64, '秒针相位 ' + phase);
     const step = await f.operate({ action: 'act', confirmed: true, snapshotId: seen.details.snapshotId,
       mobileAction: { type: 'activate', ref: target.ref } });
     assert.equal(step.details.outcome.code, 'completed', '秒针相位 ' + phase);
     assert.deepEqual(actions, [{ nodeId: dedicated, type: 'activate', ref: 'n51' }]);
   }
+});
+
+test('面板实时画面：取图前后只有已核实的秒针在动仍出图，表盘外有变化就藏', async t => {
+  const dir = join(import.meta.dirname, 'fixtures', 'real-desktop');
+  const { snapshot: page } = JSON.parse(await readFile(join(dir, 'snapshot.json'), 'utf8'));
+  const row = page.nodes.find(n => n.ref === 'n46');
+  const samples = await realDesktopFrames(dir, row);
+  const load = async name => PNG.sync.read(await readFile(join(dir, name + '.png')));
+  const hotseat = await load('hotseat'), clock = await load('clock-2'), screen = new PNG({ width: 2560, height: 1600 });
+  hotseat.data[0] ^= 0xff; // One hotseat pixel outside the verified clock.
+  PNG.bitblt(hotseat, screen, 0, 0, hotseat.width, hotseat.height, row.bounds[0], row.bounds[1]);
+  PNG.bitblt(clock, screen, 0, 0, clock.width, clock.height, 445, 361);
+  const outside = new ScreenSample(PNG.sync.write(screen));
+  for (const [label, after, shown] of [['秒针跳动', samples[1], true], ['表盘外变化', outside, false]]) await t.test(label, async t => {
+    const f = await fixture(t), { gateway } = pollingTablet(f, page);
+    f.device.sampleObservation = AndroidDevice.prototype.sampleObservation;
+    const start = performance.now();
+    f.device.captureScreen = async guard => { guard(); return samples[Math.floor((performance.now() - start) / 1000) % 2]; };
+    await f.operate();
+    const queue = [samples[0], after];
+    f.device.captureScreen = async guard => { guard(); return queue.length > 1 ? queue.shift() : queue[0]; };
+    const frame = await gateway.rpc('frame');
+    if (shown) assert.ok(frame.base64);
+    else assert.equal(frame.code, 'FRAME_HIDDEN');
+  });
+});
+
+test('面板实时画面：底栏活图标变化让助手的比对作废后，面板按本次读到的界面树核实秒针仍出图', async t => {
+  const dir = join(import.meta.dirname, 'fixtures', 'real-desktop');
+  const { snapshot: page } = JSON.parse(await readFile(join(dir, 'snapshot.json'), 'utf8'));
+  const row = page.nodes.find(n => n.ref === 'n46');
+  const samples = await realDesktopFrames(dir, row);
+  const load = async name => PNG.sync.read(await readFile(join(dir, name + '.png')));
+  const hotseat = await load('hotseat');
+  hotseat.data[0] ^= 0xff; // The dock's live Clock icon ticked over to the next minute.
+  const ticked = await Promise.all(['clock-1', 'clock-2', 'clock-1'].map(async (name, i) => {
+    const clock = await load(name), screen = new PNG({ width: 2560, height: 1600 });
+    PNG.bitblt(hotseat, screen, 0, 0, hotseat.width, hotseat.height, row.bounds[0], row.bounds[1]);
+    PNG.bitblt(clock, screen, 0, 0, clock.width, clock.height, 445, 361);
+    if (i === 2) screen.data[(1500 * 2560 + 100) * 4] ^= 0xff; // Outside every verified clock.
+    return new ScreenSample(PNG.sync.write(screen));
+  }));
+  for (const [label, after, shown] of [['只有秒针在动', ticked[1], true], ['表盘外也有变化', ticked[2], false]]) await t.test(label, async t => {
+    const f = await fixture(t), { gateway } = pollingTablet(f, page);
+    f.device.sampleObservation = AndroidDevice.prototype.sampleObservation;
+    const start = performance.now();
+    f.device.captureScreen = async guard => { guard(); return samples[Math.floor((performance.now() - start) / 1000) % 2]; };
+    await f.operate();
+    const stale = [ticked[0], ticked[1]];
+    f.device.captureScreen = async guard => { guard(); return stale.length > 1 ? stale.shift() : stale[0]; };
+    await gateway.rpc('frame'); // The assistant's comparison is now void.
+    assert.ok(!f.phone.observation?.pixels?.valid);
+    const queue = [ticked[0], after];
+    f.device.captureScreen = async guard => { guard(); return queue.length > 1 ? queue.shift() : queue[0]; };
+    const frame = await gateway.rpc('frame');
+    if (shown) assert.ok(frame.base64);
+    else assert.equal(frame.code, 'FRAME_HIDDEN');
+  });
+});
+
+test('真机桌面：助手看过附图后秒针跳一格仍能收尾，表盘外有变化须重新观察', async t => {
+  const dir = join(import.meta.dirname, 'fixtures', 'real-desktop');
+  const { snapshot: page } = JSON.parse(await readFile(join(dir, 'snapshot.json'), 'utf8'));
+  const row = page.nodes.find(n => n.ref === 'n46');
+  const samples = await realDesktopFrames(dir, row);
+  const load = async name => PNG.sync.read(await readFile(join(dir, name + '.png')));
+  const hotseat = await load('hotseat'), clock = await load('clock-2'), screen = new PNG({ width: 2560, height: 1600 });
+  hotseat.data[0] ^= 0xff; // One hotseat pixel outside the verified clock.
+  PNG.bitblt(hotseat, screen, 0, 0, hotseat.width, hotseat.height, row.bounds[0], row.bounds[1]);
+  PNG.bitblt(clock, screen, 0, 0, clock.width, clock.height, 445, 361);
+  const outside = new ScreenSample(PNG.sync.write(screen));
+  for (const [label, panel, ticked, done] of [['收尾时秒针跳一格', false, samples, true], ['面板刷新后秒针跳一格', true, samples, true],
+    ['收尾时表盘外有变化', false, [samples[0], outside], false]]) await t.test(label, async t => {
+    const f = await fixture(t), { gateway } = pollingTablet(f, page);
+    f.device.sampleObservation = AndroidDevice.prototype.sampleObservation;
+    const start = performance.now();
+    f.device.captureScreen = async guard => { guard(); return samples[Math.floor((performance.now() - start) / 1000) % 2]; };
+    const seen = await f.operate();
+    const image = seen.content.find(c => c.type === 'image');
+    assert.ok(image);
+    f.task({ action: 'progress', completed: 2, current: '已查看桌面' });
+    if (panel) {
+      const queue = [samples[0], samples[1]];
+      f.device.captureScreen = async guard => { guard(); return queue.length > 1 ? queue.shift() : queue[0]; };
+      assert.ok((await gateway.rpc('frame')).base64);
+    }
+    // Every capture during finish lands on the other side of a second.
+    let n = 0;
+    f.device.captureScreen = async guard => { guard(); return ticked[n++ % 2]; };
+    const finish = f.task({ action: 'finish', summary: '桌面有设置图标' });
+    if (done) assert.equal((await finish).phase, 'completed');
+    else {
+      await assert.rejects(finish, /截图一致.*observe/);
+      assert.equal(f.phone.task.summary, undefined);
+    }
+  });
 });
 
 test('真机桌面 07:13 跨分钟诊断：表盘和无障碍日期行同时刷新，原快照仍可打开设置', async t => {
@@ -1728,7 +1857,7 @@ test('真机桌面 07:13 跨分钟诊断：表盘和无障碍日期行同时刷�
     for (const d of clear.treeDifferences) nodes.get(d.ref)[d.field] = d.newValue;
     if (panel) {
       f.clock.advance(1300);
-      assert.equal((await gateway.rpc('frame')).code, 'FRAME_HIDDEN');
+      assert.ok((await gateway.rpc('frame')).base64);
     }
     const step = await f.operate({ action: 'act', confirmed: true, snapshotId, mobileAction: action });
     assert.equal(step.details.outcome.code, 'completed');

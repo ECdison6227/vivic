@@ -116,7 +116,9 @@ export async function windowContext(dump, observed, observedTutorial, shell, cov
   const top = windows[0];
   // A sheet can also be the accessible root inside a single activity window.
   // Only the verified system bars may extend beyond that root.
-  const uncovered = uncoveredTree(top.frame, coverage, systemBars);
+  const wallpapers = layers.filter(w => w.type === 'WALLPAPER');
+  const uncovered = uncoveredTree(top.frame, coverage, systemBars) || !!coverage?.desktop &&
+    !(wallpapers.length && wallpapers.every(w => w.verifiedOwner === systemUi && w.title === 'com.android.systemui.wallpapers.ImageWallpaper'));
   let tutorial = false;
   if (isHome(top.verifiedOwner) && top.title === 'Taskbar Overlay')
     tutorial = observed === top.owner && observedTutorial ||
