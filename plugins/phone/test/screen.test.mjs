@@ -130,6 +130,15 @@ test('整屏截图和界面树都不能授权激活只有不可见标签的大�
   }
 });
 
+test('只有无障碍描述的大图卡片即使带独立按钮也交给用户；清空类文字按删除处理', () => {
+  const root = { ...label(null, 'root'), bounds: [0,0,200,200] };
+  const card = node(null, { ref: 'card', parentRef: 'root', role: 'image', contentDescription: '浏览记录', bounds: [0,0,200,100] });
+  const help = node('帮助', { ref: 'help', parentRef: 'card', bounds: [150,0,200,40] });
+  assert.equal(actionFinding({ type: 'activate', ref: 'card' }, page(root, card, help))?.rule, 'opaque_region');
+  const clear = node('清空历史', { ref: 'clear', parentRef: 'root', bounds: [0,150,80,190] });
+  assert.equal(actionFinding({ type: 'activate', ref: 'clear' }, page(root, clear))?.rule, 'manual_button');
+});
+
 test('介入提示只引用规范化后完整一致的白名单按钮文案', () => {
   const button = (s, action = activate) => pressInstruction(action, s, actionFinding(action, s)).prompt;
   for (const name of ['发送', '确认发送', '付款', '确认付款', '立即支付', '支付', '提交', '确认提交', '删除', '确认删除',

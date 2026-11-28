@@ -302,7 +302,7 @@ export function redactScreenCodes(message) {
     output = output.slice(0, match.index) + '[已隐藏]' + output.slice(match.index + match[0].length);
   return output;
 }
-const destructive = /删除|清除|重置|卸载|恢复出厂(?:设置)?|注销|格式化|停用|(?<![a-z])(?:delet(?:e|ing)|trash(?:can)?\b|clear|eras(?:e|ing)|reset|uninstall|remov(?:e|ing)|factory(?: reset)?|sign\s*out|log\s*out|deactivat(?:e|ing)|format|disable)/iu;
+const destructive = /删除|清除|清空|重置|卸载|恢复出厂(?:设置)?|注销|格式化|停用|(?<![a-z])(?:delet(?:e|ing)|trash(?:can)?\b|clear|eras(?:e|ing)|reset|uninstall|remov(?:e|ing)|factory(?: reset)?|sign\s*out|log\s*out|deactivat(?:e|ing)|format|disable)/iu;
 const submission = /(?:立即|确认)?(?:支付|付款|购买|下单|订购|转[账帐]|发送(?:消息|邮件|评论)?|发布(?:消息|评论)?|发表评论|提交(?:订单|表单|申请|评论)?)|确认订单|分享|发帖|评论|寄出|\b(?:confirm payment|pay(?: now)?|payment|buy(?: now)?|purchase|checkout|check out|place (?:an? |the )?order|order now|transfer|subscribe|send(?: (?:message|email))?|submit(?: (?:order|form))?|publish|post(?: comment)?|comment|share)\b/iu;
 const normalizedLabel = value => (value || '').normalize('NFKC').replace(/([a-z])([A-Z])/gu, '$1 $2').replace(/[_-]/gu, ' ').trim();
 function manualVerb(value) {
@@ -645,7 +645,7 @@ const manualButtonNames = new Set([
   '支付', '立即支付', '确认支付', '付款', '立即付款', '确认付款', '购买', '立即购买', '确认购买',
   '下单', '立即下单', '确认下单', '订购', '立即订购', '确认订购', '确认订单', '转账', '转帐', '确认转账', '确认转帐',
   '提交', '确认提交', '立即提交', '提交订单', '提交表单', '提交申请', '提交评论', '分享', '发帖', '评论', '寄出',
-  '删除', '确认删除', '清除', '重置', '卸载', '恢复出厂', '恢复出厂设置', '注销', '格式化', '停用',
+  '删除', '确认删除', '清除', '清空', '重置', '卸载', '恢复出厂', '恢复出厂设置', '注销', '格式化', '停用',
   'send', 'send message', 'send email', 'confirm send', 'pay', 'pay now', 'payment', 'confirm payment',
   'buy', 'buy now', 'purchase', 'checkout', 'check out', 'place order', 'place an order', 'place the order',
   'order now', 'transfer', 'subscribe', 'submit', 'submit order', 'submit form', 'publish', 'post', 'post comment',
@@ -739,7 +739,10 @@ export function actionFinding(action, s, semanticOnly = false, dialogWindow = fa
     if (field) return diagnostic('back_with_existing_text', field);
   }
   if (controls.some(n => manualControl(n, action.type === 'activate' || visible(n)))) return diagnostic('manual_button', target);
-  if (visible(target) && area(target) >= Math.max(...s.nodes.map(area)) / 4 &&
+  const largest = Math.max(...s.nodes.map(area));
+  // A large picture named only by its own accessibility description stays with the user.
+  if (action.type === 'activate' && largeUnlabeledDrawing(target, largest) && !dismissLayer(target) ||
+      visible(target) && area(target) >= largest / 4 &&
       !controls.some(n => visible(n) && contains(target.bounds, n.bounds) && captions(n).length))
     return diagnostic('opaque_region', target);
   const dialog = dialogFinding(s, child || target, dialogWindow, action.type === 'activate');
