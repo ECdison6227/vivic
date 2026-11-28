@@ -77,10 +77,12 @@ test('只提供桌面界面树时仍核验目标，支持无资源名的设置�
 const activate = { type: 'activate', ref: 'button' }, tap = { type: 'tap', x: 2, y: 2 };
 const manualPageRule = (action, refRule) => action.type === 'tap' ? 'ambiguous_touch_area' : refRule;
 const label = (text, ref, parentRef) => node(text, { ref, parentRef, role: 'text', flags: {}, actions: [] });
+const controlsPage = (...nodes) => page({ ref: 'root', role: 'node', flags: {}, bounds: [0,0,400,800] },
+  ...nodes.map(n => ({ ...n, parentRef: n.parentRef ?? 'root' })));
 const field = (text, extra = {}) => node(text, { ref: 'field', role: 'text_field', bounds: [0,90,80,150],
   flags: { enabled: true, editable: true }, actions: ['set_text'], ...extra });
 
-test('四分之一屏的点击层需要层内可见子内容，布局、空白和裁剪文字均不能证明覆盖', () => {
+test('四分之一屏的点击层须有层内可操作的子控件，静态文字不能证明覆盖', () => {
   const root = { ...label(null, 'root'), bounds: [0,0,200,200] };
   const layer = node('任意操作', { ref: 'layer', parentRef: 'root', bounds: [0,0,100,100] });
   const wrapper = { ...label(null, 'wrapper', 'layer'), bounds: layer.bounds };
@@ -89,7 +91,13 @@ test('四分之一屏的点击层需要层内可见子内容，布局、空白�
     [wrapper, { ...child, bounds: [0,100,100,180] }]]) {
     assert.deepEqual(snapshotCoverage(page(root, layer, ...extra)).content, []);
   }
-  assert.deepEqual(snapshotCoverage(page(root, layer, wrapper, child)).content, [child.bounds]);
+  const card = page(root, layer, wrapper, child);
+  assert.deepEqual(snapshotCoverage(card).content, []);
+  const control = node(null, { ref: 'control', parentRef: 'wrapper', bounds: [10,10,42,42] });
+  for (const unusable of [{ ...control, flags: { enabled: false, clickable: true } }, { ...control, bounds: [0,100,20,120] }])
+    assert.deepEqual(snapshotCoverage(page(...card.nodes, unusable)).content, []);
+  for (const usable of [control, { ...control, flags: { enabled: true, editable: true }, actions: ['set_text'] }])
+    assert.deepEqual(snapshotCoverage(page(...card.nodes, usable)).content, [child.bounds]);
   const small = { ...layer, bounds: [0,0,100,99] };
   assert.deepEqual(snapshotCoverage(page(root, small)).content, [small.bounds]);
 });
@@ -112,6 +120,13 @@ test('整屏截图和界面树都不能授权激活只有不可见标签的大�
   const clipped = { ...label('说明', 'caption', picture.ref), bounds: [0,0,0,0] };
   for (const semanticOnly of [false, true]) {
     assert.equal(actionFinding(activate, page(root, picture, clipped), semanticOnly)?.rule, 'opaque_region');
+  }
+  const button = node(null, { parentRef: 'root', bounds: [0,0,100,100] });
+  for (const action of [activate, tap]) {
+    assert.equal(actionFinding(action, page(root, button))?.rule, 'opaque_region');
+    assert.equal(actionFinding(action, page(root, { ...button, bounds: [0,0,100,99] })), undefined);
+    assert.equal(actionFinding(action, page(root, { ...button, contentDescription: '浏览记录' })), undefined);
+    assert.equal(actionFinding(action, page(root, button, label('浏览记录', 'caption', button.ref))), undefined);
   }
 });
 
@@ -148,7 +163,7 @@ test('语义激活选最近可点击祖先，裁剪的文字仍参与按钮与�
   const row = node(null, { ref:'row', parentRef:'button' });
   const title = { ...label('关于平板电脑','n93','layout'), bounds:[192,2545,592,1536] };
   const layout = { ...label(null,'layout','row'), role:'node' };
-  const s = page(node('外层'), row, layout, title);
+  const s = page(node('外层', { bounds: [0,0,800,1600] }), row, layout, title);
   const action = { type:'activate', ref:'n93' };
   assert.equal(targetOf(action,s), row);
   assert.equal(actionFinding(action,s), undefined);
@@ -207,7 +222,7 @@ test('独立控件或所属图标的危险资源名触发人工，包名和其�
     }
   }
   for (const id of ['back','navigate_up','arrow_back','open_settings','about_tablet']) {
-    const s = page(node(null,{ viewId:'com.delete.pay:id/' + id }),node(null,{ ref:'separate',
+    const s = controlsPage(node(null,{ viewId:'com.delete.pay:id/' + id }),node(null,{ ref:'separate',
       bounds:[90,0,160,80],viewId:'notes.app:id/delete' }));
     for (const action of [tap,activate]) assert.equal(actionFinding(action,s)?.rule,manualPageRule(action, undefined),id);
   }
@@ -225,11 +240,11 @@ test('无文字删除标识交给用户，open_trash 只打开废纸篓', () => 
       assert.equal(actionFinding(action, page(node(null), clipped))?.rule, manualPageRule(action, 'manual_button'), id);
     }
     const open = node(null, { viewId: 'com.x:id/open_trash' });
-    assert.equal(actionFinding(action, page(open)), undefined);
-    assert.equal(actionFinding(action, page(open), false, true), undefined);
-    assert.equal(actionFinding(action, page({ ...open, contentDescription: 'Open trash' })), undefined);
-    assert.equal(actionFinding(action, page({ ...open, contentDescription: 'Delete' }))?.rule, manualPageRule(action, 'manual_button'));
-    assert.equal(actionFinding(action, page(open, label('删除', 'title', 'button')))?.rule, manualPageRule(action, 'manual_button'));
+    assert.equal(actionFinding(action, controlsPage(open)), undefined);
+    assert.equal(actionFinding(action, controlsPage(open), false, true), undefined);
+    assert.equal(actionFinding(action, controlsPage({ ...open, contentDescription: 'Open trash' })), undefined);
+    assert.equal(actionFinding(action, controlsPage({ ...open, contentDescription: 'Delete' }))?.rule, manualPageRule(action, 'manual_button'));
+    assert.equal(actionFinding(action, controlsPage(open, label('删除', 'title', 'button')))?.rule, manualPageRule(action, 'manual_button'));
   }
 });
 
@@ -314,14 +329,14 @@ test('填写过的表单主按钮转人工，空表单与有草稿的普通导�
   for (const button of [node('保存'), node(null, { viewId:'app:id/primaryButton' }),
     node('', { contentDescription:'Done' }), node('下一步')]) {
     for (const action of [activate, tap]) {
-      assert.equal(actionFinding(action, page(button, field('草稿'))).rule, manualPageRule(action, 'filled_form_primary'));
-      assert.equal(actionFinding(action, page(button, field(''))), undefined);
+      assert.equal(actionFinding(action, controlsPage(button, field('草稿'))).rule, manualPageRule(action, 'filled_form_primary'));
+      assert.equal(actionFinding(action, controlsPage(button, field(''))), undefined);
     }
   }
-  assert.equal(actionFinding(activate, page(node(''), label('确定', 'caption', 'button'), field('草稿'))).rule, 'filled_form_primary');
-  assert.equal(actionFinding(activate, page(node('展开'), field('草稿'))), undefined);
-  assert.equal(actionFinding(activate, page(node('继续', { viewId:'app:id/secondary_button' }), field('草稿'))).rule, 'unclear_draft_action');
-  assert.equal(actionFinding(activate, page(node('联系人', { role:'tab' }), field('草稿'))), undefined);
+  assert.equal(actionFinding(activate, controlsPage(node(''), label('确定', 'caption', 'button'), field('草稿'))).rule, 'filled_form_primary');
+  assert.equal(actionFinding(activate, controlsPage(node('展开'), field('草稿'))), undefined);
+  assert.equal(actionFinding(activate, controlsPage(node('继续', { viewId:'app:id/secondary_button' }), field('草稿'))).rule, 'unclear_draft_action');
+  assert.equal(actionFinding(activate, controlsPage(node('联系人', { role:'tab' }), field('草稿'))), undefined);
 });
 
 test('聊天草稿旁的空白、箭头或不明按钮须交接，空输入框和普通设置页可导航', () => {
@@ -329,20 +344,20 @@ test('聊天草稿旁的空白、箭头或不明按钮须交接，空输入框�
   for (const action of [activate,tap]) {
     for (const button of [node(null,arrow),node('→',arrow),node('',{ ...arrow,contentDescription:'按钮' })]) {
       for (const draft of [field('未发送的草稿'),field('草稿',{ bounds:[0,0,0,0] })]) {
-        assert.equal(actionFinding(action,page(button,label('联系人','contact'),draft)).rule,manualPageRule(action, 'unclear_draft_action'));
+        assert.equal(actionFinding(action,controlsPage(button,label('联系人','contact'),draft)).rule,manualPageRule(action, 'unclear_draft_action'));
       }
-      assert.equal(actionFinding(action,page(button,field(''))),undefined);
+      assert.equal(actionFinding(action,controlsPage(button,field(''))),undefined);
     }
-    const settings = { ...page(node(null,{ viewId:'com.android.settings:id/nav_back' }),label('关于平板电脑','title')),package:'com.android.settings' };
+    const settings = { ...controlsPage(node(null,{ viewId:'com.android.settings:id/nav_back' }),label('关于平板电脑','title')),package:'com.android.settings' };
     assert.equal(actionFinding(action,settings),undefined);
   }
 });
 
 test('没有草稿时，普通无文字按钮可导航，结账、支付或发送上下文仍转人工', () => {
-  for (const s of [page(node(null), label('¥', 'symbol'), label('99.00','price')),
-    page(node(''), label('收件人：','to')), page(node(''), field('', { viewId:'app:id/recipientChips' })),
-    page(node(null), field('', { contentDescription:'付款金额' })), { ...page(node('')), windowTitle:'9.99 €' },
-    { ...page(node('')), windowTitle:'Checkout' }, page(node(''), { ...label('撰写邮件','title'), viewId:'app:id/toolbar_title' })]) {
+  for (const s of [controlsPage(node(null), label('¥', 'symbol'), label('99.00','price')),
+    controlsPage(node(''), label('收件人：','to')), controlsPage(node(''), field('', { viewId:'app:id/recipientChips' })),
+    controlsPage(node(null), field('', { contentDescription:'付款金额' })), { ...controlsPage(node('')), windowTitle:'9.99 €' },
+    { ...controlsPage(node('')), windowTitle:'Checkout' }, controlsPage(node(''), { ...label('撰写邮件','title'), viewId:'app:id/toolbar_title' })]) {
     for (const action of [activate, tap]) {
       assert.equal(actionFinding(action, s).rule, manualPageRule(action, 'unlabeled_transaction_action'));
       const labeled = { ...s, nodes:[...s.nodes, label('菜单','caption','button')] };
@@ -350,7 +365,7 @@ test('没有草稿时，普通无文字按钮可导航，结账、支付或发�
     }
   }
   for (const text of ['', '继续', '关于平板', '网络和互联网', '菜单', '展开', '上一层']) {
-    const ordinary = page(node(text), label('普通页面', 'heading'));
+    const ordinary = controlsPage(node(text), label('普通页面', 'heading'));
     assert.equal(actionFinding(activate, ordinary), undefined);
     assert.equal(actionFinding(tap, ordinary), undefined);
   }

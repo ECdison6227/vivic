@@ -582,17 +582,21 @@ export function snapshotCoverage(snapshot) {
   const hasContent = n => !excluded.has(n.ref) && n.text?.trim();
   const parents = new Set(children.map(n => n.parentRef));
   const byRef = new Map(snapshot.nodes.map(n => [n.ref, n]));
-  const contentParents = new Set();
+  const contentParents = new Set(), controlParents = new Set();
   for (const n of children.toReversed()) {
     const parent = byRef.get(n.parentRef);
-    if (parent && visible(n) && contains(parent.bounds, n.bounds) && (hasContent(n) || contentParents.has(n.ref)))
-      contentParents.add(parent.ref);
+    if (!parent || excluded.has(n.ref) || !visible(n) || !contains(parent.bounds, n.bounds)) continue;
+    if (hasContent(n) || contentParents.has(n.ref)) contentParents.add(parent.ref);
+    const interactive = n.flags.enabled && (clickable(n) || n.flags.editable || n.flags.scrollable ||
+      n.actions?.some(a => ['set_text','scroll_forward','scroll_backward'].includes(a)));
+    if (interactive || controlParents.has(n.ref)) controlParents.add(parent.ref);
   }
-  // An accessibility label on a large touch surface describes an action, not its opacity.
-  // Empty layout children are no stronger evidence than the surface's own label.
+  // A translucent touch surface can fill its entire subtree with static captions.
+  // Only a contained, independently operable child distinguishes a card from that surface.
   const largeLayer = area(root) / 4;
-  if (wholeDialogTree(snapshot, false, false) || snapshot.nodes.some(n => modalContainer(n) ||
-      visible(n) && area(n) >= largeLayer && (excluded.has(n.ref) || clickable(n) && !contentParents.has(n.ref))))
+  const unverifiedLayer = n => visible(n) && area(n) >= largeLayer &&
+    (excluded.has(n.ref) || clickable(n) && (!controlParents.has(n.ref) || !contentParents.has(n.ref)));
+  if (wholeDialogTree(snapshot, false, false) || snapshot.nodes.some(n => modalContainer(n) || unverifiedLayer(n)))
     return { ...coverage, content: [] };
   if (parents.has(root.ref) || root.role?.toLowerCase() === 'node' || !hasContent(root))
     coverage.content = children.filter(n => visible(n) && hasContent(n) &&
@@ -688,9 +692,13 @@ function pageTapFinding(snapshot, target, dialogWindow) {
   let message;
   if (nodes.some(destructiveControl))
     message = '这一页有删除类按钮，请改用元素引用（activate ref）操作。删除由用户亲手完成。';
-  else if (nodes.some(n => !isInput(n) && manualControl(n)) ||
-      nodes.some(n => actionable(n) && actionFinding({ type: 'activate', ref: n.ref }, snapshot, false, dialogWindow)))
-    message = '这一页有需要用户亲自操作的控件，无法核实触摸范围，请改用已核验的元素引用（activate ref）操作。';
+  else {
+    const activation = n => actionFinding({ type: 'activate', ref: n.ref }, snapshot, false, dialogWindow);
+    const direct = target && activation(target);
+    if (direct?.rule === 'opaque_region') return direct;
+    if (direct || nodes.some(n => !isInput(n) && manualControl(n)) || nodes.some(n => n !== target && actionable(n) && activation(n)))
+      message = '这一页有需要用户亲自操作的控件，无法核实触摸范围，请改用已核验的元素引用（activate ref）操作。';
+  }
   if (message) return { ...diagnostic('ambiguous_touch_area', target), message };
 }
 
@@ -731,8 +739,8 @@ export function actionFinding(action, s, semanticOnly = false, dialogWindow = fa
     if (field) return diagnostic('back_with_existing_text', field);
   }
   if (controls.some(n => manualControl(n, action.type === 'activate' || visible(n)))) return diagnostic('manual_button', target);
-  if (action.type === 'activate' && largeUnlabeledDrawing(target, Math.max(...s.nodes.map(area))) &&
-      !dismissLayer(target) && !controls.slice(1).some(n => visible(n) && contains(target.bounds, n.bounds) && captions(n).length))
+  if (visible(target) && area(target) >= Math.max(...s.nodes.map(area)) / 4 &&
+      !controls.some(n => visible(n) && contains(target.bounds, n.bounds) && captions(n).length))
     return diagnostic('opaque_region', target);
   const dialog = dialogFinding(s, child || target, dialogWindow, action.type === 'activate');
   if (dialog) return dialog;

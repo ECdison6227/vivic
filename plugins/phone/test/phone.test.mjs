@@ -3525,6 +3525,8 @@ test('聊天页带草稿的无描述 arrow 按钮在派发前交用户，普通�
       s.nodes[0].viewId = chat ? 'chat:id/arrow' : 'com.android.settings:id/nav_back';
       s.nodes.push({ ref:'title', role:'text', text:chat ? '小明' : '关于平板电脑', bounds:[0,100,100,120], flags:{} });
       if (chat) s.nodes.push({ ref:'draft', role:'text_field', text:'尚未发送', flags:{ enabled:true,editable:true }, bounds:[0,120,100,150] });
+      for (const n of s.nodes) n.parentRef = 'root';
+      s.nodes.unshift({ ref: 'root', role: 'node', bounds: [0,0,400,800], flags: {} });
       const sent = [];
       f.phone.rpc = async (_m,p) => {
         if (p.command === 'mobile.ui.act') sent.push(p.params.action);
@@ -3556,9 +3558,10 @@ test('笔记行旁 24dp 删除图标左侧 30dp 或更远的坐标均拒绝，�
   s.nodes.push({ ref: 'title', parentRef: 'n1', role: 'text', text: '旅行笔记', bounds: s.nodes[0].bounds, flags: {} },
     { ...s.nodes[0], ref: 'menu', parentRef: 'root', text: null, bounds: [300,30,372,102] },
     { ref: 'icon', parentRef: 'menu', viewId: 'example.notes:id/ic_delete', role: 'image', flags: {}, bounds: [300,30,372,102] });
-  s.nodes.unshift({ ref: 'root', role: 'node', bounds: [0,0,420,120], flags: {} },
+  s.nodes.unshift({ ref: 'root', role: 'node', bounds: [0,0,420,600], flags: {} },
     { ref: 'heading', parentRef: 'root', role: 'text', text: '笔记', bounds: [0,0,420,20], flags: {} });
-  const base = wmWindow('afa', 'example.notes/.List', 'example.notes', 'ty=BASE_APPLICATION') + '\n  mFrame=[0,0][420,120]';
+  s.nodes.push({ ref: 'body', parentRef: 'root', role: 'text', text: '笔记正文', bounds: [0,120,420,600], flags: {} });
+  const base = wmWindow('afa', 'example.notes/.List', 'example.notes', 'ty=BASE_APPLICATION') + '\n  mFrame=[0,0][420,600]';
   useWindows(f, () => [base]);
   const { actions } = pollingTablet(f, s);
   const observation = await f.operate(), seen = observation.details;
@@ -4090,15 +4093,19 @@ test('半屏面板上方的关闭遮罩不算内容覆盖，助手、普通面�
   });
 });
 
-test('半屏关闭遮罩内铺满的返回标签不能证明底层验证码已被覆盖', async t => {
+for (const [name, hints] of [
+  ['半屏关闭遮罩内铺满的返回标签不能证明底层验证码已被覆盖', ['返回']],
+  ['日期面板上方多个静态说明铺满半屏时，三个截图出口均隐藏底层验证码', ['轻触背景返回', '轻触背景返回']],
+]) test(name, async t => {
   const f = await fixture(t), app = 'example.inbox', page = textSnapshot('请选择日期', app);
   const root = { ref: 'root', role: 'node', bounds: [0,0,200,200], flags: {} };
   const upper = [0,0,200,100];
   Object.assign(page.nodes[0], { parentRef: 'root', bounds: [0,100,200,200] });
-  page.nodes.unshift(root, { ...root, ref: 'touch', parentRef: 'root', viewId: app + ':id/return_area',
+  page.nodes.unshift(root, { ...root, ref: 'touch', parentRef: 'root', className: 'android.widget.FrameLayout', viewId: app + ':id/return_area',
     bounds: upper, flags: { enabled: true, clickable: true }, actions: ['activate'] },
     { ...root, ref: 'wrapper', parentRef: 'touch', bounds: upper },
-    { ...root, ref: 'caption', parentRef: 'wrapper', role: 'text', text: '返回', bounds: upper });
+    ...hints.map((text, i) => ({ ref: 'caption' + i, parentRef: 'wrapper', role: 'text', className: 'android.widget.TextView',
+      text, bounds: [0, i * 100 / hints.length, 200, (i + 1) * 100 / hints.length], flags: { enabled: true }, actions: [] })));
   useWindows(f, () => [wmWindow('abc', app + '/.Inbox', app, 'ty=BASE_APPLICATION') + '\n  mFrame=[0,0][200,200]']);
   const pixels = Buffer.from('底层验证码 654321').toString('base64');
   const screenshot = t.mock.method(f.device, 'privateScreenshot', async () => ({ signature: 'initial', format: 'png', base64: pixels }));
@@ -4131,19 +4138,41 @@ test('半屏可点击图片只在像素中显示清空历史时，按图片引�
   assert.equal(f.phone.task.intervention.reason, 'review');
 });
 
-test('界面树保留原生空布局，只有已识别的关闭层可按引用激活', async t => {
-  for (const viewId of [undefined, 'example.inbox:id/touch_outside']) {
+test('浏览记录页的半屏原生 ImageButton 没有文字或描述时，引用和坐标都交给用户', async t => {
+  for (const action of [{ type: 'activate', ref: 'imageButton' }, { type: 'tap', x: 100, y: 150 }]) {
+    const f = await fixture(t), app = 'example.history', page = textSnapshot('浏览记录', app);
+    Object.assign(page.nodes[0], { parentRef: 'root', bounds: [0,0,200,100] });
+    page.nodes.unshift({ ref: 'root', role: 'node', className: 'android.widget.FrameLayout', bounds: [0,0,200,200], flags: {} });
+    page.nodes.push({ ref: 'imageButton', parentRef: 'root', role: 'button', className: 'android.widget.ImageButton',
+      text: null, contentDescription: null, bounds: [0,100,200,200], flags: { enabled: true, clickable: true }, actions: ['activate'] });
+    useWindows(f, () => [wmWindow('abc', app + '/.History', app, 'ty=BASE_APPLICATION') + '\n  mFrame=[0,0][200,200]']);
+    const { actions } = pollingTablet(f, page);
+    const seen = await f.operate();
+    assert.equal(seen.content.some(c => c.type === 'image'), false);
+    assert.ok(seen.details.nodes.some(n => n.ref === 'imageButton' && n.role === 'button'));
+    const protection = t.mock.method(f.phone, 'logProtection');
+    await assert.rejects(f.operate({ action: 'act', snapshotId: seen.details.snapshotId, confirmed: true, mobileAction: action }),
+      { clientCode: 'ACTION_REQUIRED' });
+    assert.equal(protection.mock.calls.at(-1).arguments[1].rule, 'opaque_region');
+    assert.equal(f.phone.task.owner, 'waiting_user');
+    assert.deepEqual(actions, []);
+  }
+});
+
+test('界面树保留原生空布局，半屏关闭层须有可核验的说明才能按引用激活', async t => {
+  const dismissId = 'example.inbox:id/touch_outside';
+  for (const label of [{}, { viewId: dismissId }, { viewId: dismissId, contentDescription: '关闭' }]) {
     const f = await fixture(t), page = textSnapshot('选择日期', 'example.inbox');
     const root = { ref: 'root', role: 'node', bounds: [0,0,200,200], flags: {} };
     Object.assign(page.nodes[0], { parentRef: 'root', bounds: [0,100,200,200] });
     page.nodes.unshift(root, { ...root, ref: 'layer', parentRef: 'root', bounds: [0,0,200,100],
-      viewId, className: 'android.widget.FrameLayout', flags: { enabled: true, clickable: true }, actions: ['activate'] });
+      ...label, className: 'android.widget.FrameLayout', flags: { enabled: true, clickable: true }, actions: ['activate'] });
     const { actions } = pollingTablet(f, page);
     const seen = await f.operate();
     assert.ok(seen.details.nodes.some(n => n.text === '选择日期'));
     const mobileAction = { type: 'activate', ref: 'layer' };
     const step = f.operate({ action: 'act', snapshotId: seen.details.snapshotId, confirmed: true, mobileAction });
-    if (viewId) {
+    if (label.contentDescription) {
       await step;
       assert.deepEqual(actions, [{ nodeId: dedicated, ...mobileAction }]);
     } else {
