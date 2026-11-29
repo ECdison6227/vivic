@@ -29,6 +29,11 @@ export const DEFAULT_OPENAI_MODELS = {
   subagents: 'openai/gpt-6.2-sol',
   utility: 'openai/gpt-6-luna',
 };
+export const FALLBACK_MODEL_BY_PROVIDER = {
+  openai: 'openai/gpt-6.2-astra',
+  xai: 'xai/grok-4.7',
+  deepseek: 'deepseek/deepseek-v4-pro',
+};
 export const PLUGIN_CAPABILITIES = {
   'vivic-space': '大屏面板：在电视/大屏浏览器显示卡片，提供卡片和大屏配对工具',
   'vivic-voice': '语音：提供实时语音对话',
@@ -610,8 +615,8 @@ async function issueAndDisplayQr(ctx, { step, requestedLimited, hint = RETRY_SET
 
 export async function stepInstallDeps(options = {}) {
   const ctx = normalizeContext(options);
-  const step = '第 1/10 步：安装插件运行所需的依赖';
-  ctx.io.log('第 1/10 步：安装插件运行所需的依赖...');
+  const step = '第 1/11 步：安装插件运行所需的依赖';
+  ctx.io.log('第 1/11 步：安装插件运行所需的依赖...');
 
   const args = ['ci', '--omit=dev', '--no-audit', '--no-fund'];
 
@@ -638,8 +643,8 @@ export async function stepInstallDeps(options = {}) {
 
 export async function stepCheckVersion(options = {}) {
   const ctx = normalizeContext(options);
-  const step = '第 2/10 步：检查 OpenClaw 版本';
-  ctx.io.log('第 2/10 步：检查 OpenClaw 是否已安装且版本符合要求...');
+  const step = '第 2/11 步：检查 OpenClaw 版本';
+  ctx.io.log('第 2/11 步：检查 OpenClaw 是否已安装且版本符合要求...');
 
   if (ctx.dryRun) {
     logDryRun(ctx, ['--version']);
@@ -684,8 +689,8 @@ export async function stepCheckVersion(options = {}) {
 
 export async function stepInstallPlugins(options = {}) {
   const ctx = normalizeContext(options);
-  const step = '第 3/10 步：安装 Vivic 插件';
-  ctx.io.log('第 3/10 步：检查并安装 Vivic 的 5 个插件...');
+  const step = '第 3/11 步：安装 Vivic 插件';
+  ctx.io.log('第 3/11 步：检查并安装 Vivic 的 5 个插件...');
 
   const plugins = options.plugins ?? readPluginManifests(ctx.rootDir);
 
@@ -781,8 +786,8 @@ export async function snapshotPreOnboardDefaults(options = {}) {
 
 export async function stepRunOnboard(options = {}) {
   const ctx = normalizeContext(options);
-  const step = '第 4/10 步：运行 OpenClaw 引导流程';
-  ctx.io.log('第 4/10 步：打开 OpenClaw 引导流程，按提示选模型和登录...');
+  const step = '第 4/11 步：运行 OpenClaw 引导流程';
+  ctx.io.log('第 4/11 步：打开 OpenClaw 引导流程，按提示选模型和登录...');
 
   if (ctx.dryRun) {
     logDryRun(ctx, ['onboard']);
@@ -800,7 +805,7 @@ export async function stepRunOnboard(options = {}) {
 
 export async function stepMigrateLegacy(options = {}) {
   const ctx = normalizeContext(options);
-  ctx.io.log('第 5/10 步：检查是否有旧版 Vivic 资料需要搬家...');
+  ctx.io.log('第 5/11 步：检查是否有旧版 Vivic 资料需要搬家...');
 
   if (ctx.dryRun) {
     logDryRun(ctx, ['config', 'file'], '若发现 ~/.vivicloud，检查状态目录迁移记录');
@@ -896,8 +901,8 @@ export async function stepMigrateLegacy(options = {}) {
 
 export async function stepApplyDefaults(options = {}) {
   const ctx = normalizeContext(options);
-  const step = '第 6/10 步：写入 Vivic 默认设置';
-  ctx.io.log('第 6/10 步：检查并补齐 Vivic 默认设置与网关认证...');
+  const step = '第 6/11 步：写入 Vivic 默认设置';
+  ctx.io.log('第 6/11 步：检查并补齐 Vivic 默认设置与网关认证...');
 
   if (ctx.dryRun) {
     logDryRun(ctx, ['config', 'patch', '--stdin', '--dry-run'], '只补齐 onboard 前尚未设置的默认项');
@@ -998,8 +1003,8 @@ export async function stepApplyDefaults(options = {}) {
 
 export async function stepConfigureTimezone(options = {}) {
   const ctx = normalizeContext(options);
-  const step = '第 7/10 步：设置默认时区';
-  ctx.io.log('第 7/10 步：检查用户时区设置...');
+  const step = '第 7/11 步：设置默认时区';
+  ctx.io.log('第 7/11 步：检查用户时区设置...');
 
   const resolvedTz = ctx.getTimeZone();
 
@@ -1033,8 +1038,8 @@ export async function stepConfigureTimezone(options = {}) {
 
 export async function stepConfigureModels(options = {}) {
   const ctx = normalizeContext(options);
-  const step = '第 8/10 步：设置默认模型组合';
-  ctx.io.log('第 8/10 步：检查是否需要设置默认的 OpenAI 模型组合...');
+  const step = '第 8/11 步：设置默认模型组合';
+  ctx.io.log('第 8/11 步：检查是否需要设置默认的 OpenAI 模型组合...');
 
   if (ctx.dryRun) {
     logDryRun(ctx, ['config', 'get', 'agents.defaults.model.primary']);
@@ -1098,12 +1103,76 @@ export async function stepConfigureModels(options = {}) {
   return { ok: true, skipped: false };
 }
 
+export async function stepConfigureFallbacks(options = {}) {
+  const ctx = normalizeContext(options);
+  const step = '第 9/11 步：设置默认备用模型';
+  ctx.io.log(step);
+
+  const statusArgs = ['models', 'status', '--json'];
+  const patchArgs = ['config', 'patch', '--stdin'];
+  const chatPath = 'agents.defaults.model';
+  const modelPaths = [chatPath, 'agents.defaults.subagents.model', 'agents.defaults.utilityModel'];
+  if (ctx.dryRun) {
+    logDryRun(ctx, statusArgs);
+    for (const path of modelPaths) logDryRun(ctx, ['config', 'get', path, '--json']);
+    logDryRun(ctx, patchArgs, '仅在需要补齐备用模型时');
+    return { ok: true, dryRun: true };
+  }
+
+  let loggedIn;
+  try {
+    const status = await execOrThrow(ctx, { step, args: statusArgs });
+    const providers = JSON.parse(status.stdout).auth.providers;
+    loggedIn = new Set(providers.filter((entry) => entry?.profiles?.count > 0).map((entry) => entry.provider));
+  } catch {
+    ctx.io.log('没能读取已登录的模型服务，跳过备用模型设置');
+    return { ok: true, skipped: true };
+  }
+  const providerModels = Object.entries(FALLBACK_MODEL_BY_PROVIDER)
+    .filter(([provider]) => loggedIn.has(provider))
+    .map(([, model]) => model);
+
+  const models = new Map();
+  try {
+    for (const path of modelPaths) {
+      const { value } = await readConfigJson(ctx, step, path);
+      models.set(path, typeof value === 'string' ? { primary: value } : value);
+    }
+  } catch {
+    ctx.io.log('没能读取现有模型设置，跳过备用模型设置');
+    return { ok: true, partialError: true };
+  }
+
+  const chatPrimary = models.get(chatPath)?.primary;
+  const patch = {};
+  let firstFallbacks;
+  for (const [path, model] of models) {
+    const primary = model?.primary;
+    if (Array.isArray(model?.fallbacks) || !primary) continue;
+    const candidates = path === chatPath ? providerModels : [chatPrimary, ...providerModels];
+    const fallbacks = [...new Set(candidates.filter((key) => key && key !== primary))];
+    if (!fallbacks.length) continue;
+    setNestedPath(patch, path, { primary, fallbacks });
+    firstFallbacks ??= fallbacks;
+  }
+  if (!firstFallbacks) return { ok: true, skipped: true };
+
+  try {
+    await execOrThrow(ctx, { step, args: patchArgs, input: JSON.stringify(patch) });
+  } catch {
+    ctx.io.log('没能设置备用模型，继续安装');
+    return { ok: true, partialError: true };
+  }
+  ctx.io.log(`已设置备用模型：额度用完时依次换 ${firstFallbacks.join('、')}。`);
+  return { ok: true, skipped: false };
+}
+
 const GATEWAY_START_ATTEMPTS = 3;
 
 export async function stepRestartGateway(options = {}) {
   const ctx = normalizeContext(options);
-  const step = '第 9/10 步：重启 OpenClaw 网关';
-  ctx.io.log('第 9/10 步：重启 OpenClaw 网关，让刚才的设置生效...');
+  const step = '第 10/11 步：重启 OpenClaw 网关';
+  ctx.io.log('第 10/11 步：重启 OpenClaw 网关，让刚才的设置生效...');
 
   if (ctx.dryRun) {
     logDryRun(ctx, ['gateway', 'status', '--json']);
@@ -1202,8 +1271,8 @@ export async function stepRestartGateway(options = {}) {
 
 export async function stepShowOwnerQr(options = {}) {
   const ctx = normalizeContext(options);
-  const step = '第 10/10 步：生成手机配对码';
-  ctx.io.log('第 10/10 步：检查已配对设备并生成手机配对二维码...');
+  const step = '第 11/11 步：生成手机配对码';
+  ctx.io.log('第 11/11 步：检查已配对设备并生成手机配对二维码...');
 
   if (ctx.dryRun) {
     logDryRun(ctx, ['devices', 'list', '--json']);
@@ -1265,6 +1334,7 @@ export async function runSetup(options = {}) {
     await stepApplyDefaults({ ...stepOptions, preOnboardDefaults });
     await stepConfigureTimezone(stepOptions);
     await stepConfigureModels(stepOptions);
+    await stepConfigureFallbacks(stepOptions);
     await stepRestartGateway({ ...stepOptions, stoppedGateway: Boolean(migrateRes?.stoppedGateway) });
     await stepShowOwnerQr(stepOptions);
     if (ctx.dryRun) {

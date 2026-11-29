@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import {
   REPO_ROOT,
   DEFAULT_CONFIG_ENTRIES,
+  FALLBACK_MODEL_BY_PROVIDER,
   LEGACY_MIGRATE_CONFIRM_PROMPT,
   SetupStepError,
   buildPluginConfirmPrompt,
@@ -26,6 +27,7 @@ import {
   stepMigrateLegacy,
   stepApplyDefaults,
   stepConfigureModels,
+  stepConfigureFallbacks,
   stepRestartGateway,
   stepShowOwnerQr,
 } from '../scripts/lib/setup-steps.mjs';
@@ -240,8 +242,9 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
   const confirmPrompts = [];
   const qrRenderCalls = [];
   let onboardDone = false;
+  let configuredModels;
 
-  const { calls, exec } = createFakeExec((bin, args) => {
+  const { calls, exec } = createFakeExec((bin, args, options) => {
     if (bin === 'npm') return ok();
     const key = args.join(' ');
     if (key === '--version') return ok('openclaw 2026.11.7\n');
@@ -258,14 +261,22 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
       }
       // After onboard: onboard wrote gateway.bind=loopback, auth not configured yet
       if (args[2] === 'gateway.bind') return ok('"loopback"\n');
+      if (args[2] === 'agents.defaults.model') return ok(JSON.stringify(configuredModels.model));
+      if (args[2] === 'agents.defaults.subagents.model') return ok(JSON.stringify(configuredModels.subagents.model));
+      if (args[2] === 'agents.defaults.utilityModel') return ok(JSON.stringify(configuredModels.utilityModel));
       return notFound(args[2]);
     }
-    if (args[0] === 'config' && args[1] === 'patch') return ok();
+    if (args[0] === 'config' && args[1] === 'patch') {
+      const defaults = JSON.parse(options.input).agents?.defaults;
+      if (defaults) configuredModels = defaults;
+      return ok();
+    }
     if (key === 'config get agents.defaults.userTimezone') return ok('null\n');
     if (key === 'config set agents.defaults.userTimezone Asia/Shanghai') return ok();
     if (key === 'config get agents.defaults.model.primary') return ok('openai/gpt-5\n');
     if (key === 'config get agents.defaults.subagents.model') return notFound('agents.defaults.subagents.model');
     if (key === 'config get agents.defaults.utilityModel') return notFound('agents.defaults.utilityModel');
+    if (key === 'models status --json') return ok('{"auth":{"providers":[{"provider":"xai","profiles":{"count":1}}]}}');
     if (key === 'gateway status --json') return ok('{"service":{"installed":true,"running":true}}\n');
     if (key === 'gateway restart --wait 30s') return ok();
     if (key === 'devices list --json') {
@@ -313,7 +324,7 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
 
   // Defaults patch still writes gateway.bind="lan" even though onboard wrote "loopback"
   const patchCalls = calls.filter((c) => c.args[0] === 'config' && c.args[1] === 'patch');
-  assert.equal(patchCalls.length, 5); // 2 defaults + 2 auth + 1 models
+  assert.equal(patchCalls.length, 6); // 2 defaults + 2 auth + 1 models + 1 fallbacks
   assert.deepEqual(JSON.parse(patchCalls[1].input), {
     gateway: { bind: 'lan', tls: { enabled: true, autoGenerate: true } },
     plugins: {
@@ -343,6 +354,17 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
     },
   });
 
+  const modelPatchIdx = calls.indexOf(patchCalls[4]);
+  const fallbackPatchIdx = calls.indexOf(patchCalls[5]);
+  assert.deepEqual(calls.slice(modelPatchIdx + 1, fallbackPatchIdx).map((call) => call.args.join(' ')), [
+    'models status --json',
+    'config get agents.defaults.model --json',
+    'config get agents.defaults.subagents.model --json',
+    'config get agents.defaults.utilityModel --json',
+  ]);
+  assert.deepEqual(JSON.parse(patchCalls[5].input).agents.defaults.model.fallbacks, ['xai/grok-4.7']);
+  assert.deepEqual(calls[fallbackPatchIdx + 1].args, ['gateway', 'status', '--json']);
+
   // QR rendered locally via qrcode with exact options and access==="full" displays 权限：主人
   assert.deepEqual(qrRenderCalls, [
     { code: 'SETUP-CODE-OWNER-123', opts: { type: 'terminal', small: true } },
@@ -366,6 +388,7 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
       if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') return ok('"lan"\n');
       if (key === 'config get agents.defaults.userTimezone') return ok('"Asia/Shanghai"\n');
       if (key === 'config get agents.defaults.model.primary') return ok('"anthropic/claude"\n');
+      if (key === 'models status --json') return { status: 1, stderr: 'status unavailable' };
       if (key === 'gateway status --json') return ok('{"service":{"installed":true}}\n');
       if (key === 'gateway restart --wait 30s') return ok();
       if (key === 'devices list --json') return ok('{"pending":[],"paired":[]}\n');
@@ -679,6 +702,101 @@ test('stepConfigureModels patches all 3 models at once and continues with warnin
   assert.ok(logs.some((l) => l.includes('Unknown model: openai/gpt-6.2-astra')));
 });
 
+function createFallbackExec(providers, config, patchResult = ok()) {
+  return createFakeExec((_bin, args) => {
+    if (args.join(' ') === 'models status --json') return ok(JSON.stringify({ auth: { providers } }));
+    if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') {
+      return Object.hasOwn(config, args[2]) ? ok(JSON.stringify(config[args[2]])) : notFound(args[2]);
+    }
+    if (args.join(' ') === 'config patch --stdin') return patchResult;
+    throw new Error(`Unexpected: ${args.join(' ')}`);
+  });
+}
+
+test('stepConfigureFallbacks only uses logged-in providers and skips a chat patch when only its primary qualifies', async () => {
+  const { io } = createIo();
+  const providers = [
+    { provider: 'openai', profiles: { count: 1 } },
+    { provider: 'xai', profiles: { count: 0 } },
+    { provider: 'deepseek' },
+  ];
+  const { calls, exec } = createFallbackExec(providers, {
+    'agents.defaults.model': 'openai/gpt-6.2-astra',
+  });
+  assert.deepEqual(await stepConfigureFallbacks({ exec, io }), { ok: true, skipped: true });
+  assert.equal(calls.some((call) => call.args[1] === 'patch'), false);
+});
+
+test('stepConfigureFallbacks writes ordered chat, subagent and utility fallbacks in a single patch', async () => {
+  const { io, logs } = createIo();
+  const chat = 'openai/gpt-6.2-astra';
+  const grok = 'xai/grok-4.7';
+  const deepseek = 'deepseek/deepseek-v4-pro';
+  assert.deepEqual(Object.entries(FALLBACK_MODEL_BY_PROVIDER), [
+    ['openai', chat], ['xai', grok], ['deepseek', deepseek],
+  ]);
+  const providers = ['deepseek', 'xai', 'other', 'openai'].map((provider) => ({ provider, profiles: { count: 2 } }));
+  const { calls, exec } = createFallbackExec(providers, {
+    'agents.defaults.model': chat,
+    'agents.defaults.subagents.model': 'openai/gpt-6.2-sol',
+    'agents.defaults.utilityModel': { primary: grok },
+  });
+  assert.equal((await stepConfigureFallbacks({ exec, io })).ok, true);
+  const patches = calls.filter((call) => call.args[1] === 'patch');
+  assert.equal(patches.length, 1);
+  assert.deepEqual(JSON.parse(patches[0].input), {
+    agents: {
+      defaults: {
+        model: { primary: chat, fallbacks: [grok, deepseek] },
+        subagents: { model: { primary: 'openai/gpt-6.2-sol', fallbacks: [chat, grok, deepseek] } },
+        utilityModel: { primary: grok, fallbacks: [chat, deepseek] },
+      },
+    },
+  });
+  assert.ok(logs.includes(`已设置备用模型：额度用完时依次换 ${grok}、${deepseek}。`));
+});
+
+test('stepConfigureFallbacks preserves existing lists, including empty lists, independently for each role', async () => {
+  const { io } = createIo();
+  const providers = [{ provider: 'xai', profiles: { count: 1 } }];
+  const config = {
+    'agents.defaults.model': { primary: 'custom/chat', fallbacks: [] },
+    'agents.defaults.subagents.model': { primary: 'custom/sub', fallbacks: ['custom/backup'] },
+    'agents.defaults.utilityModel': { primary: 'custom/utility', fallbacks: [] },
+  };
+  const existing = createFallbackExec(providers, config);
+  assert.deepEqual(await stepConfigureFallbacks({ exec: existing.exec, io }), { ok: true, skipped: true });
+  assert.equal(existing.calls.some((call) => call.args[1] === 'patch'), false);
+
+  const missing = createFallbackExec(providers, { ...config, 'agents.defaults.utilityModel': 'custom/utility' });
+  await stepConfigureFallbacks({ exec: missing.exec, io });
+  const patches = missing.calls.filter((call) => call.args[1] === 'patch');
+  assert.equal(patches.length, 1);
+  assert.deepEqual(JSON.parse(patches[0].input), {
+    agents: { defaults: { utilityModel: { primary: 'custom/utility', fallbacks: ['custom/chat', 'xai/grok-4.7'] } } },
+  });
+});
+
+test('stepConfigureFallbacks skips unreadable status and continues after a failed patch', async () => {
+  for (const status of [{ status: 1, stderr: 'status unavailable' }, ok('invalid JSON')]) {
+    const { io, logs } = createIo();
+    const { calls, exec } = createFakeExec(() => status);
+    assert.deepEqual(await stepConfigureFallbacks({ exec, io }), { ok: true, skipped: true });
+    assert.deepEqual(calls.map((call) => call.args), [['models', 'status', '--json']]);
+    assert.ok(logs.includes('没能读取已登录的模型服务，跳过备用模型设置'));
+  }
+
+  const { io, logs } = createIo();
+  const { calls, exec } = createFallbackExec(
+    [{ provider: 'deepseek', profiles: { count: 1 } }],
+    { 'agents.defaults.model': { primary: 'openai/gpt-6.2-astra' } },
+    { status: 1, stderr: 'patch failed' }
+  );
+  assert.deepEqual(await stepConfigureFallbacks({ exec, io }), { ok: true, partialError: true });
+  assert.equal(calls.filter((call) => call.args[1] === 'patch').length, 1);
+  assert.ok(logs.includes('没能设置备用模型，继续安装'));
+});
+
 test('stepShowOwnerQr handles existing mobile owner and TLS-downgraded owner QR accurately', async () => {
   // 1. Existing iOS owner phone -> requests --limited
   {
@@ -864,6 +982,19 @@ test('runSetup --dry-run works even without TTY and prints planned commands with
   assert.match(output, /\[dry-run\] openclaw onboard/);
   assert.match(output, /\[dry-run\] openclaw migrate vivicloud/);
   assert.match(output, /\[dry-run\] openclaw config patch --stdin --dry-run/);
+  assert.deepEqual(
+    logs.filter((line) => line.startsWith('第 ')).map((line) => line.split('：')[0]),
+    Array.from({ length: 11 }, (_, i) => `第 ${i + 1}/11 步`)
+  );
+  const fallbackStart = logs.findIndex((line) => line.startsWith('第 9/11 步'));
+  const gatewayStart = logs.findIndex((line) => line.startsWith('第 10/11 步'));
+  assert.deepEqual(logs.slice(fallbackStart + 1, gatewayStart).map((line) => line.split('  #')[0]), [
+    '[dry-run] openclaw models status --json',
+    '[dry-run] openclaw config get agents.defaults.model --json',
+    '[dry-run] openclaw config get agents.defaults.subagents.model --json',
+    '[dry-run] openclaw config get agents.defaults.utilityModel --json',
+    '[dry-run] openclaw config patch --stdin',
+  ]);
   assert.match(output, /\[dry-run\] openclaw gateway restart --wait 30s/);
   assert.match(output, /\[dry-run\] openclaw devices list --json/);
   assert.match(output, /\[dry-run\] openclaw qr --json --no-ascii/);
