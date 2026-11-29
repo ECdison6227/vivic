@@ -1076,9 +1076,9 @@ export async function stepConfigureModels(options = {}) {
           primary: DEFAULT_OPENAI_MODELS.primary,
         },
         subagents: {
-          model: DEFAULT_OPENAI_MODELS.subagents,
+          model: { primary: DEFAULT_OPENAI_MODELS.subagents },
         },
-        utilityModel: DEFAULT_OPENAI_MODELS.utility,
+        utilityModel: { primary: DEFAULT_OPENAI_MODELS.utility },
       },
     },
   };
@@ -1108,35 +1108,35 @@ export async function stepConfigureFallbacks(options = {}) {
   const step = '第 9/11 步：设置默认备用模型';
   ctx.io.log(step);
 
-  const statusArgs = ['models', 'status', '--json'];
+  const listArgs = ['models', 'list', '--all', '--json'];
   const patchArgs = ['config', 'patch', '--stdin'];
   const chatPath = 'agents.defaults.model';
   const modelPaths = [chatPath, 'agents.defaults.subagents.model', 'agents.defaults.utilityModel'];
   if (ctx.dryRun) {
-    logDryRun(ctx, statusArgs);
+    logDryRun(ctx, listArgs);
     for (const path of modelPaths) logDryRun(ctx, ['config', 'get', path, '--json']);
     logDryRun(ctx, patchArgs, '仅在需要补齐备用模型时');
     return { ok: true, dryRun: true };
   }
 
-  let loggedIn;
+  // 以 OpenClaw 自己判定的「可用」为准：涵盖登录记录和环境变量凭据，写入时也不会被模型校验拒绝。
+  let available;
   try {
-    const status = await execOrThrow(ctx, { step, args: statusArgs });
-    const providers = JSON.parse(status.stdout).auth.providers;
-    loggedIn = new Set(providers.filter((entry) => entry?.profiles?.count > 0).map((entry) => entry.provider));
+    const list = await execOrThrow(ctx, { step, args: listArgs });
+    const entries = JSON.parse(list.stdout).models;
+    available = new Set(entries.filter((entry) => entry?.available === true).map((entry) => entry.key));
   } catch {
     ctx.io.log('没能读取已登录的模型服务，跳过备用模型设置');
     return { ok: true, skipped: true };
   }
-  const providerModels = Object.entries(FALLBACK_MODEL_BY_PROVIDER)
-    .filter(([provider]) => loggedIn.has(provider))
-    .map(([, model]) => model);
+  const providerModels = Object.values(FALLBACK_MODEL_BY_PROVIDER).filter((model) => available.has(model));
 
   const models = new Map();
   try {
     for (const path of modelPaths) {
       const { value } = await readConfigJson(ctx, step, path);
-      models.set(path, typeof value === 'string' ? { primary: value } : value);
+      // 字符串写法可能是环境变量引用，改写会把它写死，只给对象写法补备用列表。
+      models.set(path, value && typeof value === 'object' && !Array.isArray(value) ? value : undefined);
     }
   } catch {
     ctx.io.log('没能读取现有模型设置，跳过备用模型设置');
@@ -1152,7 +1152,7 @@ export async function stepConfigureFallbacks(options = {}) {
     const candidates = path === chatPath ? providerModels : [chatPrimary, ...providerModels];
     const fallbacks = [...new Set(candidates.filter((key) => key && key !== primary))];
     if (!fallbacks.length) continue;
-    setNestedPath(patch, path, { primary, fallbacks });
+    setNestedPath(patch, path, { fallbacks });
     firstFallbacks ??= fallbacks;
   }
   if (!firstFallbacks) return { ok: true, skipped: true };
