@@ -9,7 +9,7 @@ for (const arg of args) {
     dryRun = true;
   } else if (arg === '-h' || arg === '--help') {
     console.log('用法：npm run pair [-- --dry-run]\n');
-    console.log('为第二台手机或大屏生成受限配对二维码。');
+    console.log('为其他手机生成普通权限的配对二维码（不能改设置）。大屏不用这个命令，直接打开网关的 /space/ 页面。');
     console.log('  --dry-run  只打印将要执行的命令，不实际运行。');
     process.exit(0);
   } else {
