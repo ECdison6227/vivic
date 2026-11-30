@@ -345,5 +345,5 @@ openclaw migrate apply vivicloud --yes
 - `plugins/voice/README.md` 和 `package.json` 写 OpenClaw 2026.9.5；其余插件声明 2026.11.7；安装向导要求 2026.11.10。
 - `plugins/space/README.md` 写：聊天里的 `vivic_card` 只向所有者私聊开放，群聊和频道写不了卡。`plugins/space/lib/tools.js` 只在测评会话（键以 `agent:main:vivic-eval:` 开头）里做了私聊和主人判断。普通会话仍会注册这个工具。非主人的限制是不能改刷新来源、不能设直接发送按钮（`lib/cards.js`）。
 - `plugins/space/lib/server.js` 的健康检查版本是 `0.1.0`，插件 `package.json` 是 `0.1.2`。健康检查里的应用名是 `vivicloud`。
-- `services/vivic-live/README.md` 写测试页在 `web/index.html`，`server.ts` 也读 `src` 上一级的 `web/index.html`。仓库里只有 `services/vivic-live/test/web/index.html`，没有 `web/index.html`。不设置密钥直接打开首页时，测试页会 404。
+- `server.ts` 读 `src` 上一级的 `web/index.html` 当首页。仓库里只有 `services/vivic-live/test/web/index.html`，没有 `web/index.html`。不设置密钥直接打开首页时，测试页会 404。
 - 大屏事件：代码发出 `cards-changed`；插件 README 的全名多了 `plugin.vivic-space.` 前缀。前缀是否由宿主添加：推测。

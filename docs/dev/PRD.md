@@ -44,13 +44,13 @@
 
 ## 安卓手机
 
-用户拿来扫码、聊天、看卡片、接管虚拟平板的那个 App，源码不在本仓库，在本机 `lab/openclaw-src` 的 `vivic-android` 分支（OpenClaw 官方仓库的分支，App 在 `apps/android/`，编译见 [README](README.md)「手机 App 源码」）。
+用户拿来扫码、聊天、看卡片、接管虚拟平板的那个 App，源码不在本仓库，在私有仓库 `vivic-android` 的 `vivic-android` 分支（OpenClaw 官方仓库的分支，App 在 `apps/android/`，编译见根目录 [README](../../README.md)「手机 App」）。
 
 | 能力 | 现状 | 依据 |
 | --- | --- | --- |
 | 配对、主人与普通权限 | 电脑侧已完成 | `docs/install.md`、`scripts/lib/setup-steps.mjs` 第 11 步。App 侧在 `vivic-android` 分支 |
 | 聊天里的卡片和流式草稿 | 约定已写完，渲染端不在这里 | `docs/cards-protocol.md`「安卓聊天的流式显示」 |
-| 看大屏卡片、勾选待办 | 网关方法已完成 | `plugins/space/lib/gateway.js` 的 `vivic.space.cards.list/create/patch/delete`。安卓端的勾选在 `lab/openclaw-src` 的 `vivic-android` 分支 |
+| 看大屏卡片、勾选待办 | 网关方法已完成 | `plugins/space/lib/gateway.js` 的 `vivic.space.cards.list/create/patch/delete`。安卓端的勾选在私有仓库 `vivic-android` |
 | 虚拟平板的任务面板、看画面、接管 | 协议和网关已完成 | `docs/phone-protocol.md`、`plugins/phone/lib/gateway.js` |
 | `plugins/phone/android/` | 不是手机 App | `AppLabel.java` 在模拟器里读应用名；`SettingsPane.java` 配合设置页。用户手机 App 的界面、清单和打包脚本都不在本目录 |
 
@@ -96,4 +96,4 @@
 - 口头：底座不改 OpenClaw，我们的东西全是插件。代码符合。五个插件都用 `definePluginEntry`，见各插件的 `index.js`。
 - 口头：不接 Claude，用用户自己的 ChatGPT、Kimi Code、DeepSeek 等。代码符合：第 4 步菜单是 ChatGPT 会员、Kimi 会员（Kimi Code 密钥）、DeepSeek，第 4 项「其他」打开 OpenClaw 原生的完整列表（里面有 Anthropic，属 OpenClaw 自带，向导不推荐）。备用按 OpenAI、Kimi、DeepSeek、xAI 补（`MODEL_SERVICES`、`FALLBACK_MODEL_BY_PROVIDER`）。
 - 口头：电视先做安卓安装包，网页大屏暂缓。代码里网页大屏已发布，电视安装包没有。
-- 口头：有安卓手机 App。代码符合：协议和网关在本仓库，App 在 `lab/openclaw-src` 的 `vivic-android` 分支。
+- 口头：有安卓手机 App。代码符合：协议和网关在本仓库，App 在私有仓库 `vivic-android`。
