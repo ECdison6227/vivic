@@ -7,7 +7,8 @@ import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 
 export const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
-export const MIN_OPENCLAW_VERSION = '2026.11.7';
+// 2026.11.10 起 OpenAI 目录才有 gpt-6.2-astra、gpt-6.2-sol，向导写入的推荐模型要靠它。
+export const MIN_OPENCLAW_VERSION = '2026.11.10';
 export const MIN_NODE_VERSION = '24.16.0';
 export const MODEL_SERVICES = [
   {
@@ -832,17 +833,20 @@ export function isWritableDir(dir) {
 }
 
 export function appendPathToProfile(binDir, homeDir = homedir(), platform = process.platform) {
-  const profile =
-    platform === 'darwin' ? resolve(homeDir, '.zprofile') : platform === 'linux' ? resolve(homeDir, '.profile') : '';
-  if (!profile) return;
+  // Linux 上新开的 Bash 窗口一般不是登录终端，只读 .bashrc，所以两份都写。
+  const profiles =
+    platform === 'darwin' ? ['.zprofile'] : platform === 'linux' ? ['.profile', '.bashrc'] : [];
   const rel = binDir.startsWith(`${homeDir}/`) ? `$HOME/${binDir.slice(homeDir.length + 1)}` : binDir;
   const line = `export PATH="${rel}:$PATH"`;
-  let current = '';
-  try {
-    current = readFileSync(profile, 'utf8');
-  } catch {}
-  if (current.split('\n').includes(line)) return;
-  appendFileSync(profile, `\n${line}\n`);
+  for (const name of profiles) {
+    const profile = resolve(homeDir, name);
+    let current = '';
+    try {
+      current = readFileSync(profile, 'utf8');
+    } catch {}
+    if (current.split('\n').includes(line)) continue;
+    appendFileSync(profile, `\n${line}\n`);
+  }
 }
 
 export async function stepInstallPlugins(options = {}) {
@@ -1000,22 +1004,52 @@ async function readPrimaryModel(ctx, step) {
   return '';
 }
 
-// OpenClaw's onboard keeps an existing primary model when it logs in another provider,
-// so after switching services make the chosen service's model the primary.
+// 主聊天助手（标了 default 的，否则 main）单独设的模型会盖过全局默认值，切换时要一起改。
+async function readMainAgentModel(ctx, step) {
+  const { value } = await readConfigJson(ctx, step, 'agents.entries');
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const id = Object.keys(value).find((key) => value[key]?.default === true) ?? (value.main ? 'main' : undefined);
+  if (!id) return null;
+  const model = value[id]?.model;
+  const primary = typeof model === 'string' ? model : model?.primary;
+  if (typeof primary !== 'string' || !primary.trim()) return null;
+  const path = `agents.entries.${id}.model`;
+  return { id, path: typeof model === 'string' ? path : `${path}.primary`, primary: primary.trim() };
+}
+
+// 在菜单里选了哪家，就把主模型换成这家推荐的模型：onboard 会保留原来的主模型，
+// 而同一家的旧模型可能只能走按量付费的密钥（例如 openai/gpt-5.6），所以前缀相同也要换。
 async function usePrimaryFrom(ctx, step, service) {
+  const target = service.fallbackModel;
   const primary = await readPrimaryModel(ctx, step);
-  if (primary.startsWith(`${service.id}/`)) return;
-  const patch = `${JSON.stringify({ agents: { defaults: { model: { primary: service.fallbackModel } } } }, null, 2)}\n`;
-  const result = await ctx.exec(ctx.bin, ['config', 'patch', '--stdin'], { stdio: 'pipe', input: patch });
-  if (result?.error || result?.status !== 0) {
-    throw new SetupStepError({
+  const agent = await readMainAgentModel(ctx, step);
+  const patch = {};
+  if (primary !== target) setNestedPath(patch, 'agents.defaults.model.primary', target);
+  if (agent && agent.primary !== target) setNestedPath(patch, agent.path, target);
+  if (!Object.keys(patch).length) return;
+
+  const failed = (rawOutput) =>
+    new SetupStepError({
       step,
       command: formatCommand(ctx.bin, ['config', 'patch', '--stdin']),
-      rawOutput: collectRawOutput(result),
-      hint: `已登录${service.label}，但没能把主模型换成 ${service.fallbackModel}。${RETRY_SETUP_HINT}`,
+      rawOutput,
+      hint: `已登录${service.label}，但没能把主模型换成 ${target}。${RETRY_SETUP_HINT}`,
     });
+  const result = await ctx.exec(ctx.bin, ['config', 'patch', '--stdin'], {
+    stdio: 'pipe',
+    input: `${JSON.stringify(patch, null, 2)}\n`,
+  });
+  if (result?.error || result?.status !== 0) throw failed(collectRawOutput(result));
+
+  const afterPrimary = await readPrimaryModel(ctx, step);
+  const afterAgent = agent ? await readMainAgentModel(ctx, step) : null;
+  if (afterPrimary !== target || (afterAgent && afterAgent.primary !== target)) {
+    throw failed(`保存后读回：默认主模型 ${afterPrimary || '未设置'}${afterAgent ? `，助手 ${afterAgent.id} 的模型 ${afterAgent.primary}` : ''}`);
   }
-  ctx.io.log(`主模型已换成 ${service.fallbackModel}（原来是 ${primary || '未设置'}）。`);
+  if (primary !== target) ctx.io.log(`主模型已换成 ${target}（原来是 ${primary || '未设置'}）。`);
+  if (agent && agent.primary !== target) {
+    ctx.io.log(`助手 ${agent.id} 单独设的模型也换成了 ${target}（原来是 ${agent.primary}）。`);
+  }
 }
 
 async function loginExtraServices(ctx, selectedIndex) {

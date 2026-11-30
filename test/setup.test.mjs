@@ -244,12 +244,21 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
   const confirmPrompts = [];
   const qrRenderCalls = [];
   let onboardDone = false;
-  let configuredModels;
+  let configuredModels = {};
+  const mergeInto = (target, patch) => {
+    for (const [k, v] of Object.entries(patch)) {
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        if (!target[k] || typeof target[k] !== 'object') target[k] = {};
+        mergeInto(target[k], v);
+      } else target[k] = v;
+    }
+    return target;
+  };
 
   const { calls, exec } = createFakeExec((bin, args, options) => {
     if (bin === 'npm') return ok();
     const key = args.join(' ');
-    if (key === '--version') return ok('openclaw 2026.11.7\n');
+    if (key === '--version') return ok('openclaw 2026.11.12\n');
     if (key === 'plugins list --json') return ok('{"plugins":[]}\n');
     if (args[0] === 'plugins' && args[1] === 'install') return ok();
     if (args[0] === 'onboard') {
@@ -270,13 +279,14 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
     }
     if (args[0] === 'config' && args[1] === 'patch') {
       const defaults = JSON.parse(options.input).agents?.defaults;
-      if (defaults) configuredModels = defaults;
+      if (defaults) mergeInto(configuredModels, defaults);
       return ok();
     }
     if (key === 'config get agents.defaults.userTimezone') return ok('null\n');
     if (key === 'config set agents.defaults.userTimezone Asia/Shanghai') return ok();
     if (key === 'config get agents.defaults.model.primary') {
-      return onboardDone ? ok('openai/gpt-5\n') : notFound('agents.defaults.model.primary');
+      if (!onboardDone) return notFound('agents.defaults.model.primary');
+      return ok(`${configuredModels.model?.primary ?? 'openai/gpt-5'}\n`);
     }
     if (key === 'config get agents.defaults.subagents.model') return notFound('agents.defaults.subagents.model');
     if (key === 'config get agents.defaults.utilityModel') return notFound('agents.defaults.utilityModel');
@@ -331,8 +341,13 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
 
   // Defaults patch still writes gateway.bind="lan" even though onboard wrote "loopback"
   const patchCalls = calls.filter((c) => c.args[0] === 'config' && c.args[1] === 'patch');
-  assert.equal(patchCalls.length, 6); // 2 defaults + 2 auth + 1 models + 1 fallbacks
-  assert.deepEqual(JSON.parse(patchCalls[1].input), {
+  assert.equal(patchCalls.length, 7); // 1 primary switch + 2 defaults + 2 auth + 1 models + 1 fallbacks
+  // Choosing ChatGPT replaces onboard's kept openai/gpt-5 with the ChatGPT recommended model
+  assert.deepEqual(JSON.parse(patchCalls[0].input), {
+    agents: { defaults: { model: { primary: 'openai/gpt-6.2-astra' } } },
+  });
+  assert.ok(logs.some((line) => line.includes('openai/gpt-6.2-astra') && line.includes('openai/gpt-5')));
+  assert.deepEqual(JSON.parse(patchCalls[2].input), {
     gateway: { bind: 'lan', tls: { enabled: true, autoGenerate: true } },
     plugins: {
       entries: {
@@ -345,13 +360,13 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
   });
 
   // Auth patch sent via stdin (token never in args, 32-byte base64url = 43 chars)
-  const authPayload = JSON.parse(patchCalls[3].input);
+  const authPayload = JSON.parse(patchCalls[4].input);
   assert.equal(authPayload.gateway.auth.mode, 'token');
   assert.match(authPayload.gateway.auth.token, /^[A-Za-z0-9_-]{43}$/);
   assert.equal(calls.some((c) => c.args.includes(authPayload.gateway.auth.token)), false);
 
   // Model defaults sent as a single combined patch via stdin
-  assert.deepEqual(JSON.parse(patchCalls[4].input), {
+  assert.deepEqual(JSON.parse(patchCalls[5].input), {
     agents: {
       defaults: {
         model: { primary: 'openai/gpt-6.2-astra' },
@@ -361,15 +376,15 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
     },
   });
 
-  const modelPatchIdx = calls.indexOf(patchCalls[4]);
-  const fallbackPatchIdx = calls.indexOf(patchCalls[5]);
+  const modelPatchIdx = calls.indexOf(patchCalls[5]);
+  const fallbackPatchIdx = calls.indexOf(patchCalls[6]);
   assert.deepEqual(calls.slice(modelPatchIdx + 1, fallbackPatchIdx).map((call) => call.args.join(' ')), [
     'models list --all --json',
     'config get agents.defaults.model --json',
     'config get agents.defaults.subagents.model --json',
     'config get agents.defaults.utilityModel --json',
   ]);
-  assert.deepEqual(JSON.parse(patchCalls[5].input).agents.defaults.model.fallbacks, ['xai/grok-4.7']);
+  assert.deepEqual(JSON.parse(patchCalls[6].input).agents.defaults.model.fallbacks, ['xai/grok-4.7']);
   assert.deepEqual(calls[fallbackPatchIdx + 1].args, ['gateway', 'status', '--json']);
 
   // QR rendered locally via qrcode with exact options and access==="full" displays 权限：主人
@@ -387,7 +402,7 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
     const { io: io2 } = createIo();
     const { calls: calls2, exec: exec2 } = createFakeExec((_bin, args) => {
       const key = args.join(' ');
-      if (key === '--version') return ok('2026.11.7');
+      if (key === '--version') return ok('2026.11.12');
       if (key === 'plugins list --json') {
         return ok('["vivic-space","vivic-voice","vivic-replies","vivic-phone","vivic-migrate"]');
       }
@@ -915,7 +930,7 @@ test('stepShowOwnerQr handles existing mobile owner and TLS-downgraded owner QR 
   }
 });
 
-test('stepCheckVersion fails clearly when OpenClaw is missing or below 2026.11.7', async () => {
+test('stepCheckVersion fails clearly when OpenClaw is missing or below the minimum version', async () => {
   const { io } = createIo();
 
   await assert.rejects(
@@ -928,7 +943,7 @@ test('stepCheckVersion fails clearly when OpenClaw is missing or below 2026.11.7
     (err) => {
       assert.ok(err instanceof SetupStepError);
       assert.match(err.hint, /2026\.11\.6/);
-      assert.match(err.hint, /2026\.11\.7/);
+      assert.match(err.hint, /2026\.11\.10/);
       return true;
     }
   );
@@ -1112,18 +1127,30 @@ test('runPair displays permission based on actual access field, supports OPENCLA
 
 function createModelExec({
   primary = '',
+  agents,
   installed = [],
   failOnboard = new Set(),
   failInstall = new Set(),
   failLogin = new Set(),
+  ignorePatch = false,
 } = {}) {
   return createFakeExec((_bin, args, options) => {
     const key = args.join(' ');
     if (key === 'config get agents.defaults.model.primary') {
       return primary ? ok(`${primary}\n`) : notFound('agents.defaults.model.primary');
     }
+    if (key === 'config get agents.entries --json') {
+      return agents ? ok(JSON.stringify(agents)) : notFound('agents.entries');
+    }
     if (key === 'config patch --stdin') {
-      primary = JSON.parse(options.input).agents.defaults.model.primary;
+      if (ignorePatch) return ok();
+      const patch = JSON.parse(options.input).agents;
+      primary = patch.defaults?.model?.primary ?? primary;
+      for (const [id, entry] of Object.entries(patch.entries ?? {})) {
+        const current = agents[id].model;
+        agents[id].model =
+          typeof entry.model === 'string' ? entry.model : { ...current, primary: entry.model.primary };
+      }
       return ok();
     }
     if (args[0] === 'onboard') {
@@ -1228,9 +1255,60 @@ test('stepRunOnboard makes the chosen service the primary model, keeps it if alr
   }
 
   {
-    const { calls, exec } = createModelExec({ primary: 'kimi/k2' });
+    const { calls, exec } = createModelExec({ primary: 'kimi/kimi-for-coding' });
     await stepRunOnboard({ exec, io, confirm: scriptedConfirm(['2', '']).confirm });
     assert.equal(calls.some((call) => call.args[1] === 'patch'), false);
+  }
+
+  {
+    // Same provider but an old model that may only work with a pay-as-you-go key: still switch.
+    const { calls, exec } = createModelExec({ primary: 'openai/gpt-5.6' });
+    await stepRunOnboard({ exec, io, confirm: scriptedConfirm(['1', '']).confirm });
+    const patch = calls.find((call) => call.args.join(' ') === 'config patch --stdin');
+    assert.deepEqual(JSON.parse(patch.input), { agents: { defaults: { model: { primary: 'openai/gpt-6.2-astra' } } } });
+  }
+
+  {
+    // The main agent's own model overrides the default, so it is switched too (string and object forms).
+    const agents = {
+      main: { model: 'deepseek/deepseek-v4-pro' },
+      helper: { default: true, model: { primary: 'deepseek/deepseek-v4-pro', fallbacks: ['xai/grok-4.7'] } },
+    };
+    const { calls, exec } = createModelExec({ primary: 'kimi/kimi-for-coding', agents });
+    await stepRunOnboard({ exec, io, confirm: scriptedConfirm(['2', '']).confirm });
+    const patch = calls.find((call) => call.args.join(' ') === 'config patch --stdin');
+    assert.deepEqual(JSON.parse(patch.input), {
+      agents: { entries: { helper: { model: { primary: 'kimi/kimi-for-coding' } } } },
+    });
+    assert.deepEqual(agents.helper.model, { primary: 'kimi/kimi-for-coding', fallbacks: ['xai/grok-4.7'] });
+    assert.equal(agents.main.model, 'deepseek/deepseek-v4-pro');
+    assert.ok(logs.some((line) => line.includes('helper') && line.includes('kimi/kimi-for-coding')));
+
+    const mainOnly = { main: { model: 'deepseek/deepseek-v4-pro' } };
+    const second = createModelExec({ primary: 'deepseek/deepseek-v4-pro', agents: mainOnly });
+    await stepRunOnboard({ exec: second.exec, io, confirm: scriptedConfirm(['2', '']).confirm });
+    const mainPatch = second.calls.find((call) => call.args.join(' ') === 'config patch --stdin');
+    assert.deepEqual(JSON.parse(mainPatch.input), {
+      agents: {
+        defaults: { model: { primary: 'kimi/kimi-for-coding' } },
+        entries: { main: { model: 'kimi/kimi-for-coding' } },
+      },
+    });
+    assert.equal(mainOnly.main.model, 'kimi/kimi-for-coding');
+  }
+
+  {
+    // Saved but reads back unchanged: stop with a clear error instead of claiming success.
+    const { exec } = createModelExec({ primary: 'deepseek/deepseek-v4-pro', ignorePatch: true });
+    await assert.rejects(
+      () => stepRunOnboard({ exec, io, confirm: scriptedConfirm(['2', '']).confirm }),
+      (err) => {
+        assert.ok(err instanceof SetupStepError);
+        assert.match(err.hint, /kimi\/kimi-for-coding/);
+        assert.match(err.rawOutput, /deepseek\/deepseek-v4-pro/);
+        return true;
+      }
+    );
   }
 
   {
@@ -1304,7 +1382,9 @@ test('stepRunOnboard installs a missing provider plugin before a backup login, s
         [['config', 'get', 'agents.defaults.model.primary'], 'pipe'],
         [['onboard', '--auth-choice', 'openai-device-code'], 'inherit'],
         [['config', 'get', 'agents.defaults.model.primary'], 'pipe'],
+        [['config', 'get', 'agents.entries', '--json'], 'pipe'],
         [['config', 'patch', '--stdin'], 'pipe'],
+        [['config', 'get', 'agents.defaults.model.primary'], 'pipe'],
         [['plugins', 'list', '--json'], 'pipe'],
         [['plugins', 'install', 'npm:@openclaw/kimi-provider'], 'inherit'],
         [['models', 'auth', 'login', '--provider', 'kimi', '--method', 'api-key'], 'inherit'],
@@ -1413,7 +1493,7 @@ test('stepCheckVersion installs OpenClaw on yes, keeps the old error on no, and 
       (err) => {
         assert.ok(err instanceof SetupStepError);
         assert.match(err.hint, /2026\.11\.6/);
-        assert.match(err.hint, /2026\.11\.7/);
+        assert.match(err.hint, /2026\.11\.10/);
         assert.match(err.hint, /npm install -g openclaw@latest/);
         return true;
       }

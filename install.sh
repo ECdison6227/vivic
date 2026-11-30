@@ -42,17 +42,20 @@ node_ok() {
 }
 
 ensure_path_in_profile() {
-  local profile line
+  # Linux 上新开的 Bash 窗口一般不是登录终端，只读 .bashrc，所以两份都写。
+  local profiles profile line
   case "$(uname -s)" in
-    Darwin) profile="${HOME}/.zprofile" ;;
-    Linux) profile="${HOME}/.profile" ;;
+    Darwin) profiles="${HOME}/.zprofile" ;;
+    Linux) profiles="${HOME}/.profile ${HOME}/.bashrc" ;;
     *) return 0 ;;
   esac
   line='export PATH="$HOME/.vivic/node/bin:$PATH"'
-  if [ -f "$profile" ] && grep -qxF "$line" "$profile"; then
-    return 0
-  fi
-  printf '\n%s\n' "$line" >> "$profile"
+  for profile in $profiles; do
+    if [ -f "$profile" ] && grep -qxF "$line" "$profile"; then
+      continue
+    fi
+    printf '\n%s\n' "$line" >> "$profile"
+  done
 }
 
 install_local_node() {
