@@ -1363,14 +1363,14 @@ test('stepRunOnboard makes the chosen service the primary model, keeps it if alr
 
     // A pay-as-you-go key written straight into the config is not an account: stop before logging in or
     // touching the primary model, and name the key exactly as written (provider ids ignore case).
-    for (const name of ['openai', 'OpenAI']) {
+    for (const name of ['openai', 'OpenAI', 'OpenAI ']) {
       const inline = createModelExec({
         primary: 'deepseek/deepseek-chat',
         providers: { [name]: { apiKey: '__OPENCLAW_REDACTED__' }, deepseek: { apiKey: 'x' } },
       });
       await assert.rejects(
         () => stepRunOnboard({ exec: inline.exec, io, confirm: scriptedConfirm(['1', '']).confirm }),
-        (err) => err instanceof SetupStepError && err.hint.includes(`config unset models.providers.${name}.apiKey`)
+        (err) => err instanceof SetupStepError && err.hint.includes(name === name.trim() ? `config unset models.providers.${name}.apiKey` : `config unset 'models.providers.${name}.apiKey'`)
       );
       assert.equal(inline.calls.some((call) => ['onboard', 'patch', 'unset'].some((a) => call.args.includes(a))), false);
     }

@@ -1057,17 +1057,18 @@ async function rejectConfiguredApiKey(ctx, step, service) {
   const providers = (await readConfigJson(ctx, step, 'models.providers')).value;
   if (!providers || typeof providers !== 'object') return;
   const name = Object.keys(providers).find(
-    (k) => k.toLowerCase() === provider && hasConfiguredKey(providers[k]?.apiKey)
+    (k) => k.trim().toLowerCase() === provider && hasConfiguredKey(providers[k]?.apiKey)
   );
   if (!name) return;
   const keyPath = `models.providers.${name}.apiKey`;
+  const shownPath = /\s/.test(keyPath) ? `'${keyPath}'` : keyPath;
   throw new SetupStepError({
     step,
     command: formatCommand(ctx.bin, ['config', 'get', 'models.providers', '--json']),
     rawOutput: `配置里直接填了 OpenAI 按量付费的密钥（${keyPath}）`,
     hint:
       `你选了${service.label}，但配置里还直接填着 OpenAI 按量付费的密钥，登录会员后对话仍会用它扣费，所以这一步还没登录、原来的设置也没动。` +
-      `不需要它就运行 openclaw config unset ${keyPath} 删掉，再重新运行安装向导；想继续按量付费，第 4 步选别的方式。`,
+      `不需要它就运行 openclaw config unset ${shownPath} 删掉，再重新运行安装向导；想继续按量付费，第 4 步选别的方式。`,
   });
 }
 
