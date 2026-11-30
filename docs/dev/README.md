@@ -10,7 +10,7 @@ Vivic 是挂在 OpenClaw 上的一套插件和网页：人在手机上跟助手�
 用户的手机 App（源码在 lab/openclaw-src 的 vivic-android 分支，见下文）
         │  扫码配对，走 OpenClaw 网关
         ▼
-电脑上的 OpenClaw 网关（必有，版本至少 2026.11.7）
+电脑上的 OpenClaw 网关（必有，安装向导要求至少 2026.11.10）
         │
         ├── vivic-replies   整理主助手的回答，写成短文字或卡片
         ├── vivic-space     存卡片，给大屏网页和手机提供接口
@@ -33,7 +33,7 @@ Vivic 是挂在 OpenClaw 上的一套插件和网页：人在手机上跟助手�
 | 大屏网页 | 配对页、卡片、字幕、舞台背景 | `space-web/apps/web/`，数据结构在 `space-web/packages/contracts/` | 开发：`display.html` → `src/display/core/main.tsx`。发布后的文件在 `plugins/space/space/` | 浏览器访问网关的 `/space/`，接口见 [interfaces.md](interfaces.md) | pnpm 12.11.2（`space-web/package.json`）。构建结果必须和 `plugins/space/space/` 逐文件一致 |
 | 回答整理 | 给主助手加回答规则；写入会话和发到频道之前，把长文收成卡片 | `plugins/replies/` | `plugins/replies/index.js` → `lib/hooks.js` | 不注册工具。钩子见接口文档。客户端可用 `lib/messages.js` 的 `splitReply` | OpenClaw ≥ 2026.11.7；`marked` |
 | 虚拟平板 | 在电脑上跑一台专用安卓模拟器，助手通过工具看屏幕、点控件；真人用手机接管敏感步骤 | `plugins/phone/` | `plugins/phone/index.js` | 工具 `vivic_phone_task`、`vivic_tablet`；网关方法 `vivic.phone.*`；独占画面 `POST /vivic-phone/private` | OpenClaw ≥ 2026.11.7；macOS 自带沙箱、安卓模拟器和 platform-tools、一份不在本仓库的调试安装包。详见 `plugins/phone/README.md` |
-| 语音插件 | 让 OpenClaw 的实时语音使用 Vivic 这一路 | `plugins/voice/` | `plugins/voice/index.js` → `src/provider.js` | 注册实时语音提供方，编号 `vivic`。不注册聊天工具 | OpenClaw（本插件声明 ≥ 2026.9.5，仓库安装要求 2026.11.7）；环境变量或配置里的语音密钥 |
+| 语音插件 | 让 OpenClaw 的实时语音使用 Vivic 这一路 | `plugins/voice/` | `plugins/voice/index.js` → `src/provider.js` | 注册实时语音提供方，编号 `vivic`。不注册聊天工具 | OpenClaw（本插件声明 ≥ 2026.9.5，安装向导要求 2026.11.10）；环境变量或配置里的语音密钥 |
 | 语音服务 | 全双工：听一句、想一句、说一句。接口外形兼容 MOSS-Live 的 `/v1/realtime` | `services/vivic-live/` | `src/server.ts` | `/v1/realtime`、`/v1/trial/*`、`/healthz`，另有文件和用量接口 | Node ≥ 24。默认识别和合成走火山，对话走 DeepSeek。密钥只来自环境变量（`src/config.ts`） |
 | 旧资料迁移 | 预览并搬入旧版 Vivic 的记忆、卡片、对话等 | `plugins/migrate/` | `plugins/migrate/index.js` | 不注册聊天工具。向 OpenClaw 注册迁移来源 `vivicloud`，命令是 `openclaw migrate vivicloud` | OpenClaw ≥ 2026.11.7，以及大屏插件 0.1.2（`plugins/migrate/package.json`） |
 | 助手文案模板 | 名字、说话方式、工作规范、用户档案 | `templates/workspace/` | 四个 Markdown | 无 | 安装向导不读取这个目录，见 [customize.md](customize.md) |
@@ -45,8 +45,8 @@ Vivic 是挂在 OpenClaw 上的一套插件和网页：人在手机上跟助手�
 
 步骤以 [docs/install.md](../install.md) 为准，这里不重复。要点：
 
-- 在仓库根目录运行 `./install.sh`。它会自动装 Node.js 24 和 OpenClaw（要求不低于 `MIN_OPENCLAW_VERSION`，即 2026.11.7；npm 全局目录不可写时装到 `~/.vivic/node`），然后打开 11 步的安装向导。已有 Node.js 24 的也可直接 `npm run setup`。中断后重跑会跳过已完成的步骤；`--dry-run` 只打印命令，`--yes` 只跳过装插件前那一次确认。
-- 第 4 步选主力模型服务（`MODEL_SERVICES`），还可以再登录别家做备用。第 8 步只在主模型是 OpenAI 且没选「保持现在的设置」时写入一组 OpenAI 默认模型；第 9 步按 OpenAI、Kimi、DeepSeek、xAI 的顺序（`FALLBACK_MODEL_BY_PROVIDER`）补备用，只用 OpenClaw 判定可用的，已有备用列表不改。具体值见 [customize.md](customize.md)。
+- 在仓库根目录运行 `./install.sh`。它会自动装 Node.js 24 和 OpenClaw（要求不低于 `MIN_OPENCLAW_VERSION`，即 2026.11.10，因为 OpenAI 推荐模型 gpt-6.2-astra 从这一版起才有；插件自己声明的最低版本仍是 2026.11.7；npm 全局目录不可写时装到 `~/.vivic/node`），然后打开 11 步的安装向导。已有 Node.js 24 的也可直接 `npm run setup`。中断后重跑会跳过已完成的步骤；`--dry-run` 只打印命令，`--yes` 只跳过装插件前那一次确认。
+- 第 4 步选主力模型服务（`MODEL_SERVICES`），登录后把默认主模型换成这家的推荐模型（同一家的旧模型也换，因为它可能只走按量付费的密钥）；主聊天助手在 `agents.entries` 里单独设了模型的，也一起换，保存后读回核对。还可以再登录别家做备用。第 8 步只在主模型是 OpenAI 且没选「保持现在的设置」时写入一组 OpenAI 默认模型；第 9 步按 OpenAI、Kimi、DeepSeek、xAI 的顺序（`FALLBACK_MODEL_BY_PROVIDER`）补备用，只用 OpenClaw 判定可用的，已有备用列表不改。具体值见 [customize.md](customize.md)。
 - 第 11 步出主人配对码；再加手机用 `npm run pair`，得到普通权限码。
 
 自定义 OpenClaw 命令时设环境变量 `OPENCLAW_BIN`。自定义 npm 时设 `NPM_BIN`。状态目录默认是 `openclaw config file` 所在目录，否则是 `~/.openclaw`。

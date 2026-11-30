@@ -37,10 +37,11 @@
 
 ## 默认模型
 
-向导只在特定条件下写入，已有设置一律保留（`scripts/lib/setup-steps.mjs`）。
+向导只在特定条件下写入；除了第 4 步按所选服务换主模型，已有设置一律保留（`scripts/lib/setup-steps.mjs`）。
 
 | 配置路径 | 何时写入 | 写入的值 |
 | --- | --- | --- |
+| `agents.defaults.model.primary`，以及主聊天助手的 `agents.entries.<编号>.model` | 第 4 步：选了某家且当前值不等于这家推荐模型 | 这家的推荐模型（`MODEL_SERVICES` 的 `fallbackModel`，例如 `kimi/kimi-for-coding`） |
 | `agents.defaults.model.primary` | 第 8 步：当前主模型已经以 `openai/` 开头，子助手和辅助模型都还没设，且第 4 步没选「保持现在的设置」 | `openai/gpt-6.2-astra` |
 | `agents.defaults.subagents.model` | 同上 | 主模型 `openai/gpt-6.2-sol` |
 | `agents.defaults.utilityModel` | 同上 | 主模型 `openai/gpt-6-luna` |
