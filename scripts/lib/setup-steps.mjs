@@ -1005,19 +1005,28 @@ async function readPrimaryModel(ctx, step) {
   return '';
 }
 
+// 与 OpenClaw 的 normalizeAgentId 一致：助手编号不分大小写，非法字符换成短横线。
+function normalizeAgentId(id) {
+  const lower = String(id ?? '').trim().toLowerCase();
+  if (/^[a-z0-9][a-z0-9_-]{0,63}$/.test(lower)) return lower;
+  return lower.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+/, '').replace(/-+$/, '').slice(0, 64) || 'main';
+}
+
 // 主聊天助手按 OpenClaw 的规则找：agents.defaults.systemAgent.agentId，其次旧配置里标了
-// default: true 的，再次唯一的那个助手，最后 main。它单独设的模型会盖过全局默认值，切换时要一起改。
+// default: true 的，再次唯一的那个助手，最后 main。编号按 OpenClaw 的规则比对，写回用配置里的原键。
+// 它单独设的模型会盖过全局默认值，切换时要一起改。
 async function readMainAgent(ctx, step) {
   const { value } = await readConfigJson(ctx, step, 'agents');
   const entries = value?.entries;
   if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return null;
   const ids = Object.keys(entries);
+  const keyFor = (wanted) => ids.find((key) => normalizeAgentId(key) === normalizeAgentId(wanted));
   const systemId = value.defaults?.systemAgent?.agentId;
   const id =
-    (typeof systemId === 'string' && ids.includes(systemId) ? systemId : undefined) ??
+    (typeof systemId === 'string' && systemId.trim() ? keyFor(systemId) : undefined) ??
     ids.find((key) => entries[key]?.default === true) ??
     (ids.length === 1 ? ids[0] : undefined) ??
-    (ids.includes('main') ? 'main' : undefined);
+    keyFor('main');
   if (!id) return null;
   const model = entries[id]?.model;
   const primary = typeof model === 'string' ? model : model?.primary;
@@ -1052,6 +1061,20 @@ async function useSubscriptionOnly(ctx, step, service, agentId, failedAt) {
   const members = profiles.filter((p) => p?.type === 'oauth').map((p) => p.id);
   const others = profiles.filter((p) => p?.type !== 'oauth').map((p) => p.id);
   if (members.length === 0) throw failedAt(`没有找到${service.label}的登录记录`, listArgs);
+
+  // 直接写在配置里的密钥不是账户，账户顺序管不住它。是用户的东西，不替他删，停下来告诉他怎么删。
+  const keyPath = `models.providers.${provider}.apiKey`;
+  const configKey = await readConfigScalar(ctx, step, keyPath);
+  if (configKey.found && String(configKey.value ?? '').trim()) {
+    throw new SetupStepError({
+      step,
+      command: formatCommand(ctx.bin, ['config', 'get', keyPath]),
+      rawOutput: `配置里直接填了 OpenAI 按量付费的密钥（${keyPath}）`,
+      hint:
+        `已登录${service.label}，但配置里还直接填着 OpenAI 按量付费的密钥，对话会继续用它扣费。` +
+        `不需要它就运行 openclaw config unset ${keyPath} 删掉，再重新运行安装向导；想继续按量付费，第 4 步选别的方式。`,
+    });
+  }
   if (others.length === 0) return;
 
   const setArgs = ['models', 'auth', 'order', 'set', '--provider', provider, ...agentArgs, ...members];
@@ -1064,6 +1087,11 @@ async function useSubscriptionOnly(ctx, step, service, agentId, failedAt) {
   ctx.io.log(
     `OpenAI 现在只用${service.label}登录，不再自动用按量付费的密钥（${others.join('、')}）。` +
       `想恢复，运行 openclaw models auth order clear --provider ${provider}${agentId ? ` --agent ${agentId}` : ''}。`
+  );
+  // 对话里用 /model …@账户 手动选定的账户不受账户顺序影响，OpenClaw 也没有命令能从外面清掉，只能在那个对话里改。
+  ctx.io.log(
+    `如果你以前在某个对话里手动选过按量付费的密钥（/model …@${others[0]}），那个对话还会用它：` +
+      `在那个对话里发 /model ${service.fallbackModel}@${members[0]} -s，或发 /new 开个新对话。`
   );
 }
 
