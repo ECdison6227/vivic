@@ -1,0 +1,47 @@
+# 安装向导和仓库脚本
+
+## 一览
+
+- **做什么**：`install.sh` 在全新的 Mac 上装好 Node.js 24 和 OpenClaw，再打开 11 步安装向导；向导装插件、引导登录模型、可选搬旧资料、写默认设置、重启网关、出手机配对码。另有几个给 `npm test` 用的检查脚本。
+- **入口**：`../install.sh` → `npm run setup`（`setup.mjs`）→ `lib/setup-steps.mjs` 里的 11 个 `step*` 函数；`npm run pair`（`pair.mjs`）。
+- **对外接口**：没有 HTTP。只调用本机 `openclaw` 命令（路径可用环境变量 `OPENCLAW_BIN` 改）和 npm（`NPM_BIN`）。
+- **本地跑和测**：`npm run setup -- --dry-run` 只打印命令；`node --test test/setup.test.mjs` 跑向导测试（假的 `openclaw`，不碰本机设置）。要在真环境试，先建一个干净的家目录：`HOME=/tmp/某目录 ./install.sh`。
+- **常改的地方**：见下文「常改的地方」。
+- **依赖与版本**：Node.js ≥ 24.16.0（`MIN_NODE_VERSION`）；OpenClaw ≥ 2026.11.10（`MIN_OPENCLAW_VERSION`，向导会自动升级）；根目录依赖 `qrcode`。
+
+## 11 步
+
+| 步 | 函数 | 做什么 |
+| --- | --- | --- |
+| 1 | `stepInstallDeps` | 在仓库根目录装依赖 |
+| 2 | `stepCheckVersion` | 检查 OpenClaw 版本，低于最低版本时升级 |
+| 3 | `stepInstallPlugins` | 链接安装 `PLUGIN_DIRS` 里的 5 个插件，装前确认一次（`--yes` 跳过） |
+| 4 | `stepRunOnboard` | 选主力模型服务（`MODEL_SERVICES`）并登录，把主模型换成这家推荐的；可再登录别家做备用 |
+| 5 | `stepMigrateLegacy` | 发现旧版 `~/.vivicloud` 时问要不要搬 |
+| 6 | `stepApplyDefaults` | 写默认设置（`DEFAULT_CONFIG_ENTRIES`） |
+| 7 | `stepConfigureTimezone` | 写用户时区（只读系统时区，不改系统） |
+| 8 | `stepConfigureModels` | 主模型是 OpenAI 时写一组 OpenAI 默认模型（`DEFAULT_OPENAI_MODELS`） |
+| 9 | `stepConfigureFallbacks` | 按 `FALLBACK_MODEL_BY_PROVIDER` 的顺序补备用模型，只用可用的 |
+| 10 | `stepRestartGateway` | 重启网关并等它起来 |
+| 11 | `stepShowOwnerQr` | 出主人配对码（第一台配对的手机是主人设备） |
+
+每一步都能重跑：已完成的会跳过。出错时抛 `SetupStepError`，带上失败的命令、原始输出和给用户看的下一步提示。第 4 步的细节（主助手怎么认、ChatGPT 会员和按量密钥怎么处理）见 [二次开发指南](../docs/dev/README.md#本地安装)。
+
+## 其他脚本
+
+| 脚本 | 用途 |
+| --- | --- |
+| `pair.mjs` | 给已装好的网关再出一个普通权限的手机配对码 |
+| `check-licensed-assets.mjs` | 扫插件、大屏源码和发布目录，拦住禁用字体和指定指纹的素材 |
+| `check-display-dist.mjs` | 大屏构建结果必须和 `plugins/space/space/` 逐文件一致，不一致时打印同步命令 |
+| `plan-snapshot.mjs` | 只读：看一份旧资料快照迁移时会搬多少 |
+
+## 常改的地方
+
+- 菜单里的模型服务、推荐模型、登录方式：`lib/setup-steps.mjs` 的 `MODEL_SERVICES`。
+- 备用模型顺序：`FALLBACK_MODEL_BY_PROVIDER`。
+- 要装的插件：`PLUGIN_DIRS` 和 `PLUGIN_CAPABILITIES`（后者是装前给用户看的说明）。
+- 默认设置：`DEFAULT_CONFIG_ENTRIES`、`DEFAULT_OPENAI_MODELS`。
+- 最低版本：`MIN_OPENCLAW_VERSION`、`MIN_NODE_VERSION`，改了要同步 `install.sh` 和 `docs/install.md`。
+
+改了步骤的行为，同时改 `test/setup.test.mjs` 和 [换皮和配置](../docs/dev/customize.md) 里的表。

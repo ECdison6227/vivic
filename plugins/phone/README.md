@@ -2,6 +2,15 @@
 
 插件 `vivic-phone`（包名 `@vivic/openclaw-phone`）注册顶层操作工具 **`vivic_tablet`**。它通过原版网关向已配对的安卓 App 派发 `mobile.ui.observe` 和 `mobile.ui.act`。内置 computer 面向桌面。任务工具 `vivic_phone_task` 负责计划、人工介入和收尾。客户端使用 `vivic.phone.*` 查看进度和接管。[客户端协议](../../docs/phone-protocol.md)
 
+## 一览
+
+- **做什么**：在这台电脑上开一台专用的安卓平板模拟器，助手通过工具看屏幕、点控件替用户办事；登录、付款、发送这类敏感步骤停下来，交给用户在手机上接管。
+- **入口**：`index.js`；任务流程 `lib/mobile.js`，网关方法 `lib/gateway.js`，屏幕读取和比对 `lib/screen.js`、`lib/pixels.js`，模拟器管理 `lib/device.js`、`lib/adb-server.js`。
+- **对外接口**：工具 `vivic_tablet`（看和点）、`vivic_phone_task`（计划、人工介入、收尾）；网关方法 `vivic.phone.*`（`status`、`progress`、`confirmActivation`、`retryNotification` 等）；独占画面 `POST /vivic-phone/private`。客户端约定以 [手机协议](../../docs/phone-protocol.md) 为准。
+- **本地跑和测**：`node --test`（用 `test/fixtures/` 里的真机快照，不需要模拟器）；真机联调见下文「安装」「首次启用及配对」。
+- **常改的地方**：哪些按钮必须交给用户按、给用户的提示文案、屏幕变化判定：`lib/screen.js`；任务步骤：`lib/mobile.js`；群聊共用记录时停用平板：`lib/session-policy.js`。改判定规则先用真机快照取证再改。
+- **依赖与版本**：Node.js ≥ 24；OpenClaw ≥ 2026.11.7；macOS 自带沙箱、安卓模拟器和 platform-tools；`@silvia-odwyer/photon-node`、`pngjs`。`android/` 里是模拟器上用的两个小程序（读应用名、读设置页），不是用户手机上的 App。
+
 ## 安卓客户端接入
 
 首次连接或重连时，调用 `vivic.phone.status({})`，从 `tasks` 取得有权查看的进行中任务。每项仅含 `taskId`、`sessionKey`、`phase`、`owner`、`intent`。没有任务或确认没有原任务权限时列表为空。权限暂时无法核验时，两种查询均返回 `UNAVAILABLE` 和 `retryable:true`，客户端保留任务入口并稍后重试。打开任务后带原 `sessionKey` 查询详情或订阅；服务仍由网关核验原会话写权限和 `vivic_phone_task` 工具权限。进度订阅遇到权限刷新时跳过本次事件，恢复后继续推送；连接断开或明确撤权后结束订阅。

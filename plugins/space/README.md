@@ -1,5 +1,14 @@
 # Vivic Space
 
+## 一览
+
+- **做什么**：存助手写的卡片（计划、清单、行程等），按来源定时刷新；给电视、浏览器大屏配对；把字幕推到大屏；把大屏网页发布在网关的 `/space/`。
+- **入口**：`index.js` 注册工具、网关方法和 HTTP 路由；工具在 `lib/tools.js`，HTTP 在 `lib/server.js`，网关方法在 `lib/gateway.js`。
+- **对外接口**：工具 `vivic_card`、`vivic_panel_refresh`、`vivic_space_pair`、`vivic_space_say`；网关方法 `vivic.space.cards.*`；HTTP 前缀 `/space`（网页）和 `/space/api/`（配对、状态、事件流）。字段见 [接口](../../docs/dev/interfaces.md) 和 [卡片约定](../../docs/cards-protocol.md)。
+- **本地跑和测**：`npm test`（即 `node scripts/selftest.mjs`）；装到本机网关见下文「安装和配对」。
+- **常改的地方**：卡片字段 `lib/cards.js`、`lib/blocks.js`；刷新 `lib/refresh.js`；配对 `lib/pairing.js`；存储 `lib/storage.js`。大屏长什么样不在这里，在 [space-web](../../space-web/README.md)，构建后同步到本目录的 `space/`（不要手改 `space/`）。
+- **依赖与版本**：OpenClaw ≥ 2026.11.7；运行依赖 `marked`、`entities`、`htmlparser2`（版本锁在 `package.json`）。
+
 ## 安装和配对
 
 在仓库的 `plugins/space` 目录依次运行以下命令，先按锁文件安装运行依赖，再用 OpenClaw 2026.11.7 链接插件。

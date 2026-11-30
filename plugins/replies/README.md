@@ -2,6 +2,15 @@
 
 `vivic-replies` 把中文回答规则放在 `main` 助手系统说明开头。日常结论、回执和追问默认用一两条短文字。每项操作按工具确认的结果回执，没办成时说明具体哪一步，不让用户去后台页面操作。计划、整段复制的草稿、对比、可点击的来源或付款核对按[卡片约定第一节](../../docs/cards-protocol.md)显示。
 
+## 一览
+
+- **做什么**：给主助手加中文回答规则；回答写入会话和发到频道之前，整理成一两条短文字，计划、草稿、对比、来源、付款核对这类收成卡片。
+- **入口**：`index.js` → `lib/hooks.js`（钩子）；分段和卡片判断 `lib/messages.js`、`lib/prose.js`。
+- **对外接口**：不注册工具。用 OpenClaw 钩子 `before_prompt_build`、`before_message_write`、`before_tool_call`、`reply_payload_sending`，细节见 [接口](../../docs/dev/interfaces.md)。客户端可复用 `lib/messages.js` 的 `splitReply`。
+- **本地跑和测**：`node --test`；离线回放在仓库根目录 `node evals/replay.mjs`；连真实网关的测评见下文「离线测试和真实测评」。
+- **常改的地方**：什么时候出卡片、怎么分段：`lib/hooks.js`、`lib/messages.js`，规则说明同步改 [卡片约定第一节](../../docs/cards-protocol.md)。
+- **依赖与版本**：OpenClaw ≥ 2026.11.7；`marked`。
+
 ## 配置
 
 在仓库根目录，用 OpenClaw 2026.11.7 的 `vivic` 配置链接插件目录。

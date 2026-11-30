@@ -9,6 +9,15 @@ openclaw migrate vivicloud
 
 默认读取 `~/.vivicloud`。可用 `--from <目录>` 选择旧资料，用 `--agent <编号>` 选择目标助手。无人值守导入全部资料的命令为 `openclaw migrate apply vivicloud --yes`。终端的确认按钮和栏目标题由 OpenClaw 提供。
 
+## 一览
+
+- **做什么**：把旧版 Vivic（`~/.vivicloud`）的记忆、卡片、对话、定时任务等预览后搬进 OpenClaw。
+- **入口**：`index.js` 向 OpenClaw 注册迁移来源 `vivicloud`；读取 `lib/source.js`，各类资料的去向 `lib/records.js`、`lib/space.js`、`lib/schedules.js`、`lib/workspace.js`。
+- **对外接口**：不注册聊天工具。命令 `openclaw migrate vivicloud [--dry-run] [--from <目录>] [--agent <编号>]`。
+- **本地跑和测**：`node --test`（用 `test-data/` 造的假资料）；只看一份快照会搬多少：仓库根目录 `node scripts/plan-snapshot.mjs`。
+- **常改的地方**：资料搬到哪，见下文「资料去向」，实现在 `lib/`。
+- **依赖与版本**：Node.js ≥ 24；OpenClaw ≥ 2026.11.7；大屏插件 0.1.2 或兼容的 0.1 系列（卡片要转进它）。
+
 ## 资料去向
 
 下表中的工作区属于选定的助手。状态目录由当前 OpenClaw 配置决定。

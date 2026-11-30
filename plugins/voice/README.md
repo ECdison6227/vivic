@@ -1,3 +1,16 @@
+# Vivic Voice
+
+插件 `vivic-voice` 让 OpenClaw 的实时语音（Talk）连到 Vivic Live 语音服务。
+
+## 一览
+
+- **做什么**：注册实时语音提供方 `vivic`，把手机或浏览器的语音经网关转到 Vivic Live，并把助手的工具调用和回答接回来。
+- **入口**：`index.js` → `src/provider.js`；连接和音频转发 `src/bridge.js`、`src/output.js`，工具转接 `src/tools.js`。
+- **对外接口**：实时语音提供方编号 `vivic`，默认模型 `duplex-live-1`（`openclaw.plugin.json`），默认地址 `wss://edsionc.top/duplex/v1/realtime`（环境变量 `VIVIC_VOICE_URL` 可改）。不注册聊天工具。服务端协议见 [Vivic Live](../../services/vivic-live/README.md)。
+- **本地跑和测**：`node --test`；拿一段录音直连语音服务：见下文「自测」。
+- **常改的地方**：怎么连服务、传什么参数：`src/provider.js`；音频和事件转发：`src/bridge.js`。
+- **依赖与版本**：Node.js ≥ 24；OpenClaw ≥ 2026.9.5（安装向导要求 2026.11.10）；语音密钥 `VIVIC_VOICE_KEY`（环境变量或配置）。
+
 ## 安装
 
 在已安装 OpenClaw 2026.9.5 和 Node.js 24 的机器上，进入本插件目录执行：
