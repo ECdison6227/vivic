@@ -15,6 +15,7 @@ export const MODEL_SERVICES = [
     id: 'openai',
     label: 'ChatGPT 会员',
     authChoice: 'openai-device-code',
+    subscriptionProvider: 'openai',
     loginArgs: ['models', 'auth', 'login', '--provider', 'openai', '--method', 'device-code'],
     fallbackModel: 'openai/gpt-6.2-astra',
   },
@@ -1004,52 +1005,105 @@ async function readPrimaryModel(ctx, step) {
   return '';
 }
 
-// 主聊天助手（标了 default 的，否则 main）单独设的模型会盖过全局默认值，切换时要一起改。
-async function readMainAgentModel(ctx, step) {
-  const { value } = await readConfigJson(ctx, step, 'agents.entries');
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const id = Object.keys(value).find((key) => value[key]?.default === true) ?? (value.main ? 'main' : undefined);
+// 主聊天助手按 OpenClaw 的规则找：agents.defaults.systemAgent.agentId，其次旧配置里标了
+// default: true 的，再次唯一的那个助手，最后 main。它单独设的模型会盖过全局默认值，切换时要一起改。
+async function readMainAgent(ctx, step) {
+  const { value } = await readConfigJson(ctx, step, 'agents');
+  const entries = value?.entries;
+  if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return null;
+  const ids = Object.keys(entries);
+  const systemId = value.defaults?.systemAgent?.agentId;
+  const id =
+    (typeof systemId === 'string' && ids.includes(systemId) ? systemId : undefined) ??
+    ids.find((key) => entries[key]?.default === true) ??
+    (ids.length === 1 ? ids[0] : undefined) ??
+    (ids.includes('main') ? 'main' : undefined);
   if (!id) return null;
-  const model = value[id]?.model;
+  const model = entries[id]?.model;
   const primary = typeof model === 'string' ? model : model?.primary;
-  if (typeof primary !== 'string' || !primary.trim()) return null;
   const path = `agents.entries.${id}.model`;
+  if (typeof primary !== 'string' || !primary.trim()) return { id, path: null, primary: null };
   return { id, path: typeof model === 'string' ? path : `${path}.primary`, primary: primary.trim() };
+}
+
+async function runOrFail(ctx, args, failed) {
+  const result = await ctx.exec(ctx.bin, args, { stdio: 'pipe' });
+  if (result?.error || result?.status !== 0) throw failed(collectRawOutput(result), args);
+  return result;
+}
+
+function parseJsonOutput(result) {
+  try {
+    return JSON.parse((result?.stdout ?? '').trim());
+  } catch {
+    return undefined;
+  }
+}
+
+// ChatGPT 会员和 OpenAI 按量密钥都记在 openai 名下，OpenClaw 会让已有对话继续用它记住的那把密钥。
+// 选了会员就把这个助手的 OpenAI 账户限定为会员登录：不在顺序里的账户，对话里记住的也会被放弃。
+async function useSubscriptionOnly(ctx, step, service, agentId, failedAt) {
+  const provider = service.subscriptionProvider;
+  if (!provider) return;
+  const agentArgs = agentId ? ['--agent', agentId] : [];
+  const listArgs = ['models', 'auth', 'list', '--provider', provider, '--json', ...agentArgs];
+  const profiles = parseJsonOutput(await runOrFail(ctx, listArgs, failedAt))?.profiles;
+  if (!Array.isArray(profiles)) throw failedAt('读不出账户列表', listArgs);
+  const members = profiles.filter((p) => p?.type === 'oauth').map((p) => p.id);
+  const others = profiles.filter((p) => p?.type !== 'oauth').map((p) => p.id);
+  if (members.length === 0) throw failedAt(`没有找到${service.label}的登录记录`, listArgs);
+  if (others.length === 0) return;
+
+  const setArgs = ['models', 'auth', 'order', 'set', '--provider', provider, ...agentArgs, ...members];
+  await runOrFail(ctx, setArgs, failedAt);
+  const getArgs = ['models', 'auth', 'order', 'get', '--provider', provider, '--json', ...agentArgs];
+  const order = parseJsonOutput(await runOrFail(ctx, getArgs, failedAt))?.order;
+  if (!Array.isArray(order) || order.join('\n') !== members.join('\n')) {
+    throw failedAt(`保存后读回的账户顺序：${Array.isArray(order) ? order.join('、') : '未设置'}`, getArgs);
+  }
+  ctx.io.log(
+    `OpenAI 现在只用${service.label}登录，不再自动用按量付费的密钥（${others.join('、')}）。` +
+      `想恢复，运行 openclaw models auth order clear --provider ${provider}${agentId ? ` --agent ${agentId}` : ''}。`
+  );
 }
 
 // 在菜单里选了哪家，就把主模型换成这家推荐的模型：onboard 会保留原来的主模型，
 // 而同一家的旧模型可能只能走按量付费的密钥（例如 openai/gpt-5.6），所以前缀相同也要换。
 async function usePrimaryFrom(ctx, step, service) {
   const target = service.fallbackModel;
-  const primary = await readPrimaryModel(ctx, step);
-  const agent = await readMainAgentModel(ctx, step);
-  const patch = {};
-  if (primary !== target) setNestedPath(patch, 'agents.defaults.model.primary', target);
-  if (agent && agent.primary !== target) setNestedPath(patch, agent.path, target);
-  if (!Object.keys(patch).length) return;
-
-  const failed = (rawOutput) =>
+  const failedAt = (rawOutput, args = ['config', 'patch', '--stdin']) =>
     new SetupStepError({
       step,
-      command: formatCommand(ctx.bin, ['config', 'patch', '--stdin']),
+      command: formatCommand(ctx.bin, args),
       rawOutput,
       hint: `已登录${service.label}，但没能把主模型换成 ${target}。${RETRY_SETUP_HINT}`,
     });
-  const result = await ctx.exec(ctx.bin, ['config', 'patch', '--stdin'], {
-    stdio: 'pipe',
-    input: `${JSON.stringify(patch, null, 2)}\n`,
-  });
-  if (result?.error || result?.status !== 0) throw failed(collectRawOutput(result));
+  const primary = await readPrimaryModel(ctx, step);
+  const agent = await readMainAgent(ctx, step);
+  const agentStale = Boolean(agent?.path) && agent.primary !== target;
+  const patch = {};
+  if (primary !== target) setNestedPath(patch, 'agents.defaults.model.primary', target);
+  if (agentStale) setNestedPath(patch, agent.path, target);
 
-  const afterPrimary = await readPrimaryModel(ctx, step);
-  const afterAgent = agent ? await readMainAgentModel(ctx, step) : null;
-  if (afterPrimary !== target || (afterAgent && afterAgent.primary !== target)) {
-    throw failed(`保存后读回：默认主模型 ${afterPrimary || '未设置'}${afterAgent ? `，助手 ${afterAgent.id} 的模型 ${afterAgent.primary}` : ''}`);
+  if (Object.keys(patch).length) {
+    const result = await ctx.exec(ctx.bin, ['config', 'patch', '--stdin'], {
+      stdio: 'pipe',
+      input: `${JSON.stringify(patch, null, 2)}\n`,
+    });
+    if (result?.error || result?.status !== 0) throw failedAt(collectRawOutput(result));
+
+    const afterPrimary = await readPrimaryModel(ctx, step);
+    const afterAgent = agentStale ? await readMainAgent(ctx, step) : null;
+    if (afterPrimary !== target || (afterAgent && afterAgent.primary !== target)) {
+      throw failedAt(
+        `保存后读回：默认主模型 ${afterPrimary || '未设置'}${afterAgent ? `，助手 ${afterAgent.id} 的模型 ${afterAgent.primary ?? '未设置'}` : ''}`
+      );
+    }
+    if (primary !== target) ctx.io.log(`主模型已换成 ${target}（原来是 ${primary || '未设置'}）。`);
+    if (agentStale) ctx.io.log(`助手 ${agent.id} 单独设的模型也换成了 ${target}（原来是 ${agent.primary}）。`);
   }
-  if (primary !== target) ctx.io.log(`主模型已换成 ${target}（原来是 ${primary || '未设置'}）。`);
-  if (agent && agent.primary !== target) {
-    ctx.io.log(`助手 ${agent.id} 单独设的模型也换成了 ${target}（原来是 ${agent.primary}）。`);
-  }
+
+  await useSubscriptionOnly(ctx, step, service, agent?.id, failedAt);
 }
 
 async function loginExtraServices(ctx, selectedIndex) {

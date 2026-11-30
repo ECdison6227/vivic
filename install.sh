@@ -43,14 +43,14 @@ node_ok() {
 
 ensure_path_in_profile() {
   # Linux 上新开的 Bash 窗口一般不是登录终端，只读 .bashrc，所以两份都写。
-  local profiles profile line
+  local profiles=() profile line
   case "$(uname -s)" in
-    Darwin) profiles="${HOME}/.zprofile" ;;
-    Linux) profiles="${HOME}/.profile ${HOME}/.bashrc" ;;
+    Darwin) profiles=("${HOME}/.zprofile") ;;
+    Linux) profiles=("${HOME}/.profile" "${HOME}/.bashrc") ;;
     *) return 0 ;;
   esac
   line='export PATH="$HOME/.vivic/node/bin:$PATH"'
-  for profile in $profiles; do
+  for profile in "${profiles[@]}"; do
     if [ -f "$profile" ] && grep -qxF "$line" "$profile"; then
       continue
     fi

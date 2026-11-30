@@ -282,6 +282,9 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
       if (defaults) mergeInto(configuredModels, defaults);
       return ok();
     }
+    if (key === 'models auth list --provider openai --json') {
+      return ok(JSON.stringify({ provider: 'openai', profiles: [{ id: 'openai:me@example.com', type: 'oauth' }] }));
+    }
     if (key === 'config get agents.defaults.userTimezone') return ok('null\n');
     if (key === 'config set agents.defaults.userTimezone Asia/Shanghai') return ok();
     if (key === 'config get agents.defaults.model.primary') {
@@ -1133,14 +1136,29 @@ function createModelExec({
   failInstall = new Set(),
   failLogin = new Set(),
   ignorePatch = false,
+  systemAgent,
+  openaiProfiles = [{ id: 'openai:me@example.com', type: 'oauth' }],
+  ignoreOrder = false,
 } = {}) {
+  let order = null;
   return createFakeExec((_bin, args, options) => {
     const key = args.join(' ');
     if (key === 'config get agents.defaults.model.primary') {
       return primary ? ok(`${primary}\n`) : notFound('agents.defaults.model.primary');
     }
-    if (key === 'config get agents.entries --json') {
-      return agents ? ok(JSON.stringify(agents)) : notFound('agents.entries');
+    if (key === 'config get agents --json') {
+      if (!agents) return notFound('agents');
+      return ok(JSON.stringify({ entries: agents, ...(systemAgent ? { defaults: { systemAgent: { agentId: systemAgent } } } : {}) }));
+    }
+    if (args.slice(0, 6).join(' ') === 'models auth list --provider openai --json') {
+      return ok(JSON.stringify({ provider: 'openai', profiles: openaiProfiles }));
+    }
+    if (args.slice(0, 6).join(' ') === 'models auth order set --provider openai') {
+      if (!ignoreOrder) order = args.slice(6).filter((arg, i, all) => arg !== '--agent' && all[i - 1] !== '--agent');
+      return ok();
+    }
+    if (args.slice(0, 7).join(' ') === 'models auth order get --provider openai --json') {
+      return ok(JSON.stringify({ provider: 'openai', order }));
     }
     if (key === 'config patch --stdin') {
       if (ignorePatch) return ok();
@@ -1205,7 +1223,7 @@ test('stepRunOnboard defaults to ChatGPT, keeps the current model on 0, and open
       calls.filter((call) => call.args[0] === 'onboard').map((call) => [call.args, call.stdio]),
       [[['onboard', '--auth-choice', 'openai-device-code'], 'inherit']]
     );
-    assert.equal(calls.some((call) => call.args[0] === 'models'), false);
+    assert.equal(calls.some((call) => call.args[0] === 'models' && call.args[2] === 'login'), false);
   }
 
   {
@@ -1298,6 +1316,59 @@ test('stepRunOnboard makes the chosen service the primary model, keeps it if alr
   }
 
   {
+    // A sole agent with a custom name is the main agent, as is OpenClaw's designated system agent.
+    const agents = { home: { model: 'deepseek/deepseek-v4-pro' } };
+    const { exec } = createModelExec({ primary: 'kimi/kimi-for-coding', agents });
+    await stepRunOnboard({ exec, io, confirm: scriptedConfirm(['2', '']).confirm });
+    assert.equal(agents.home.model, 'kimi/kimi-for-coding');
+
+    const fleet = { main: { model: 'deepseek/deepseek-v4-pro' }, home: { model: 'deepseek/deepseek-v4-pro' } };
+    const second = createModelExec({ primary: 'kimi/kimi-for-coding', agents: fleet, systemAgent: 'home' });
+    await stepRunOnboard({ exec: second.exec, io, confirm: scriptedConfirm(['2', '']).confirm });
+    assert.equal(fleet.home.model, 'kimi/kimi-for-coding');
+    assert.equal(fleet.main.model, 'deepseek/deepseek-v4-pro');
+  }
+
+  {
+    // ChatGPT next to a saved OpenAI pay-as-you-go key: limit the agent's OpenAI accounts to the membership.
+    const { calls, exec } = createModelExec({
+      primary: 'openai/gpt-5.6',
+      agents: { home: {} },
+      openaiProfiles: [
+        { id: 'openai:manual', type: 'api_key' },
+        { id: 'openai:me@example.com', type: 'oauth' },
+      ],
+    });
+    await stepRunOnboard({ exec, io, confirm: scriptedConfirm(['1', '']).confirm });
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.args.join(' ') === 'models auth order set --provider openai --agent home openai:me@example.com'
+      )
+    );
+    assert.ok(logs.some((line) => line.includes('openai:manual') && line.includes('order clear')));
+
+    const stuck = createModelExec({
+      primary: 'openai/gpt-6.2-astra',
+      openaiProfiles: [
+        { id: 'openai:manual', type: 'api_key' },
+        { id: 'openai:me@example.com', type: 'oauth' },
+      ],
+      ignoreOrder: true,
+    });
+    await assert.rejects(
+      () => stepRunOnboard({ exec: stuck.exec, io, confirm: scriptedConfirm(['1', '']).confirm }),
+      (err) => err instanceof SetupStepError && /账户顺序/.test(err.rawOutput)
+    );
+
+    const noMember = createModelExec({ primary: 'openai/gpt-6.2-astra', openaiProfiles: [{ id: 'openai:manual', type: 'api_key' }] });
+    await assert.rejects(
+      () => stepRunOnboard({ exec: noMember.exec, io, confirm: scriptedConfirm(['1', '']).confirm }),
+      (err) => err instanceof SetupStepError && /没有找到/.test(err.rawOutput)
+    );
+  }
+
+  {
     // Saved but reads back unchanged: stop with a clear error instead of claiming success.
     const { exec } = createModelExec({ primary: 'deepseek/deepseek-v4-pro', ignorePatch: true });
     await assert.rejects(
@@ -1382,9 +1453,10 @@ test('stepRunOnboard installs a missing provider plugin before a backup login, s
         [['config', 'get', 'agents.defaults.model.primary'], 'pipe'],
         [['onboard', '--auth-choice', 'openai-device-code'], 'inherit'],
         [['config', 'get', 'agents.defaults.model.primary'], 'pipe'],
-        [['config', 'get', 'agents.entries', '--json'], 'pipe'],
+        [['config', 'get', 'agents', '--json'], 'pipe'],
         [['config', 'patch', '--stdin'], 'pipe'],
         [['config', 'get', 'agents.defaults.model.primary'], 'pipe'],
+        [['models', 'auth', 'list', '--provider', 'openai', '--json'], 'pipe'],
         [['plugins', 'list', '--json'], 'pipe'],
         [['plugins', 'install', 'npm:@openclaw/kimi-provider'], 'inherit'],
         [['models', 'auth', 'login', '--provider', 'kimi', '--method', 'api-key'], 'inherit'],
@@ -1400,7 +1472,7 @@ test('stepRunOnboard installs a missing provider plugin before a backup login, s
     await stepRunOnboard({ exec, io, confirm: asked.confirm });
     assert.equal(calls.some((call) => call.args[1] === 'install'), false);
     assert.deepEqual(
-      calls.filter((call) => call.args[0] === 'models').map((call) => call.args),
+      calls.filter((call) => call.args[0] === 'models' && call.args[2] === 'login').map((call) => call.args),
       [['models', 'auth', 'login', '--provider', 'kimi', '--method', 'api-key']]
     );
   }
