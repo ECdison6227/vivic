@@ -46,7 +46,7 @@ Vivic 是挂在 OpenClaw 上的一套插件和网页：人在手机上跟助手�
 步骤以 [docs/install.md](../install.md) 为准，这里不重复。要点：
 
 - 在仓库根目录运行 `./install.sh`。它会自动装 Node.js 24 和 OpenClaw（要求不低于 `MIN_OPENCLAW_VERSION`，即 2026.11.10，因为 OpenAI 推荐模型 gpt-6.2-astra 从这一版起才有；插件自己声明的最低版本仍是 2026.11.7；npm 全局目录不可写时装到 `~/.vivic/node`），然后打开 11 步的安装向导。已有 Node.js 24 的也可直接 `npm run setup`。中断后重跑会跳过已完成的步骤；`--dry-run` 只打印命令，`--yes` 只跳过装插件前那一次确认。
-- 第 4 步选主力模型服务（`MODEL_SERVICES`），登录后把默认主模型换成这家的推荐模型（同一家的旧模型也换，因为它可能只走按量付费的密钥）；主聊天助手（按 OpenClaw 规则：`agents.defaults.systemAgent.agentId`，其次旧的 `default: true` 标记，再次唯一的助手，最后 `main`）单独设了模型的，也一起换，保存后读回核对。选 ChatGPT 会员而 OpenAI 下还存着按量密钥时，把这个助手的 OpenAI 账户顺序限定为会员登录（`models auth order set`），已有对话记住的密钥也随之不用。还可以再登录别家做备用。第 8 步只在主模型是 OpenAI 且没选「保持现在的设置」时写入一组 OpenAI 默认模型；第 9 步按 OpenAI、Kimi、DeepSeek、xAI 的顺序（`FALLBACK_MODEL_BY_PROVIDER`）补备用，只用 OpenClaw 判定可用的，已有备用列表不改。具体值见 [customize.md](customize.md)。
+- 第 4 步选主力模型服务（`MODEL_SERVICES`），登录后把默认主模型换成这家的推荐模型（同一家的旧模型也换，因为它可能只走按量付费的密钥）；主聊天助手（按 OpenClaw 规则，编号不分大小写：`agents.defaults.systemAgent.agentId`，其次旧的 `default: true` 标记，再次唯一的助手，最后 `main`）单独设了模型的，也一起换，保存后读回核对。选 ChatGPT 会员而 OpenAI 下还存着按量密钥时，把这个助手的 OpenAI 账户顺序限定为会员登录（`models auth order set`），已有对话自动记住的密钥也随之不用；对话里用 `/model …@账户` 手动选定的不受影响，向导会提示在那个对话里切回会员或发 `/new`。配置里直接填了 `models.providers.openai.apiKey` 的，向导停下并说明怎么删，不替用户删。还可以再登录别家做备用。第 8 步只在主模型是 OpenAI 且没选「保持现在的设置」时写入一组 OpenAI 默认模型；第 9 步按 OpenAI、Kimi、DeepSeek、xAI 的顺序（`FALLBACK_MODEL_BY_PROVIDER`）补备用，只用 OpenClaw 判定可用的，已有备用列表不改。具体值见 [customize.md](customize.md)。
 - 第 11 步出主人配对码；再加手机用 `npm run pair`，得到普通权限码。
 
 自定义 OpenClaw 命令时设环境变量 `OPENCLAW_BIN`。自定义 npm 时设 `NPM_BIN`。状态目录默认是 `openclaw config file` 所在目录，否则是 `~/.openclaw`。
