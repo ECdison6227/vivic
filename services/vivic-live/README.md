@@ -60,6 +60,6 @@ node src/admin.ts usage [租户编号]
 - `test/`：单元测试；`test/web/index.html` 是浏览器测试页（服务的根路径 `/` 找的是 `web/index.html`，仓库里没有，所以根路径返回 404）
 - `probes/`：连真实服务的探针和测速脚本
 - `local/`：本地识别、合成模型的服务（Python），配合 `LIVE_*_PROVIDER=local`
-- `deploy/spark/`：在一台带显卡的 Windows 电脑上全离线部署的记录
+- `deploy/spark/`：在一台带显卡的 Windows 电脑上本地部署的记录（仍有少量外网请求，见文内）
 - `bin/`：早期在 Mac 上常驻运行、经隧道对外的脚本，线上已不用
 - `docs/`：协议原文、验收报告、测速和方案记录

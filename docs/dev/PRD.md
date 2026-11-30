@@ -54,7 +54,7 @@
 | 虚拟平板的任务面板、看画面、接管 | 协议和网关已完成 | `docs/phone-protocol.md`、`plugins/phone/lib/gateway.js` |
 | `plugins/phone/android/` | 不是手机 App | `AppLabel.java` 在模拟器里读应用名；`SettingsPane.java` 配合设置页。用户手机 App 的界面、清单和打包脚本都不在本目录 |
 
-现状：手机要调用的网关协议已完成；App 在 `vivic-android` 分支上持续改（品牌、翻译、用量和模型使用顺序等），不在本仓库，也还没有共享的远端仓库。
+现状：手机要调用的网关协议已完成；App 在 `vivic-android` 分支上持续改（品牌、翻译、用量和模型使用顺序等），不在本仓库，源码在私有仓库 `vivic-android` 的 `vivic-android` 分支。
 
 ## 电视 / 大屏
 

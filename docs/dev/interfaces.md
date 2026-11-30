@@ -83,7 +83,7 @@
 
 失败时 `error.details.status` 为 HTTP 风格的数字（400、403、404、409、413）。版本冲突时 `error.details.card` 是当前卡。
 
-卡片变化时插件发出事件名 `cards-changed`，载荷 `{ id, version }`，范围 `operator.read`（`gateway.js` 的 `emit`）。插件 README 写成 `plugin.vivic-space.cards-changed`。`plugin.vivic-space.` 这段前缀是不是 OpenClaw 自动加上的，本仓库没有宿主代码，标为推测。
+卡片变化时插件发出 `cards-changed`，载荷 `{ id, version }`，范围 `operator.read`（`gateway.js` 的 `emit`）。OpenClaw 会给插件事件加上 `plugin.<插件编号>.` 前缀，客户端要订阅完整事件名 `plugin.vivic-space.cards-changed`。
 
 ### 大屏网页和网关
 
@@ -107,7 +107,7 @@
 | `GET /api/display/stream` | 已配对 | Bearer | 事件流 |
 | `POST /api/display/view` | 已配对 | `{ mode: board\|card\|ambient, focus, cardIds? }` | `{ ok:true }` |
 | `POST /api/display/diagnostics` | 已配对 | 诊断对象，字段见 `server.js` 的 `diagnostic` | `{ ok:true }` |
-| `GET /api/cards` | 已配对 | 可选 `since`、`ids`、`include=replyTimes`、`threadId` | `{ version, cards, removed }`。`ids` 和 `replyTimes` 只给非大屏设备 |
+| `GET /api/cards` | 已配对 | 可选 `since`、`ids`、`include=replyTimes`、`threadId` | 带 `ids`：`{ cards }`（只含未删除的卡，最多 100 个编号）；不带 `ids`：`{ version, cards, removed }`，带 `include=replyTimes` 时另有 `replyTimes`。`ids` 和 `replyTimes` 只给非大屏设备 |
 | `GET /api/cards/stream` | 已配对 | 可选 `since` | 先按版本重放 `card` / `removed`，再 `ready` |
 
 配对接口按来源地址限流：开始和兑换每分钟 10 次，轮询每分钟 60 次，超出返回 429（`lib/pairing.js`）。
@@ -242,7 +242,9 @@ openclaw migrate apply vivicloud --yes
 - 请求头 `Authorization: Bearer <密钥>`。
 - 浏览器建不了这个头时，用 WebSocket 子协议 `["realtime", "bearer.<密钥>"]`。服务要求子协议里有 `realtime`，选中的也是 `realtime`。密钥从 `bearer.` 后面取出。
 
-密钥来自环境变量 `LIVE_API_KEYS`（逗号分隔，每个密钥算一个租户），或数据目录里另行记入的密钥（`store.tenantFor`）。两边都空、且 `LIVE_DEV_OPEN=1`、并且只绑在本机时，才不做校验。绑到非本机地址却没有密钥，进程直接退出。
+密钥来自环境变量 `LIVE_API_KEYS`（逗号分隔，每个密钥算一个租户），或数据目录里另行记入的密钥（`store.tenantFor`）。两边都空、且 `LIVE_DEV_OPEN=1`、并且只绑在本机时，才不做校验；同样条件下绑到非本机地址，进程直接退出（`server.ts` 第 31 行）。没设 `LIVE_DEV_OPEN` 又没有密钥时进程照常监听，正式接口一律返回 401，体验接口不受影响。
+
+注意：`LIVE_API_KEYS` 里的多把密钥目前共用同一个租户，附件和用量互相看得见。要分给不同客户，先改成每把密钥独立租户（已记入待修）。
 
 体验接口不用这把密钥。它只接受 `TRIAL_ORIGINS` 里的网页来源，令牌放在子协议 `bearer.trial.xxxx`。见 `docs/website-trial.md`。
 
@@ -283,7 +285,7 @@ openclaw migrate apply vivicloud --yes
 | `ping` | 服务回 `pong` |
 | `playback.chunk.completed`、`playback.completed`、`playback.stopped` | 播放回执，用于打断后截断已说出的内容 |
 | `conversation.item.create` | 补工具结果等 |
-| `response.create` | 主动要一句回复 |
+| `response.create` | 工具结果提交后让助手接着回答，必须带 `response.call_ids`（已提交结果的工具调用编号），否则报 `invalid_public_request` |
 | `session.thinking.append`、`session.commentary.append`、`session.instructions.append` | 追加委派过程中的文字 |
 | `session.delegation.submit`、`session.delegation.list`、`session.delegation.cancel` | 后台任务 |
 | `session.files.attach` | 把已上传的文件挂到会话 |
@@ -346,4 +348,3 @@ openclaw migrate apply vivicloud --yes
 - `plugins/space/README.md` 写：聊天里的 `vivic_card` 只向所有者私聊开放，群聊和频道写不了卡。`plugins/space/lib/tools.js` 只在测评会话（键以 `agent:main:vivic-eval:` 开头）里做了私聊和主人判断。普通会话仍会注册这个工具。非主人的限制是不能改刷新来源、不能设直接发送按钮（`lib/cards.js`）。
 - `plugins/space/lib/server.js` 的健康检查版本是 `0.1.0`，插件 `package.json` 是 `0.1.2`。健康检查里的应用名是 `vivicloud`。
 - `server.ts` 读 `src` 上一级的 `web/index.html` 当首页。仓库里只有 `services/vivic-live/test/web/index.html`，没有 `web/index.html`。不设置密钥直接打开首页时，测试页会 404。
-- 大屏事件：代码发出 `cards-changed`；插件 README 的全名多了 `plugin.vivic-space.` 前缀。前缀是否由宿主添加：推测。

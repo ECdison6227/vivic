@@ -5,7 +5,7 @@
 - **做什么**：`install.sh` 在全新的 Mac 上装好 Node.js 24 和 OpenClaw，再打开 11 步安装向导；向导装插件、引导登录模型、可选搬旧资料、写默认设置、重启网关、出手机配对码。另有几个给 `npm test` 用的检查脚本。
 - **入口**：`../install.sh` → `npm run setup`（`setup.mjs`）→ `lib/setup-steps.mjs` 里的 11 个 `step*` 函数；`npm run pair`（`pair.mjs`）。
 - **对外接口**：没有 HTTP。只调用本机 `openclaw` 命令（路径可用环境变量 `OPENCLAW_BIN` 改）和 npm（`NPM_BIN`）。
-- **本地跑和测**：`npm run setup -- --dry-run` 只打印命令；`node --test test/setup.test.mjs` 跑向导测试（假的 `openclaw`，不碰本机设置）。要在真环境试，先建一个干净的家目录：`HOME=/tmp/某目录 ./install.sh`。
+- **本地跑和测**：`npm run setup -- --dry-run` 只打印命令；`node --test test/setup.test.mjs` 跑向导测试（假的 `openclaw`，不碰本机设置）。要在真环境试，先建一个干净的家目录：`HOME=/tmp/某目录 ./install.sh`。注意这样只隔开了设置文件，后台服务名和端口 18789 仍和本机正式网关相同；本机已经在跑 Vivic 时，用另一个系统账户试装。
 - **常改的地方**：见下文「常改的地方」。
 - **依赖与版本**：Node.js ≥ 24.16.0（`MIN_NODE_VERSION`）；OpenClaw ≥ 2026.11.10（`MIN_OPENCLAW_VERSION`，向导会自动升级）；根目录依赖 `qrcode`。
 

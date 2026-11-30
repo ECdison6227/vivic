@@ -23,7 +23,7 @@ rsync -a --checksum --delete space-web/apps/web/dist-display/ plugins/space/spac
 
 ## 本地调试
 
-`pnpm dev` 打开 `/space/display.html`，配对、状态和事件流默认转发到本机网关 `http://127.0.0.1:18789/space/api/`。网关在别的地址时，启动前设置 `SPACE_PLUGIN_ORIGIN`，例如 `SPACE_PLUGIN_ORIGIN=http://127.0.0.1:19000 pnpm dev`。
+`pnpm dev` 打开 `/space/display.html`，配对、状态和事件流默认转发到本机网关 `http://127.0.0.1:18789/space/api/`。安装向导默认给网关开了加密连接，这时要改成 `SPACE_PLUGIN_ORIGIN=https://127.0.0.1:18789 pnpm dev`（转发不校验网关的自签证书）。网关在别的地址时同样用 `SPACE_PLUGIN_ORIGIN` 指定。
 
 ## 素材
 
