@@ -1049,6 +1049,33 @@ function parseJsonOutput(result) {
   }
 }
 
+// 直接写在配置里的按量密钥不是账户，账户顺序管不住它。是用户的东西，不替他删；
+// 在登录和改主模型之前就停下，原来的设置一点不动。提供方名按 OpenClaw 的规则不分大小写。
+async function rejectConfiguredApiKey(ctx, step, service) {
+  const provider = service.subscriptionProvider;
+  if (!provider) return;
+  const providers = (await readConfigJson(ctx, step, 'models.providers')).value;
+  if (!providers || typeof providers !== 'object') return;
+  const name = Object.keys(providers).find(
+    (k) => k.toLowerCase() === provider && hasConfiguredKey(providers[k]?.apiKey)
+  );
+  if (!name) return;
+  const keyPath = `models.providers.${name}.apiKey`;
+  throw new SetupStepError({
+    step,
+    command: formatCommand(ctx.bin, ['config', 'get', 'models.providers', '--json']),
+    rawOutput: `配置里直接填了 OpenAI 按量付费的密钥（${keyPath}）`,
+    hint:
+      `你选了${service.label}，但配置里还直接填着 OpenAI 按量付费的密钥，登录会员后对话仍会用它扣费，所以这一步还没登录、原来的设置也没动。` +
+      `不需要它就运行 openclaw config unset ${keyPath} 删掉，再重新运行安装向导；想继续按量付费，第 4 步选别的方式。`,
+  });
+}
+
+function hasConfiguredKey(value) {
+  if (typeof value === 'string') return value.trim() !== '';
+  return value !== undefined && value !== null && value !== false;
+}
+
 // ChatGPT 会员和 OpenAI 按量密钥都记在 openai 名下，OpenClaw 会让已有对话继续用它记住的那把密钥。
 // 选了会员就把这个助手的 OpenAI 账户限定为会员登录：不在顺序里的账户，对话里记住的也会被放弃。
 async function useSubscriptionOnly(ctx, step, service, agentId, failedAt) {
@@ -1062,19 +1089,6 @@ async function useSubscriptionOnly(ctx, step, service, agentId, failedAt) {
   const others = profiles.filter((p) => p?.type !== 'oauth').map((p) => p.id);
   if (members.length === 0) throw failedAt(`没有找到${service.label}的登录记录`, listArgs);
 
-  // 直接写在配置里的密钥不是账户，账户顺序管不住它。是用户的东西，不替他删，停下来告诉他怎么删。
-  const keyPath = `models.providers.${provider}.apiKey`;
-  const configKey = await readConfigScalar(ctx, step, keyPath);
-  if (configKey.found && String(configKey.value ?? '').trim()) {
-    throw new SetupStepError({
-      step,
-      command: formatCommand(ctx.bin, ['config', 'get', keyPath]),
-      rawOutput: `配置里直接填了 OpenAI 按量付费的密钥（${keyPath}）`,
-      hint:
-        `已登录${service.label}，但配置里还直接填着 OpenAI 按量付费的密钥，对话会继续用它扣费。` +
-        `不需要它就运行 openclaw config unset ${keyPath} 删掉，再重新运行安装向导；想继续按量付费，第 4 步选别的方式。`,
-    });
-  }
   if (others.length === 0) return;
 
   const setArgs = ['models', 'auth', 'order', 'set', '--provider', provider, ...agentArgs, ...members];
@@ -1091,7 +1105,7 @@ async function useSubscriptionOnly(ctx, step, service, agentId, failedAt) {
   // 对话里用 /model …@账户 手动选定的账户不受账户顺序影响，OpenClaw 也没有命令能从外面清掉，只能在那个对话里改。
   ctx.io.log(
     `如果你以前在某个对话里手动选过按量付费的密钥（/model …@${others[0]}），那个对话还会用它：` +
-      `在那个对话里发 /model ${service.fallbackModel}@${members[0]} -s，或发 /new 开个新对话。`
+      `在那个对话里发 /model ${service.fallbackModel}@${members[0]} -s 切回会员。`
   );
 }
 
@@ -1211,6 +1225,7 @@ export async function stepRunOnboard(options = {}) {
       return { ok: true, serviceIndex: -1, kept: true, extra };
     }
 
+    if (choice !== '4') await rejectConfiguredApiKey(ctx, step, MODEL_SERVICES[Number(choice) - 1]);
     const args =
       choice === '4'
         ? ['onboard']

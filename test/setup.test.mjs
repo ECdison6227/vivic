@@ -293,7 +293,7 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
     }
     if (key === 'config get agents.defaults.subagents.model') return notFound('agents.defaults.subagents.model');
     if (key === 'config get agents.defaults.utilityModel') return notFound('agents.defaults.utilityModel');
-    if (key === 'config get models.providers.openai.apiKey') return notFound('models.providers.openai.apiKey');
+    if (key === 'config get models.providers --json') return notFound('models.providers');
     if (key === 'models list --all --json') return ok('{"models":[{"key":"xai/grok-4.7","available":true}]}');
     if (key === 'gateway status --json') return ok('{"service":{"installed":true,"running":true}}\n');
     if (key === 'gateway restart --wait 30s') return ok();
@@ -1140,7 +1140,7 @@ function createModelExec({
   systemAgent,
   openaiProfiles = [{ id: 'openai:me@example.com', type: 'oauth' }],
   ignoreOrder = false,
-  openaiConfigKey,
+  providers,
 } = {}) {
   let order = null;
   return createFakeExec((_bin, args, options) => {
@@ -1152,8 +1152,8 @@ function createModelExec({
       if (!agents) return notFound('agents');
       return ok(JSON.stringify({ entries: agents, ...(systemAgent ? { defaults: { systemAgent: { agentId: systemAgent } } } : {}) }));
     }
-    if (key === 'config get models.providers.openai.apiKey') {
-      return openaiConfigKey ? ok(`${openaiConfigKey}\n`) : notFound('models.providers.openai.apiKey');
+    if (key === 'config get models.providers --json') {
+      return providers ? ok(JSON.stringify(providers)) : notFound('models.providers');
     }
     if (args.slice(0, 6).join(' ') === 'models auth list --provider openai --json') {
       return ok(JSON.stringify({ provider: 'openai', profiles: openaiProfiles }));
@@ -1361,13 +1361,22 @@ test('stepRunOnboard makes the chosen service the primary model, keeps it if alr
     assert.ok(logs.some((line) => line.includes('openai:manual') && line.includes('order clear')));
     assert.ok(logs.some((line) => line.includes('/model openai/') && line.includes('@openai:me@example.com -s')));
 
-    // A pay-as-you-go key written straight into the config is not an account; stop and say how to remove it.
-    const inline = createModelExec({ primary: 'openai/gpt-6.2-astra', openaiConfigKey: '__OPENCLAW_REDACTED__' });
-    await assert.rejects(
-      () => stepRunOnboard({ exec: inline.exec, io, confirm: scriptedConfirm(['1', '']).confirm }),
-      (err) => err instanceof SetupStepError && /config unset models\.providers\.openai\.apiKey/.test(err.hint)
-    );
-    assert.equal(inline.calls.some((call) => call.args.includes('unset')), false);
+    // A pay-as-you-go key written straight into the config is not an account: stop before logging in or
+    // touching the primary model, and name the key exactly as written (provider ids ignore case).
+    for (const name of ['openai', 'OpenAI']) {
+      const inline = createModelExec({
+        primary: 'deepseek/deepseek-chat',
+        providers: { [name]: { apiKey: '__OPENCLAW_REDACTED__' }, deepseek: { apiKey: 'x' } },
+      });
+      await assert.rejects(
+        () => stepRunOnboard({ exec: inline.exec, io, confirm: scriptedConfirm(['1', '']).confirm }),
+        (err) => err instanceof SetupStepError && err.hint.includes(`config unset models.providers.${name}.apiKey`)
+      );
+      assert.equal(inline.calls.some((call) => ['onboard', 'patch', 'unset'].some((a) => call.args.includes(a))), false);
+    }
+    // Another provider's key does not block ChatGPT, and Kimi is not checked at all.
+    const other = createModelExec({ providers: { deepseek: { apiKey: 'x' }, openai: { baseUrl: 'https://x' } } });
+    await stepRunOnboard({ exec: other.exec, io, confirm: scriptedConfirm(['1', '']).confirm });
 
     const stuck = createModelExec({
       primary: 'openai/gpt-6.2-astra',
@@ -1472,13 +1481,13 @@ test('stepRunOnboard installs a missing provider plugin before a backup login, s
       calls.map((call) => [call.args, call.stdio]),
       [
         [['config', 'get', 'agents.defaults.model.primary'], 'pipe'],
+        [['config', 'get', 'models.providers', '--json'], 'pipe'],
         [['onboard', '--auth-choice', 'openai-device-code'], 'inherit'],
         [['config', 'get', 'agents.defaults.model.primary'], 'pipe'],
         [['config', 'get', 'agents', '--json'], 'pipe'],
         [['config', 'patch', '--stdin'], 'pipe'],
         [['config', 'get', 'agents.defaults.model.primary'], 'pipe'],
         [['models', 'auth', 'list', '--provider', 'openai', '--json'], 'pipe'],
-        [['config', 'get', 'models.providers.openai.apiKey'], 'pipe'],
         [['plugins', 'list', '--json'], 'pipe'],
         [['plugins', 'install', 'npm:@openclaw/kimi-provider'], 'inherit'],
         [['models', 'auth', 'login', '--provider', 'kimi', '--method', 'api-key'], 'inherit'],
