@@ -24,12 +24,14 @@ import {
   stepInstallDeps,
   stepCheckVersion,
   stepInstallPlugins,
+  stepRunOnboard,
   stepMigrateLegacy,
   stepApplyDefaults,
   stepConfigureModels,
   stepConfigureFallbacks,
   stepRestartGateway,
   stepShowOwnerQr,
+  withoutLocalBins,
 } from '../scripts/lib/setup-steps.mjs';
 
 function createIo() {
@@ -250,7 +252,7 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
     if (key === '--version') return ok('openclaw 2026.11.7\n');
     if (key === 'plugins list --json') return ok('{"plugins":[]}\n');
     if (args[0] === 'plugins' && args[1] === 'install') return ok();
-    if (key === 'onboard') {
+    if (args[0] === 'onboard') {
       onboardDone = true;
       return ok();
     }
@@ -273,7 +275,9 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
     }
     if (key === 'config get agents.defaults.userTimezone') return ok('null\n');
     if (key === 'config set agents.defaults.userTimezone Asia/Shanghai') return ok();
-    if (key === 'config get agents.defaults.model.primary') return ok('openai/gpt-5\n');
+    if (key === 'config get agents.defaults.model.primary') {
+      return onboardDone ? ok('openai/gpt-5\n') : notFound('agents.defaults.model.primary');
+    }
     if (key === 'config get agents.defaults.subagents.model') return notFound('agents.defaults.subagents.model');
     if (key === 'config get agents.defaults.utilityModel') return notFound('agents.defaults.utilityModel');
     if (key === 'models list --all --json') return ok('{"models":[{"key":"xai/grok-4.7","available":true}]}');
@@ -305,7 +309,8 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
     hasLegacyData: () => false,
     confirm: async (prompt) => {
       confirmPrompts.push(prompt);
-      return 'y';
+      if (prompt.includes('继续安装吗')) return 'y';
+      return '';
     },
     renderQr: async (code, opts) => {
       qrRenderCalls.push({ code, opts });
@@ -318,7 +323,9 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
   assert.deepEqual(errors, []);
 
   // Pre-onboard snapshot must occur BEFORE onboard
-  const onboardIdx = calls.findIndex((c) => c.args.join(' ') === 'onboard');
+  const onboardIdx = calls.findIndex((c) => c.args[0] === 'onboard');
+  assert.deepEqual(calls[onboardIdx].args, ['onboard', '--auth-choice', 'openai-device-code']);
+  assert.equal(calls[onboardIdx].stdio, 'inherit');
   const firstBindReadIdx = calls.findIndex((c) => c.args.join(' ') === 'config get gateway.bind --json');
   assert.ok(firstBindReadIdx >= 0 && firstBindReadIdx < onboardIdx, 'snapshot must happen before onboard');
 
@@ -384,7 +391,7 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
       if (key === 'plugins list --json') {
         return ok('["vivic-space","vivic-voice","vivic-replies","vivic-phone","vivic-migrate"]');
       }
-      if (key === 'onboard') return ok();
+      if (args[0] === 'onboard') return ok();
       if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') return ok('"lan"\n');
       if (key === 'config get agents.defaults.userTimezone') return ok('"Asia/Shanghai"\n');
       if (key === 'config get agents.defaults.model.primary') return ok('"anthropic/claude"\n');
@@ -404,6 +411,7 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
       isTTY: true,
       hasNodeModules: () => true,
       hasLegacyData: () => false,
+      confirm: async () => '',
       renderQr: async () => '[QR-2]',
     });
     assert.equal(calls2.some((c) => c.args[1] === 'patch'), false);
@@ -705,7 +713,13 @@ test('stepConfigureModels patches all 3 models at once and continues with warnin
 function createFallbackExec(availableKeys, config, patchResult = ok()) {
   return createFakeExec((_bin, args) => {
     if (args.join(' ') === 'models list --all --json') {
-      const keys = ['openai/gpt-6.2-astra', 'xai/grok-4.7', 'deepseek/deepseek-v4-pro', 'other/model'];
+      const keys = [
+        'openai/gpt-6.2-astra',
+        'kimi/kimi-for-coding',
+        'deepseek/deepseek-v4-pro',
+        'xai/grok-4.7',
+        'other/model',
+      ];
       return ok(JSON.stringify({ models: keys.map((key) => ({ key, available: availableKeys.includes(key) })) }));
     }
     if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') {
@@ -728,13 +742,17 @@ test('stepConfigureFallbacks only uses models OpenClaw marks available and skips
 test('stepConfigureFallbacks writes ordered chat, subagent and utility fallbacks in a single merge patch without touching primary', async () => {
   const { io, logs } = createIo();
   const chat = 'openai/gpt-6.2-astra';
+  const kimi = 'kimi/kimi-for-coding';
   const grok = 'xai/grok-4.7';
   const deepseek = 'deepseek/deepseek-v4-pro';
   assert.deepEqual(Object.entries(FALLBACK_MODEL_BY_PROVIDER), [
-    ['openai', chat], ['xai', grok], ['deepseek', deepseek],
+    ['openai', chat],
+    ['kimi', kimi],
+    ['deepseek', deepseek],
+    ['xai', grok],
   ]);
   // 可用性来自 OpenClaw 自己的判定，包括只靠环境变量凭据的服务（没有登录记录也算）。
-  const { calls, exec } = createFallbackExec([deepseek, grok, 'other/model', chat], {
+  const { calls, exec } = createFallbackExec([deepseek, grok, 'other/model', chat, kimi], {
     'agents.defaults.model': { primary: chat },
     'agents.defaults.subagents.model': { primary: 'openai/gpt-6.2-sol' },
     'agents.defaults.utilityModel': { primary: grok },
@@ -745,13 +763,13 @@ test('stepConfigureFallbacks writes ordered chat, subagent and utility fallbacks
   assert.deepEqual(JSON.parse(patches[0].input), {
     agents: {
       defaults: {
-        model: { fallbacks: [grok, deepseek] },
-        subagents: { model: { fallbacks: [chat, grok, deepseek] } },
-        utilityModel: { fallbacks: [chat, deepseek] },
+        model: { fallbacks: [kimi, deepseek, grok] },
+        subagents: { model: { fallbacks: [chat, kimi, deepseek, grok] } },
+        utilityModel: { fallbacks: [chat, kimi, deepseek] },
       },
     },
   });
-  assert.ok(logs.includes(`已设置备用模型：额度用完时依次换 ${grok}、${deepseek}。`));
+  assert.ok(logs.includes(`已设置备用模型：额度用完时依次换 ${kimi}、${deepseek}、${grok}。`));
 });
 
 test('stepConfigureFallbacks skips unavailable models and string-form primaries such as environment references', async () => {
@@ -905,6 +923,7 @@ test('stepCheckVersion fails clearly when OpenClaw is missing or below 2026.11.7
       stepCheckVersion({
         io,
         exec: () => ({ status: 0, stdout: 'openclaw 2026.11.6\n', stderr: '', error: null }),
+        confirm: async () => 'n',
       }),
     (err) => {
       assert.ok(err instanceof SetupStepError);
@@ -990,6 +1009,11 @@ test('runSetup --dry-run works even without TTY and prints planned commands with
   const output = logs.join('\n');
   assert.match(output, /\[dry-run\] npm ci --omit=dev --no-audit --no-fund/);
   assert.match(output, /\[dry-run\] openclaw --version/);
+  assert.match(output, /\[dry-run\] npm install -g openclaw@latest/);
+  assert.match(output, /\[dry-run\] openclaw onboard --auth-choice openai-device-code/);
+  assert.match(output, /\[dry-run\] openclaw plugins install npm:@openclaw\/kimi-provider/);
+  assert.match(output, /\[dry-run\] openclaw models auth login --provider kimi --method api-key/);
+  assert.match(output, /\[dry-run\] openclaw models auth login --provider deepseek --method api-key/);
   assert.match(output, /\[dry-run\] openclaw plugins install -l .*plugins\/space --force --accept-capabilities/);
   assert.match(output, /\[dry-run\] openclaw config get gateway\.bind --json/);
   assert.match(output, /\[dry-run\] openclaw onboard/);
@@ -1084,4 +1108,300 @@ test('runPair displays permission based on actual access field, supports OPENCLA
     assert.match(errors.join('\n'), /gateway not reachable/);
     assert.match(errors.join('\n'), /npm run pair/);
   }
+});
+
+function createModelExec({
+  primary = '',
+  installed = [],
+  failOnboard = new Set(),
+  failInstall = new Set(),
+  failLogin = new Set(),
+} = {}) {
+  return createFakeExec((_bin, args) => {
+    const key = args.join(' ');
+    if (key === 'config get agents.defaults.model.primary') {
+      return primary ? ok(`${primary}\n`) : notFound('agents.defaults.model.primary');
+    }
+    if (args[0] === 'onboard') {
+      const choice = args[2] ?? 'full';
+      if (failOnboard.has(choice)) return { status: 1, stdout: '', stderr: 'onboard failed\n', error: null };
+      return ok();
+    }
+    if (key === 'plugins list --json') {
+      return ok(JSON.stringify(installed.map((id) => ({ id }))));
+    }
+    if (args[0] === 'plugins' && args[1] === 'install') {
+      if (failInstall.has(args[2])) return { status: 1, stdout: '', stderr: 'install failed\n', error: null };
+      return ok();
+    }
+    if (args[0] === 'models' && args[1] === 'auth' && args[2] === 'login') {
+      const provider = args[args.indexOf('--provider') + 1];
+      if (failLogin.has(provider)) return { status: 1, stdout: '', stderr: 'login failed\n', error: null };
+      return ok();
+    }
+    throw new Error(`Unexpected command: ${key}`);
+  });
+}
+
+function scriptedConfirm(answers) {
+  const prompts = [];
+  let index = 0;
+  return {
+    prompts,
+    confirm: async (prompt) => {
+      prompts.push(prompt);
+      if (index >= answers.length) throw new Error(`Unexpected prompt:\n${prompt}`);
+      return answers[index++];
+    },
+  };
+}
+
+test('stepRunOnboard defaults to ChatGPT, keeps the current model on 0, and opens the full list on 4', async () => {
+  const { io, logs } = createIo();
+
+  {
+    const { calls, exec } = createModelExec();
+    const asked = scriptedConfirm(['9', '0', '', '']);
+    const res = await stepRunOnboard({ exec, io, confirm: asked.confirm });
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.extra, []);
+    assert.equal(asked.prompts.length, 4);
+    assert.match(asked.prompts[0], /1\. ChatGPT 会员/);
+    assert.match(asked.prompts[0], /直接回车选 1/);
+    assert.equal(asked.prompts[0].includes('保持现在的设置'), false);
+    assert.match(logs.join('\n'), /没看懂/);
+    assert.deepEqual(
+      calls.filter((call) => call.args[0] === 'onboard').map((call) => [call.args, call.stdio]),
+      [[['onboard', '--auth-choice', 'openai-device-code'], 'inherit']]
+    );
+    assert.equal(calls.some((call) => call.args[0] === 'models'), false);
+  }
+
+  {
+    const { calls, exec } = createModelExec({ primary: 'openai/gpt-5' });
+    const asked = scriptedConfirm(['', '']);
+    await stepRunOnboard({ exec, io, confirm: asked.confirm });
+    assert.match(asked.prompts[0], /直接回车保持现在的设置/);
+    assert.equal(calls.some((call) => call.args[0] === 'onboard'), false);
+  }
+
+  {
+    const { calls, exec } = createModelExec({ primary: 'openai/gpt-5' });
+    const asked = scriptedConfirm(['0', '']);
+    await stepRunOnboard({ exec, io, confirm: asked.confirm });
+    assert.match(asked.prompts[0], /0\. 保持现在的设置（主模型 openai\/gpt-5）/);
+    assert.match(asked.prompts[0], /直接回车保持现在的设置/);
+    assert.equal(calls.some((call) => call.args[0] === 'onboard'), false);
+    assert.match(asked.prompts[1], /1\. ChatGPT 会员/);
+    assert.match(asked.prompts[1], /2\. Kimi 会员/);
+    assert.match(asked.prompts[1], /3\. DeepSeek/);
+    assert.match(asked.prompts[1], /直接回车跳过/);
+  }
+
+  {
+    const { calls, exec } = createModelExec();
+    const asked = scriptedConfirm(['4', '']);
+    await stepRunOnboard({ exec, io, confirm: asked.confirm });
+    assert.deepEqual(
+      calls.filter((call) => call.args[0] === 'onboard').map((call) => [call.args, call.stdio]),
+      [[['onboard'], 'inherit']]
+    );
+    assert.match(asked.prompts[1], /1\. ChatGPT 会员/);
+  }
+});
+
+test('stepRunOnboard lets the user switch services after a failed login and stops when they give up', async () => {
+  const { io, logs } = createIo();
+
+  {
+    const { calls, exec } = createModelExec({ failOnboard: new Set(['openai-device-code']) });
+    const asked = scriptedConfirm(['1', 'y', '2', '']);
+    const res = await stepRunOnboard({ exec, io, confirm: asked.confirm });
+    assert.equal(res.ok, true);
+    assert.ok(logs.includes('这家没有登录成功'));
+    assert.match(asked.prompts[1], /要换一家再试吗/);
+    assert.deepEqual(
+      calls.filter((call) => call.args[0] === 'onboard').map((call) => call.args),
+      [
+        ['onboard', '--auth-choice', 'openai-device-code'],
+        ['onboard', '--auth-choice', 'kimi-code-api-key'],
+      ]
+    );
+    assert.equal(asked.prompts.at(-1).includes('2. Kimi 会员'), false);
+    assert.match(asked.prompts.at(-1), /1\. ChatGPT 会员/);
+    assert.match(asked.prompts.at(-1), /3\. DeepSeek/);
+  }
+
+  {
+    const { exec } = createModelExec({ failOnboard: new Set(['deepseek-api-key']) });
+    const asked = scriptedConfirm(['3', 'n']);
+    await assert.rejects(
+      () => stepRunOnboard({ exec, io, confirm: asked.confirm }),
+      (err) => {
+        assert.ok(err instanceof SetupStepError);
+        assert.match(err.command, /deepseek-api-key/);
+        assert.match(err.hint, /npm run setup/);
+        assert.match(err.rawOutput, /onboard failed/);
+        return true;
+      }
+    );
+    assert.equal(asked.prompts.length, 2);
+  }
+});
+
+test('stepRunOnboard installs a missing provider plugin before a backup login, skips one already installed, and continues after a failure', async () => {
+  const { io, logs } = createIo();
+
+  {
+    const { calls, exec } = createModelExec();
+    const asked = scriptedConfirm(['1', '2, 3']);
+    const res = await stepRunOnboard({ exec, io, confirm: asked.confirm });
+    assert.deepEqual(res.extra, ['kimi', 'deepseek']);
+    assert.deepEqual(
+      calls.map((call) => [call.args, call.stdio]),
+      [
+        [['config', 'get', 'agents.defaults.model.primary'], 'pipe'],
+        [['onboard', '--auth-choice', 'openai-device-code'], 'inherit'],
+        [['plugins', 'list', '--json'], 'pipe'],
+        [['plugins', 'install', 'npm:@openclaw/kimi-provider'], 'inherit'],
+        [['models', 'auth', 'login', '--provider', 'kimi', '--method', 'api-key'], 'inherit'],
+        [['plugins', 'install', 'npm:@openclaw/deepseek-provider'], 'inherit'],
+        [['models', 'auth', 'login', '--provider', 'deepseek', '--method', 'api-key'], 'inherit'],
+      ]
+    );
+  }
+
+  {
+    const { calls, exec } = createModelExec({ installed: ['kimi'] });
+    const asked = scriptedConfirm(['', '2']);
+    await stepRunOnboard({ exec, io, confirm: asked.confirm });
+    assert.equal(calls.some((call) => call.args[1] === 'install'), false);
+    assert.deepEqual(
+      calls.filter((call) => call.args[0] === 'models').map((call) => call.args),
+      [['models', 'auth', 'login', '--provider', 'kimi', '--method', 'api-key']]
+    );
+  }
+
+  {
+    const { calls, exec } = createModelExec({
+      failInstall: new Set(['npm:@openclaw/kimi-provider']),
+      failLogin: new Set(['deepseek']),
+    });
+    const asked = scriptedConfirm(['4', '2，3']);
+    const res = await stepRunOnboard({ exec, io, confirm: asked.confirm });
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.extra, []);
+    assert.ok(logs.some((line) => line.includes('Kimi 会员') && line.includes('先跳过这家')));
+    assert.ok(logs.some((line) => line.includes('DeepSeek') && line.includes('没有登录成功')));
+    const kimiLogin = calls.find((call) => call.args.includes('--provider') && call.args.includes('kimi'));
+    assert.equal(kimiLogin, undefined);
+    assert.ok(calls.some((call) => call.args.includes('--provider') && call.args.includes('deepseek')));
+  }
+});
+
+test('stepCheckVersion installs OpenClaw on yes, keeps the old error on no, and still fails if the new copy is too old', async () => {
+  const { io } = createIo();
+
+  {
+    let versionCalls = 0;
+    const { calls, exec } = createFakeExec((bin, args) => {
+      if (bin === '/custom/npm') {
+        assert.deepEqual(args, ['install', '-g', 'openclaw@latest']);
+        return ok();
+      }
+      versionCalls += 1;
+      if (versionCalls === 1) return { status: 127, stdout: '', stderr: 'not found\n', error: null };
+      return ok('openclaw 2026.11.12\n');
+    });
+    const asked = scriptedConfirm(['']);
+    const res = await stepCheckVersion({
+      exec,
+      io,
+      npmBin: '/custom/npm',
+      bin: 'openclaw',
+      confirm: asked.confirm,
+    });
+    assert.equal(res.version, '2026.11.12');
+    assert.equal(res.installed, true);
+    assert.match(asked.prompts[0], /要现在安装（或升级）OpenClaw 吗/);
+    assert.deepEqual(calls.find((call) => call.bin === '/custom/npm'), {
+      bin: '/custom/npm',
+      args: ['install', '-g', 'openclaw@latest'],
+      stdio: 'inherit',
+    });
+  }
+
+  {
+    const { calls, exec } = createFakeExec(() => ({ status: 1, stdout: '', stderr: 'not found\n', error: null }));
+    await assert.rejects(
+      () =>
+        stepCheckVersion({
+          exec,
+          io,
+          confirm: async () => 'n',
+        }),
+      (err) => {
+        assert.ok(err instanceof SetupStepError);
+        assert.match(err.hint, /未检测到/);
+        assert.match(err.hint, /npm install -g openclaw@latest/);
+        return true;
+      }
+    );
+    assert.equal(calls.length, 1);
+  }
+
+  {
+    const { calls, exec } = createFakeExec((bin, args) => {
+      if (args[0] === 'install') return ok();
+      return ok('openclaw 2026.11.6\n');
+    });
+    await assert.rejects(
+      () =>
+        stepCheckVersion({
+          exec,
+          io,
+          confirm: async () => 'y',
+        }),
+      (err) => {
+        assert.ok(err instanceof SetupStepError);
+        assert.match(err.hint, /2026\.11\.6/);
+        assert.match(err.hint, /2026\.11\.7/);
+        assert.match(err.hint, /npm install -g openclaw@latest/);
+        return true;
+      }
+    );
+    assert.ok(calls.some((call) => call.args[0] === 'install' && call.stdio === 'inherit'));
+    assert.equal(calls.filter((call) => call.args[0] === '--version').length, 2);
+  }
+});
+
+test('runSetup rejects Node.js below 24.16.0 before any install step', async () => {
+  const { errors, io } = createIo();
+  const { calls, exec } = createFakeExec(() => {
+    throw new Error('must not run any command when Node.js is too old');
+  });
+  await assert.rejects(
+    () => runSetup({ exec, io, nodeVersion: '24.15.9', dryRun: true, isTTY: false }),
+    (err) => {
+      assert.ok(err instanceof SetupStepError);
+      assert.match(err.hint, /24\.15\.9/);
+      assert.match(err.hint, /https:\/\/nodejs\.org/);
+      assert.match(err.hint, /Node\.js 24/);
+      assert.match(err.hint, /install\.sh/);
+      return true;
+    }
+  );
+  assert.equal(calls.length, 0);
+  assert.match(errors.join('\n'), /nodejs\.org/);
+});
+
+test('withoutLocalBins drops node_modules/.bin entries so the wizard drives the installed OpenClaw', () => {
+  const env = {
+    HOME: '/h',
+    PATH: '/repo/node_modules/.bin:/repo/plugins/x/node_modules/.bin/:/h/.vivic/node/bin::/usr/bin',
+  };
+  const out = withoutLocalBins(env);
+  assert.equal(out.PATH, '/h/.vivic/node/bin:/usr/bin');
+  assert.equal(out.HOME, '/h');
+  assert.equal(env.PATH.includes('node_modules'), true);
 });

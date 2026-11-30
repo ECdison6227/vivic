@@ -8,6 +8,34 @@ import { fileURLToPath } from 'node:url';
 
 export const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 export const MIN_OPENCLAW_VERSION = '2026.11.7';
+export const MIN_NODE_VERSION = '24.16.0';
+export const MODEL_SERVICES = [
+  {
+    id: 'openai',
+    label: 'ChatGPT 会员',
+    authChoice: 'openai-device-code',
+    loginArgs: ['models', 'auth', 'login', '--provider', 'openai', '--method', 'device-code'],
+    fallbackModel: 'openai/gpt-6.2-astra',
+  },
+  {
+    id: 'kimi',
+    label: 'Kimi 会员（Kimi Code 密钥）',
+    authChoice: 'kimi-code-api-key',
+    plugin: '@openclaw/kimi-provider',
+    pluginId: 'kimi',
+    loginArgs: ['models', 'auth', 'login', '--provider', 'kimi', '--method', 'api-key'],
+    fallbackModel: 'kimi/kimi-for-coding',
+  },
+  {
+    id: 'deepseek',
+    label: 'DeepSeek（API 密钥，按用量付费）',
+    authChoice: 'deepseek-api-key',
+    plugin: '@openclaw/deepseek-provider',
+    pluginId: 'deepseek',
+    loginArgs: ['models', 'auth', 'login', '--provider', 'deepseek', '--method', 'api-key'],
+    fallbackModel: 'deepseek/deepseek-v4-pro',
+  },
+];
 export const PLUGIN_DIRS = [
   'plugins/space',
   'plugins/voice',
@@ -30,9 +58,8 @@ export const DEFAULT_OPENAI_MODELS = {
   utility: 'openai/gpt-6-luna',
 };
 export const FALLBACK_MODEL_BY_PROVIDER = {
-  openai: 'openai/gpt-6.2-astra',
+  ...Object.fromEntries(MODEL_SERVICES.map((service) => [service.id, service.fallbackModel])),
   xai: 'xai/grok-4.7',
-  deepseek: 'deepseek/deepseek-v4-pro',
 };
 export const PLUGIN_CAPABILITIES = {
   'vivic-space': '大屏面板：在电视/大屏浏览器显示卡片，提供卡片和大屏配对工具',
@@ -45,6 +72,10 @@ export const LEGACY_MIGRATE_CONFIRM_PROMPT = '发现旧版 Vivic 的资料，要
 
 const RETRY_SETUP_HINT = '解决问题后，请重新运行 npm run setup 继续（已完成的步骤会自动跳过）。';
 const RETRY_PAIR_HINT = '解决问题后，请重新运行 npm run pair 重试。';
+const INSTALL_OPENCLAW_PROMPT = '要现在安装（或升级）OpenClaw 吗？[Y/n] ';
+const RETRY_ONBOARD_PROMPT = '要换一家再试吗？[Y/n] ';
+const EXTRA_LOGIN_QUESTION =
+  '还想登录其他家做备用吗？主模型额度用完会自动换过去。输入编号，多个用逗号隔开，直接回车跳过：';
 
 export function buildPluginConfirmPrompt(plugins) {
   const list = Array.isArray(plugins) && plugins.length > 0 ? plugins : Object.keys(PLUGIN_CAPABILITIES).map((id) => ({ id }));
@@ -93,7 +124,7 @@ export function resolveNpmBin(env = process.env) {
 
 function quoteArg(arg) {
   if (arg === '') return "''";
-  if (/^[A-Za-z0-9_./:=+-]+$/.test(arg)) return arg;
+  if (/^[A-Za-z0-9_./:=+@-]+$/.test(arg)) return arg;
   return `'${String(arg).replace(/'/g, "'\\''")}'`;
 }
 
@@ -101,7 +132,20 @@ export function formatCommand(bin, args = []) {
   return [bin, ...args].map(quoteArg).join(' ');
 }
 
-export function createSpawnExec() {
+// `npm run` puts the repo's node_modules/.bin first on PATH, and that holds the
+// peer-dependency copy of openclaw. The wizard must drive the user's installed
+// OpenClaw (the one the gateway service and their terminal use), so drop those entries.
+export function withoutLocalBins(env = process.env) {
+  const sep = process.platform === 'win32' ? ';' : ':';
+  const path = String(env.PATH ?? '')
+    .split(sep)
+    .filter((dir) => dir && !/[\\/]node_modules[\\/]\.bin[\\/]?$/.test(dir))
+    .join(sep);
+  return { ...env, PATH: path };
+}
+
+export function createSpawnExec(env = process.env) {
+  const childEnv = withoutLocalBins(env);
   return (bin, args, options = {}) => {
     const hasInput = options.input !== undefined;
     const stdio =
@@ -111,6 +155,7 @@ export function createSpawnExec() {
     const spawnOpts = {
       encoding: 'utf8',
       stdio,
+      env: childEnv,
     };
     if (hasInput) spawnOpts.input = options.input;
     if (options.cwd) spawnOpts.cwd = options.cwd;
@@ -365,7 +410,7 @@ function normalizeContext(options = {}) {
   const env = options.env ?? process.env;
   const bin = options.bin ?? resolveOpenClawBin(env);
   const npmBin = options.npmBin ?? resolveNpmBin(env);
-  const exec = options.exec ?? createSpawnExec();
+  const exec = options.exec ?? createSpawnExec(env);
   const io = options.io ?? {
     log: (msg) => console.log(msg),
     error: (msg) => console.error(msg),
@@ -641,6 +686,78 @@ export async function stepInstallDeps(options = {}) {
   return { ok: true, skipped: false };
 }
 
+function versionTooOld(versionText, minimum) {
+  const parsed = parseVersion(String(versionText ?? ''));
+  if (!parsed) return { tooOld: true, shown: String(versionText ?? '').trim() };
+  if (compareVersions(parsed, minimum) < 0) return { tooOld: true, shown: parsed.raw };
+  return { tooOld: false, shown: parsed.raw };
+}
+
+function parseYesDefault(text) {
+  const normalized = String(text ?? '').trim().toLowerCase();
+  if (normalized === '' || normalized === 'y' || normalized === 'yes') return true;
+  if (normalized === 'n' || normalized === 'no') return false;
+  return null;
+}
+
+async function askUntilValid(ctx, prompt, parse) {
+  while (true) {
+    const answer = await ctx.confirm(prompt);
+    const parsed = parse(String(answer ?? ''));
+    if (parsed !== null) return parsed;
+    ctx.io.log('没看懂，请再回答一次。');
+  }
+}
+
+async function inspectOpenClawVersion(ctx, step) {
+  const args = ['--version'];
+  const result = await ctx.exec(ctx.bin, args, { stdio: 'pipe' });
+  if (result?.error || result?.status !== 0) {
+    return {
+      ok: false,
+      reason: 'missing',
+      error: new SetupStepError({
+        step,
+        command: formatCommand(ctx.bin, args),
+        rawOutput: collectRawOutput(result),
+        hint: `未检测到可用的 ${ctx.bin}。请先安装 OpenClaw ${MIN_OPENCLAW_VERSION} 或更高版本（例如运行：npm install -g openclaw@latest），装好后再重新运行 npm run setup。`,
+        exitCode: result?.status || 1,
+      }),
+    };
+  }
+
+  const versionOutput = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.trim();
+  const parsed = parseVersion(versionOutput);
+  if (!parsed) {
+    return {
+      ok: false,
+      reason: 'unparsed',
+      error: new SetupStepError({
+        step,
+        command: formatCommand(ctx.bin, args),
+        rawOutput: versionOutput,
+        hint: `无法识别 OpenClaw 版本号。请确认已安装 OpenClaw ${MIN_OPENCLAW_VERSION} 或更高版本（例如运行：npm install -g openclaw@latest），然后重新运行 npm run setup。`,
+      }),
+    };
+  }
+
+  if (compareVersions(parsed, MIN_OPENCLAW_VERSION) < 0) {
+    return {
+      ok: false,
+      reason: 'old',
+      version: parsed.raw,
+      error: new SetupStepError({
+        step,
+        command: formatCommand(ctx.bin, args),
+        rawOutput: versionOutput,
+        hint: `当前 OpenClaw 版本为 ${parsed.raw}，Vivic 需要 ${MIN_OPENCLAW_VERSION} 或更高版本。请先升级（例如运行：npm install -g openclaw@latest），升级后再重新运行 npm run setup。`,
+      }),
+    };
+  }
+
+  return { ok: true, version: parsed.raw };
+}
+
 export async function stepCheckVersion(options = {}) {
   const ctx = normalizeContext(options);
   const step = '第 2/11 步：检查 OpenClaw 版本';
@@ -648,43 +765,25 @@ export async function stepCheckVersion(options = {}) {
 
   if (ctx.dryRun) {
     logDryRun(ctx, ['--version']);
+    logDryRun(ctx, ['install', '-g', 'openclaw@latest'], '若未安装或版本过低', ctx.npmBin);
     return { ok: true, dryRun: true };
   }
 
-  const args = ['--version'];
-  const result = await ctx.exec(ctx.bin, args, { stdio: 'pipe' });
-  if (result?.error || result?.status !== 0) {
-    throw new SetupStepError({
-      step,
-      command: formatCommand(ctx.bin, args),
-      rawOutput: collectRawOutput(result),
-      hint: `未检测到可用的 ${ctx.bin}。请先安装 OpenClaw ${MIN_OPENCLAW_VERSION} 或更高版本（例如运行：npm install -g openclaw@latest），装好后再重新运行 npm run setup。`,
-      exitCode: result?.status || 1,
-    });
+  const checked = await inspectOpenClawVersion(ctx, step);
+  if (checked.ok) {
+    ctx.io.log(`已检测到 OpenClaw ${checked.version}，版本符合要求。`);
+    return { ok: true, version: checked.version };
   }
+  if (checked.reason === 'unparsed') throw checked.error;
 
-  const versionOutput = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.trim();
-  const parsed = parseVersion(versionOutput);
-  if (!parsed) {
-    throw new SetupStepError({
-      step,
-      command: formatCommand(ctx.bin, args),
-      rawOutput: versionOutput,
-      hint: `无法识别 OpenClaw 版本号。请确认已安装 OpenClaw ${MIN_OPENCLAW_VERSION} 或更高版本（例如运行：npm install -g openclaw@latest），然后重新运行 npm run setup。`,
-    });
-  }
+  const install = await askUntilValid(ctx, INSTALL_OPENCLAW_PROMPT, parseYesDefault);
+  if (!install) throw checked.error;
 
-  if (compareVersions(parsed, MIN_OPENCLAW_VERSION) < 0) {
-    throw new SetupStepError({
-      step,
-      command: formatCommand(ctx.bin, args),
-      rawOutput: versionOutput,
-      hint: `当前 OpenClaw 版本为 ${parsed.raw}，Vivic 需要 ${MIN_OPENCLAW_VERSION} 或更高版本。请先升级（例如运行：npm install -g openclaw@latest），升级后再重新运行 npm run setup。`,
-    });
-  }
-
-  ctx.io.log(`已检测到 OpenClaw ${parsed.raw}，版本符合要求。`);
-  return { ok: true, version: parsed.raw };
+  await ctx.exec(ctx.npmBin, ['install', '-g', 'openclaw@latest'], { stdio: 'inherit' });
+  const again = await inspectOpenClawVersion(ctx, step);
+  if (!again.ok) throw again.error;
+  ctx.io.log(`已检测到 OpenClaw ${again.version}，版本符合要求。`);
+  return { ok: true, version: again.version, installed: true };
 }
 
 export async function stepInstallPlugins(options = {}) {
@@ -784,23 +883,165 @@ export async function snapshotPreOnboardDefaults(options = {}) {
   return existingPaths;
 }
 
+function buildModelServicePrompt(primary) {
+  const lines = ['请选择主力模型服务：'];
+  MODEL_SERVICES.forEach((service, index) => {
+    lines.push(`${index + 1}. ${service.label}`);
+  });
+  lines.push('4. 其他（打开 OpenClaw 完整列表）');
+  if (primary) {
+    lines.push(`0. 保持现在的设置（主模型 ${primary}）`);
+    lines.push('直接回车保持现在的设置。请输入编号：');
+  } else {
+    lines.push('直接回车选 1。请输入编号：');
+  }
+  return lines.join('\n');
+}
+
+function parseModelChoice(text, hasPrimary) {
+  const trimmed = String(text ?? '').trim();
+  if (trimmed === '') return hasPrimary ? '0' : '1';
+  if (trimmed === '1' || trimmed === '2' || trimmed === '3' || trimmed === '4') return trimmed;
+  if (trimmed === '0' && hasPrimary) return '0';
+  return null;
+}
+
+function buildExtraLoginPrompt(selectedIndex) {
+  const lines = [];
+  MODEL_SERVICES.forEach((service, index) => {
+    if (index === selectedIndex) return;
+    lines.push(`${index + 1}. ${service.label}`);
+  });
+  lines.push(EXTRA_LOGIN_QUESTION);
+  return lines.join('\n');
+}
+
+function parseExtraChoices(text, selectedIndex) {
+  const trimmed = String(text ?? '').trim();
+  if (trimmed === '') return [];
+  const parts = trimmed.split(/[,，]/).map((part) => part.trim()).filter(Boolean);
+  if (parts.length === 0) return [];
+  const allowed = new Set(
+    MODEL_SERVICES.map((_, index) => String(index + 1)).filter((num) => Number(num) - 1 !== selectedIndex)
+  );
+  if (parts.some((part) => !allowed.has(part))) return null;
+  const seen = new Set();
+  const indexes = [];
+  for (const part of parts) {
+    if (seen.has(part)) continue;
+    seen.add(part);
+    indexes.push(Number(part) - 1);
+  }
+  return indexes;
+}
+
+async function readPrimaryModel(ctx, step) {
+  const res = await readConfigScalar(ctx, step, 'agents.defaults.model.primary');
+  if (res.found && typeof res.value === 'string' && res.value.trim()) return res.value.trim();
+  return '';
+}
+
+async function loginExtraServices(ctx, selectedIndex) {
+  const indexes = await askUntilValid(ctx, buildExtraLoginPrompt(selectedIndex), (text) =>
+    parseExtraChoices(text, selectedIndex)
+  );
+  if (indexes.length === 0) return [];
+
+  let installedIds = null;
+  const list = await ctx.exec(ctx.bin, ['plugins', 'list', '--json'], { stdio: 'pipe' });
+  if (!list?.error && list?.status === 0) {
+    try {
+      installedIds = extractInstalledPluginIds(list.stdout);
+    } catch {
+      installedIds = null;
+    }
+  }
+
+  const loggedIn = [];
+  for (const index of indexes) {
+    const service = MODEL_SERVICES[index];
+    if (service.plugin) {
+      const already = installedIds?.has(service.pluginId) === true;
+      if (!already) {
+        const installArgs = ['plugins', 'install', `npm:${service.plugin}`];
+        const installResult = await ctx.exec(ctx.bin, installArgs, { stdio: 'inherit' });
+        if (installResult?.error || installResult?.status !== 0) {
+          ctx.io.log(`${service.label} 没能装上扩展，先跳过这家。`);
+          continue;
+        }
+        installedIds?.add(service.pluginId);
+      }
+    }
+    const loginResult = await ctx.exec(ctx.bin, service.loginArgs, { stdio: 'inherit' });
+    if (loginResult?.error || loginResult?.status !== 0) {
+      ctx.io.log(`${service.label} 没有登录成功，先跳过这家。`);
+      continue;
+    }
+    loggedIn.push(service.id);
+  }
+  return loggedIn;
+}
+
 export async function stepRunOnboard(options = {}) {
   const ctx = normalizeContext(options);
-  const step = '第 4/11 步：运行 OpenClaw 引导流程';
-  ctx.io.log('第 4/11 步：打开 OpenClaw 引导流程，按提示选模型和登录...');
+  const step = '第 4/11 步：选模型服务并登录';
+  ctx.io.log(`${step}...`);
 
   if (ctx.dryRun) {
-    logDryRun(ctx, ['onboard']);
+    logDryRun(ctx, ['config', 'get', 'agents.defaults.model.primary'], '读取当前主模型，决定默认选项');
+    for (const service of MODEL_SERVICES) {
+      logDryRun(ctx, ['onboard', '--auth-choice', service.authChoice], `若选择 ${service.label}`);
+    }
+    logDryRun(ctx, ['onboard'], '若选择其他（打开 OpenClaw 完整列表）');
+    for (const service of MODEL_SERVICES) {
+      if (service.plugin) {
+        logDryRun(
+          ctx,
+          ['plugins', 'install', `npm:${service.plugin}`],
+          `若再登录 ${service.label} 且扩展未安装`
+        );
+      }
+      logDryRun(ctx, service.loginArgs, `若再登录 ${service.label} 做备用`);
+    }
     return { ok: true, dryRun: true };
   }
 
-  await execOrThrow(ctx, {
-    step,
-    args: ['onboard'],
-    stdio: 'inherit',
-  });
+  let selectedIndex = -1;
+  while (true) {
+    const primary = await readPrimaryModel(ctx, step);
+    const choice = await askUntilValid(ctx, buildModelServicePrompt(primary), (text) =>
+      parseModelChoice(text, Boolean(primary))
+    );
+    if (choice === '0') {
+      ctx.io.log('保持现在的模型设置。');
+      selectedIndex = -1;
+      break;
+    }
 
-  return { ok: true };
+    const args =
+      choice === '4'
+        ? ['onboard']
+        : ['onboard', '--auth-choice', MODEL_SERVICES[Number(choice) - 1].authChoice];
+    const result = await ctx.exec(ctx.bin, args, { stdio: 'inherit' });
+    if (result?.error || result?.status !== 0) {
+      ctx.io.log('这家没有登录成功');
+      const again = await askUntilValid(ctx, RETRY_ONBOARD_PROMPT, parseYesDefault);
+      if (!again) {
+        throw new SetupStepError({
+          step,
+          command: formatCommand(ctx.bin, args),
+          rawOutput: collectRawOutput(result),
+          hint: RETRY_SETUP_HINT,
+        });
+      }
+      continue;
+    }
+    selectedIndex = choice === '4' ? -1 : Number(choice) - 1;
+    break;
+  }
+
+  const extra = await loginExtraServices(ctx, selectedIndex);
+  return { ok: true, serviceIndex: selectedIndex, extra };
 }
 
 export async function stepMigrateLegacy(options = {}) {
@@ -1313,6 +1554,16 @@ export async function stepShowOwnerQr(options = {}) {
 
 export async function runSetup(options = {}) {
   const ctx = normalizeContext(options);
+  const nodeCheck = versionTooOld(options.nodeVersion ?? process.versions.node, MIN_NODE_VERSION);
+  if (nodeCheck.tooOld) {
+    const err = new SetupStepError({
+      step: '检查 Node.js 版本',
+      hint: `当前 Node.js 是 ${nodeCheck.shown || '未知版本'}，需要 ${MIN_NODE_VERSION} 或更高。请到 https://nodejs.org 安装 Node.js 24，或运行仓库根目录的 install.sh。`,
+    });
+    ctx.io.error(err.format());
+    err.logged = true;
+    throw err;
+  }
   if (!ctx.dryRun && (!ctx.isStdinTTY || !ctx.isStdoutTTY)) {
     const err = new SetupStepError({
       step: '检查运行环境',
