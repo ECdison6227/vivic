@@ -191,12 +191,12 @@ test('runSetup requires interactive stdin and stdout TTY before step 1 (even wit
         }),
       (err) => {
         assert.ok(err instanceof SetupStepError);
-        assert.equal(err.hint, '安装向导要在终端里一步步回答问题，请直接在终端运行 npm run setup');
+        assert.equal(err.hint, '安装向导要在终端里一步步回答问题，请直接在终端运行 ./install.sh');
         return true;
       }
     );
     assert.equal(calls.length, 0);
-    assert.ok(errors.join('\n').includes('安装向导要在终端里一步步回答问题，请直接在终端运行 npm run setup'));
+    assert.ok(errors.join('\n').includes('安装向导要在终端里一步步回答问题，请直接在终端运行 ./install.sh'));
   }
 });
 
@@ -534,7 +534,7 @@ test('stepInstallPlugins prompts with capabilities, respects --yes, skips prompt
         }),
       (err) => {
         assert.ok(err instanceof SetupStepError);
-        assert.match(err.hint, /npm run setup/);
+        assert.match(err.hint, /\.\/install\.sh/);
         return true;
       }
     );
@@ -637,7 +637,7 @@ test('stepMigrateLegacy stops running gateway with inherit stdio, re-checks stat
     assert.equal(res.stoppedGateway, false);
     assert.equal(res.reason, 'foreground-gateway');
     assert.deepEqual(calls.map((c) => c.args), [['gateway', 'status', '--json']]);
-    assert.ok(logs.some((l) => /Ctrl\+C/.test(l) && /npm run setup/.test(l)));
+    assert.ok(logs.some((l) => /Ctrl\+C/.test(l) && /\.\/install\.sh/.test(l)));
   }
 
   // 2. Gateway still reports runtime.status="running" after stop -> warns, does NOT run migrate, does NOT throw
@@ -905,7 +905,7 @@ test('stepShowOwnerQr handles existing mobile owner and TLS-downgraded owner QR 
     assert.equal(logs.includes('权限：主人'), false);
     assert.ok(
       logs.includes(
-        '因为网关没有开启加密连接，这次只能给普通权限的码。开启加密（gateway.tls）后重新运行 npm run setup 即可拿到主人码'
+        '因为网关没有开启加密连接，这次只能给普通权限的码。开启加密（gateway.tls）后重新运行 ./install.sh 即可拿到主人码'
       )
     );
     assert.equal(
@@ -1117,10 +1117,14 @@ function createModelExec({
   failInstall = new Set(),
   failLogin = new Set(),
 } = {}) {
-  return createFakeExec((_bin, args) => {
+  return createFakeExec((_bin, args, options) => {
     const key = args.join(' ');
     if (key === 'config get agents.defaults.model.primary') {
       return primary ? ok(`${primary}\n`) : notFound('agents.defaults.model.primary');
+    }
+    if (key === 'config patch --stdin') {
+      primary = JSON.parse(options.input).agents.defaults.model.primary;
+      return ok();
     }
     if (args[0] === 'onboard') {
       const choice = args[2] ?? 'full';
@@ -1210,6 +1214,43 @@ test('stepRunOnboard defaults to ChatGPT, keeps the current model on 0, and open
   }
 });
 
+test('stepRunOnboard makes the chosen service the primary model, keeps it if already that service, and reports kept on 0', async () => {
+  const { io, logs } = createIo();
+
+  {
+    const { calls, exec } = createModelExec({ primary: 'deepseek/deepseek-v4-pro' });
+    const asked = scriptedConfirm(['2', '']);
+    const res = await stepRunOnboard({ exec, io, confirm: asked.confirm });
+    assert.equal(res.kept, undefined);
+    const patch = calls.find((call) => call.args.join(' ') === 'config patch --stdin');
+    assert.deepEqual(JSON.parse(patch.input), { agents: { defaults: { model: { primary: 'kimi/kimi-for-coding' } } } });
+    assert.ok(logs.some((line) => line.includes('kimi/kimi-for-coding') && line.includes('deepseek/deepseek-v4-pro')));
+  }
+
+  {
+    const { calls, exec } = createModelExec({ primary: 'kimi/k2' });
+    await stepRunOnboard({ exec, io, confirm: scriptedConfirm(['2', '']).confirm });
+    assert.equal(calls.some((call) => call.args[1] === 'patch'), false);
+  }
+
+  {
+    const { calls, exec } = createModelExec({ primary: 'openai/gpt-5.5' });
+    const res = await stepRunOnboard({ exec, io, confirm: scriptedConfirm(['0', '']).confirm });
+    assert.equal(res.kept, true);
+    assert.equal(calls.some((call) => call.args[1] === 'patch'), false);
+  }
+});
+
+test('stepConfigureModels leaves models alone when step 4 kept the current setup', async () => {
+  const { io } = createIo();
+  const { calls, exec } = createFakeExec(() => {
+    throw new Error('must not read or write config when keeping models');
+  });
+  const res = await stepConfigureModels({ exec, io, keepModels: true });
+  assert.equal(res.skipped, true);
+  assert.equal(calls.length, 0);
+});
+
 test('stepRunOnboard lets the user switch services after a failed login and stops when they give up', async () => {
   const { io, logs } = createIo();
 
@@ -1240,7 +1281,7 @@ test('stepRunOnboard lets the user switch services after a failed login and stop
       (err) => {
         assert.ok(err instanceof SetupStepError);
         assert.match(err.command, /deepseek-api-key/);
-        assert.match(err.hint, /npm run setup/);
+        assert.match(err.hint, /\.\/install\.sh/);
         assert.match(err.rawOutput, /onboard failed/);
         return true;
       }
@@ -1262,6 +1303,8 @@ test('stepRunOnboard installs a missing provider plugin before a backup login, s
       [
         [['config', 'get', 'agents.defaults.model.primary'], 'pipe'],
         [['onboard', '--auth-choice', 'openai-device-code'], 'inherit'],
+        [['config', 'get', 'agents.defaults.model.primary'], 'pipe'],
+        [['config', 'patch', '--stdin'], 'pipe'],
         [['plugins', 'list', '--json'], 'pipe'],
         [['plugins', 'install', 'npm:@openclaw/kimi-provider'], 'inherit'],
         [['models', 'auth', 'login', '--provider', 'kimi', '--method', 'api-key'], 'inherit'],
@@ -1305,6 +1348,7 @@ test('stepCheckVersion installs OpenClaw on yes, keeps the old error on no, and 
   {
     let versionCalls = 0;
     const { calls, exec } = createFakeExec((bin, args) => {
+      if (bin === '/custom/npm' && args[0] === 'prefix') return ok('/usr/local\n');
       if (bin === '/custom/npm') {
         assert.deepEqual(args, ['install', '-g', 'openclaw@latest']);
         return ok();
@@ -1320,11 +1364,13 @@ test('stepCheckVersion installs OpenClaw on yes, keeps the old error on no, and 
       npmBin: '/custom/npm',
       bin: 'openclaw',
       confirm: asked.confirm,
+      isWritable: () => true,
     });
     assert.equal(res.version, '2026.11.12');
+    assert.equal(res.bin, 'openclaw');
     assert.equal(res.installed, true);
     assert.match(asked.prompts[0], /要现在安装（或升级）OpenClaw 吗/);
-    assert.deepEqual(calls.find((call) => call.bin === '/custom/npm'), {
+    assert.deepEqual(calls.find((call) => call.bin === '/custom/npm' && call.args[0] === 'install'), {
       bin: '/custom/npm',
       args: ['install', '-g', 'openclaw@latest'],
       stdio: 'inherit',
@@ -1353,6 +1399,7 @@ test('stepCheckVersion installs OpenClaw on yes, keeps the old error on no, and 
   {
     const { calls, exec } = createFakeExec((bin, args) => {
       if (args[0] === 'install') return ok();
+      if (args[0] === 'prefix') return ok('/usr/local\n');
       return ok('openclaw 2026.11.6\n');
     });
     await assert.rejects(
@@ -1361,6 +1408,7 @@ test('stepCheckVersion installs OpenClaw on yes, keeps the old error on no, and 
           exec,
           io,
           confirm: async () => 'y',
+          isWritable: () => true,
         }),
       (err) => {
         assert.ok(err instanceof SetupStepError);
@@ -1372,6 +1420,56 @@ test('stepCheckVersion installs OpenClaw on yes, keeps the old error on no, and 
     );
     assert.ok(calls.some((call) => call.args[0] === 'install' && call.stdio === 'inherit'));
     assert.equal(calls.filter((call) => call.args[0] === '--version').length, 2);
+  }
+});
+
+test('stepCheckVersion installs into ~/.vivic/node when the global npm prefix is not writable, and reports a failed install', async () => {
+  const { io } = createIo();
+
+  {
+    const profileDirs = [];
+    let installed = false;
+    const { calls, exec } = createFakeExec((bin, args) => {
+      if (args[0] === 'prefix') return ok('/usr/local\n');
+      if (args[0] === 'install') {
+        installed = true;
+        return ok();
+      }
+      if (!installed) return { status: 127, stdout: '', stderr: 'not found\n', error: null };
+      return ok('openclaw 2026.11.12\n');
+    });
+    const res = await stepCheckVersion({
+      exec,
+      io,
+      homeDir: '/h',
+      confirm: async () => '',
+      isWritable: (dir) => dir !== '/usr/local',
+      addToProfilePath: (dir) => profileDirs.push(dir),
+    });
+    assert.equal(res.bin, '/h/.vivic/node/bin/openclaw');
+    assert.deepEqual(
+      calls.find((call) => call.args[0] === 'install').args,
+      ['install', '-g', 'openclaw@latest', '--prefix', '/h/.vivic/node']
+    );
+    assert.equal(calls.at(-1).bin, '/h/.vivic/node/bin/openclaw');
+    assert.deepEqual(profileDirs, ['/h/.vivic/node/bin']);
+  }
+
+  {
+    const { exec } = createFakeExec((bin, args) => {
+      if (args[0] === 'prefix') return ok('/usr/local\n');
+      if (args[0] === 'install') return { status: 243, stdout: '', stderr: 'EACCES\n', error: null };
+      return { status: 127, stdout: '', stderr: 'not found\n', error: null };
+    });
+    await assert.rejects(
+      () => stepCheckVersion({ exec, io, confirm: async () => '', isWritable: () => true }),
+      (err) => {
+        assert.ok(err instanceof SetupStepError);
+        assert.match(err.hint, /自动安装 OpenClaw 没有成功/);
+        assert.match(err.rawOutput, /EACCES/);
+        return true;
+      }
+    );
   }
 });
 

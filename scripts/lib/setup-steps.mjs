@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { accessSync, appendFileSync, constants as fsConstants, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -70,7 +70,7 @@ export const PLUGIN_CAPABILITIES = {
 };
 export const LEGACY_MIGRATE_CONFIRM_PROMPT = '发现旧版 Vivic 的资料，要现在搬过来吗？[y/N] ';
 
-const RETRY_SETUP_HINT = '解决问题后，请重新运行 npm run setup 继续（已完成的步骤会自动跳过）。';
+const RETRY_SETUP_HINT = '解决问题后，请重新运行 ./install.sh 继续（已完成的步骤会自动跳过）。';
 const RETRY_PAIR_HINT = '解决问题后，请重新运行 npm run pair 重试。';
 const INSTALL_OPENCLAW_PROMPT = '要现在安装（或升级）OpenClaw 吗？[Y/n] ';
 const RETRY_ONBOARD_PROMPT = '要换一家再试吗？[Y/n] ';
@@ -422,6 +422,8 @@ function normalizeContext(options = {}) {
   const isStdinTTY = options.isStdinTTY ?? options.isTTY ?? Boolean(process.stdin.isTTY);
   const isStdoutTTY = options.isStdoutTTY ?? options.isTTY ?? Boolean(process.stdout.isTTY);
   const confirm = options.confirm ?? createReadlineConfirm();
+  const isWritable = options.isWritable ?? isWritableDir;
+  const addToProfilePath = options.addToProfilePath ?? ((binDir) => appendPathToProfile(binDir, homeDir));
   const renderQr = options.renderQr ?? renderTerminalQr;
   const hasNodeModules =
     options.hasNodeModules ??
@@ -457,6 +459,8 @@ function normalizeContext(options = {}) {
     isStdinTTY,
     isStdoutTTY,
     confirm,
+    isWritable,
+    addToProfilePath,
     renderQr,
     hasNodeModules,
     legacyDir,
@@ -652,7 +656,7 @@ async function issueAndDisplayQr(ctx, { step, requestedLimited, hint = RETRY_SET
   ctx.io.log(`权限：${isFullAccess ? '主人' : '普通'}`);
   if (downgraded) {
     ctx.io.log(
-      '因为网关没有开启加密连接，这次只能给普通权限的码。开启加密（gateway.tls）后重新运行 npm run setup 即可拿到主人码'
+      '因为网关没有开启加密连接，这次只能给普通权限的码。开启加密（gateway.tls）后重新运行 ./install.sh 即可拿到主人码'
     );
   }
   return { setupCode, gatewayUrl, access, accessDowngraded, limited: !isFullAccess, downgraded };
@@ -720,7 +724,7 @@ async function inspectOpenClawVersion(ctx, step) {
         step,
         command: formatCommand(ctx.bin, args),
         rawOutput: collectRawOutput(result),
-        hint: `未检测到可用的 ${ctx.bin}。请先安装 OpenClaw ${MIN_OPENCLAW_VERSION} 或更高版本（例如运行：npm install -g openclaw@latest），装好后再重新运行 npm run setup。`,
+        hint: `未检测到可用的 ${ctx.bin}。请先安装 OpenClaw ${MIN_OPENCLAW_VERSION} 或更高版本（例如运行：npm install -g openclaw@latest），装好后再重新运行 ./install.sh。`,
         exitCode: result?.status || 1,
       }),
     };
@@ -736,7 +740,7 @@ async function inspectOpenClawVersion(ctx, step) {
         step,
         command: formatCommand(ctx.bin, args),
         rawOutput: versionOutput,
-        hint: `无法识别 OpenClaw 版本号。请确认已安装 OpenClaw ${MIN_OPENCLAW_VERSION} 或更高版本（例如运行：npm install -g openclaw@latest），然后重新运行 npm run setup。`,
+        hint: `无法识别 OpenClaw 版本号。请确认已安装 OpenClaw ${MIN_OPENCLAW_VERSION} 或更高版本（例如运行：npm install -g openclaw@latest），然后重新运行 ./install.sh。`,
       }),
     };
   }
@@ -750,7 +754,7 @@ async function inspectOpenClawVersion(ctx, step) {
         step,
         command: formatCommand(ctx.bin, args),
         rawOutput: versionOutput,
-        hint: `当前 OpenClaw 版本为 ${parsed.raw}，Vivic 需要 ${MIN_OPENCLAW_VERSION} 或更高版本。请先升级（例如运行：npm install -g openclaw@latest），升级后再重新运行 npm run setup。`,
+        hint: `当前 OpenClaw 版本为 ${parsed.raw}，Vivic 需要 ${MIN_OPENCLAW_VERSION} 或更高版本。请先升级（例如运行：npm install -g openclaw@latest），升级后再重新运行 ./install.sh。`,
       }),
     };
   }
@@ -779,11 +783,66 @@ export async function stepCheckVersion(options = {}) {
   const install = await askUntilValid(ctx, INSTALL_OPENCLAW_PROMPT, parseYesDefault);
   if (!install) throw checked.error;
 
-  await ctx.exec(ctx.npmBin, ['install', '-g', 'openclaw@latest'], { stdio: 'inherit' });
-  const again = await inspectOpenClawVersion(ctx, step);
+  // A system-wide Node (official installer, Homebrew under another user) leaves the global
+  // npm prefix writable only by an admin; install into the user's own ~/.vivic/node instead.
+  const globalPrefix = await readNpmGlobalPrefix(ctx);
+  const userPrefix = resolve(ctx.homeDir, '.vivic', 'node');
+  const useUserPrefix = !globalPrefix || !ctx.isWritable(globalPrefix);
+  const installArgs = ['install', '-g', 'openclaw@latest'];
+  if (useUserPrefix) installArgs.push('--prefix', userPrefix);
+  const installed = await ctx.exec(ctx.npmBin, installArgs, { stdio: 'inherit' });
+  if (installed?.error || installed?.status !== 0) {
+    throw new SetupStepError({
+      step,
+      command: formatCommand(ctx.npmBin, installArgs),
+      rawOutput: collectRawOutput(installed),
+      hint: `自动安装 OpenClaw 没有成功。请看上面的出错信息，处理后重新运行 ./install.sh 继续。`,
+    });
+  }
+  let bin = ctx.bin;
+  if (useUserPrefix) {
+    bin = resolve(userPrefix, 'bin', 'openclaw');
+    ctx.addToProfilePath(resolve(userPrefix, 'bin'));
+    ctx.io.log(`OpenClaw 装在 ${userPrefix}，新开的终端会自动找到它。`);
+  }
+  const again = await inspectOpenClawVersion({ ...ctx, bin }, step);
   if (!again.ok) throw again.error;
   ctx.io.log(`已检测到 OpenClaw ${again.version}，版本符合要求。`);
-  return { ok: true, version: again.version, installed: true };
+  return { ok: true, version: again.version, installed: true, bin };
+}
+
+async function readNpmGlobalPrefix(ctx) {
+  const res = await ctx.exec(ctx.npmBin, ['prefix', '-g'], { stdio: 'pipe' });
+  if (res?.error || res?.status !== 0) return '';
+  return String(res.stdout ?? '').trim();
+}
+
+export function isWritableDir(dir) {
+  // npm -g writes into <prefix>/lib/node_modules and <prefix>/bin.
+  for (const sub of ['lib/node_modules', 'bin']) {
+    const target = resolve(dir, sub);
+    const exists = statSync(target, { throwIfNoEntry: false });
+    try {
+      accessSync(exists ? target : dir, fsConstants.W_OK);
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function appendPathToProfile(binDir, homeDir = homedir(), platform = process.platform) {
+  const profile =
+    platform === 'darwin' ? resolve(homeDir, '.zprofile') : platform === 'linux' ? resolve(homeDir, '.profile') : '';
+  if (!profile) return;
+  const rel = binDir.startsWith(`${homeDir}/`) ? `$HOME/${binDir.slice(homeDir.length + 1)}` : binDir;
+  const line = `export PATH="${rel}:$PATH"`;
+  let current = '';
+  try {
+    current = readFileSync(profile, 'utf8');
+  } catch {}
+  if (current.split('\n').includes(line)) return;
+  appendFileSync(profile, `\n${line}\n`);
 }
 
 export async function stepInstallPlugins(options = {}) {
@@ -843,7 +902,7 @@ export async function stepInstallPlugins(options = {}) {
     if (normalized !== 'y' && normalized !== 'yes') {
       throw new SetupStepError({
         step,
-        hint: '已取消安装插件。准备好了随时可以重新运行 npm run setup 继续。',
+        hint: '已取消安装插件。准备好了随时可以重新运行 ./install.sh 继续。',
       });
     }
   }
@@ -941,6 +1000,24 @@ async function readPrimaryModel(ctx, step) {
   return '';
 }
 
+// OpenClaw's onboard keeps an existing primary model when it logs in another provider,
+// so after switching services make the chosen service's model the primary.
+async function usePrimaryFrom(ctx, step, service) {
+  const primary = await readPrimaryModel(ctx, step);
+  if (primary.startsWith(`${service.id}/`)) return;
+  const patch = `${JSON.stringify({ agents: { defaults: { model: { primary: service.fallbackModel } } } }, null, 2)}\n`;
+  const result = await ctx.exec(ctx.bin, ['config', 'patch', '--stdin'], { stdio: 'pipe', input: patch });
+  if (result?.error || result?.status !== 0) {
+    throw new SetupStepError({
+      step,
+      command: formatCommand(ctx.bin, ['config', 'patch', '--stdin']),
+      rawOutput: collectRawOutput(result),
+      hint: `已登录${service.label}，但没能把主模型换成 ${service.fallbackModel}。${RETRY_SETUP_HINT}`,
+    });
+  }
+  ctx.io.log(`主模型已换成 ${service.fallbackModel}（原来是 ${primary || '未设置'}）。`);
+}
+
 async function loginExtraServices(ctx, selectedIndex) {
   const indexes = await askUntilValid(ctx, buildExtraLoginPrompt(selectedIndex), (text) =>
     parseExtraChoices(text, selectedIndex)
@@ -1014,8 +1091,8 @@ export async function stepRunOnboard(options = {}) {
     );
     if (choice === '0') {
       ctx.io.log('保持现在的模型设置。');
-      selectedIndex = -1;
-      break;
+      const extra = await loginExtraServices(ctx, -1);
+      return { ok: true, serviceIndex: -1, kept: true, extra };
     }
 
     const args =
@@ -1037,6 +1114,7 @@ export async function stepRunOnboard(options = {}) {
       continue;
     }
     selectedIndex = choice === '4' ? -1 : Number(choice) - 1;
+    if (selectedIndex >= 0) await usePrimaryFrom(ctx, step, MODEL_SERVICES[selectedIndex]);
     break;
   }
 
@@ -1090,7 +1168,7 @@ export async function stepMigrateLegacy(options = {}) {
   // 前台运行的网关（终端里的 gateway run）向导停掉后无法替用户重新启动，交给用户停、再重跑向导
   if (running && isForegroundOnlyGateway(statusData)) {
     ctx.io.log(
-      '网关正在另一个终端窗口里运行，向导没法替你停下再启动。请先在那个窗口按 Ctrl+C 停掉网关，再重新运行 npm run setup，就会搬入旧版资料。'
+      '网关正在另一个终端窗口里运行，向导没法替你停下再启动。请先在那个窗口按 Ctrl+C 停掉网关，再重新运行 ./install.sh，就会搬入旧版资料。'
     );
     return { ok: true, migrated: false, skipped: true, reason: 'foreground-gateway', stoppedGateway: false };
   }
@@ -1294,6 +1372,11 @@ export async function stepConfigureModels(options = {}) {
     return { ok: true, dryRun: true };
   }
 
+  if (options.keepModels) {
+    ctx.io.log('第 4 步选了保持现在的设置，不改模型组合。');
+    return { ok: true, skipped: true };
+  }
+
   const primaryRes = await readConfigScalar(ctx, step, 'agents.defaults.model.primary');
   const primary = typeof primaryRes.value === 'string' ? primaryRes.value : '';
 
@@ -1396,6 +1479,12 @@ export async function stepConfigureFallbacks(options = {}) {
     setNestedPath(patch, path, { fallbacks });
     firstFallbacks ??= fallbacks;
   }
+  const keptChat = models.get(chatPath)?.fallbacks;
+  if (Array.isArray(keptChat)) {
+    ctx.io.log(
+      `保留你原来设好的备用顺序：${keptChat.length ? keptChat.join('、') : '不用备用'}。刚登录的服务不会自动加进去，要用的话在 OpenClaw 设置里改。`
+    );
+  }
   if (!firstFallbacks) return { ok: true, skipped: true };
 
   try {
@@ -1495,7 +1584,7 @@ export async function stepRestartGateway(options = {}) {
         step,
         command: formatCommand(ctx.bin, ['gateway', 'run']),
         rawOutput: '网关一直没有运行，没法生成配对码。',
-        hint: `在另一个终端运行 ${ctx.bin} gateway run 后，再运行 npm run setup。`,
+        hint: `在另一个终端运行 ${ctx.bin} gateway run 后，再重新运行 ./install.sh。`,
       });
     }
     return { ok: true, restarted: false, serviceInstalled: false };
@@ -1567,7 +1656,7 @@ export async function runSetup(options = {}) {
   if (!ctx.dryRun && (!ctx.isStdinTTY || !ctx.isStdoutTTY)) {
     const err = new SetupStepError({
       step: '检查运行环境',
-      hint: '安装向导要在终端里一步步回答问题，请直接在终端运行 npm run setup',
+      hint: '安装向导要在终端里一步步回答问题，请直接在终端运行 ./install.sh',
     });
     ctx.io.error(err.format());
     err.logged = true;
@@ -1577,14 +1666,15 @@ export async function runSetup(options = {}) {
   const stepOptions = { ...options, ...ctx };
   try {
     await stepInstallDeps(stepOptions);
-    await stepCheckVersion(stepOptions);
+    const versionRes = await stepCheckVersion(stepOptions);
+    if (versionRes?.bin) stepOptions.bin = versionRes.bin;
     await stepInstallPlugins(stepOptions);
     const preOnboardDefaults = await snapshotPreOnboardDefaults(stepOptions);
-    await stepRunOnboard(stepOptions);
+    const onboardRes = await stepRunOnboard(stepOptions);
     const migrateRes = await stepMigrateLegacy(stepOptions);
     await stepApplyDefaults({ ...stepOptions, preOnboardDefaults });
     await stepConfigureTimezone(stepOptions);
-    await stepConfigureModels(stepOptions);
+    await stepConfigureModels({ ...stepOptions, keepModels: Boolean(onboardRes?.kept) });
     await stepConfigureFallbacks(stepOptions);
     await stepRestartGateway({ ...stepOptions, stoppedGateway: Boolean(migrateRes?.stoppedGateway) });
     await stepShowOwnerQr(stepOptions);
