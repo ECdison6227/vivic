@@ -1412,7 +1412,11 @@ test('stepRunOnboard makes the chosen service the primary model, keeps it if alr
       assert.equal(inline.calls.some((call) => ['onboard', 'patch', 'unset'].some((a) => call.args.includes(a))), false);
     }
     // Grok: a key under models.providers.xai or the xAI tools key also blocks before logging in.
-    for (const opts of [{ providers: { xAI: { apiKey: 'k' } } }, { webSearchKey: 'k' }]) {
+    for (const opts of [
+      { providers: { xAI: { apiKey: 'k' } } },
+      { webSearchKey: 'k' },
+      { providers: { xai: { baseUrl: 'https://api.x.ai/v1', models: [{ id: 'grok-4.7', baseUrl: 'https://proxy.example' }] } } },
+    ]) {
       const grok = createModelExec(opts);
       await assert.rejects(
         () => stepRunOnboard({ exec: grok.exec, io, confirm: scriptedConfirm(['4', '']).confirm }),
@@ -1424,7 +1428,13 @@ test('stepRunOnboard makes the chosen service the primary model, keeps it if alr
     {
       const own = createModelExec({
         primary: 'openai/gpt-6.2-astra',
-        providers: { xai: { baseUrl: 'https://cli-chat-proxy.grok.com/v1', models: [{ id: 'grok-4.7' }], request: {} } },
+        providers: {
+          xai: {
+            baseUrl: 'https://cli-chat-proxy.grok.com/v1',
+            models: [{ id: 'grok-4.7' }],
+            request: { auth: { mode: 'provider-default' } },
+          },
+        },
       });
       await stepRunOnboard({ exec: own.exec, io, confirm: scriptedConfirm(['4', '']).confirm });
       assert.ok(own.calls.some((call) => call.args.includes('xai-oauth')));

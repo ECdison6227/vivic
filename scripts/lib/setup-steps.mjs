@@ -1114,15 +1114,24 @@ async function rejectConfiguredApiKey(ctx, step, service) {
   });
 }
 
+// 提供方这一项和它下面每个模型，都看有没有自带凭据或非官方地址；认证方式 provider-default 是 OpenClaw 默认，不算。
 function hasCustomConnection(entry, officialBaseUrls) {
   if (!entry || typeof entry !== 'object') return false;
   const filled = (value) =>
     value && typeof value === 'object' ? Object.keys(value).length > 0 : hasConfiguredKey(value);
-  if ([entry.apiKey, entry.authHeader, entry.headers, entry.request?.auth, entry.request?.headers].some(filled)) {
-    return true;
-  }
-  const baseUrl = typeof entry.baseUrl === 'string' ? entry.baseUrl.trim().replace(/\/+$/, '') : '';
-  return baseUrl !== '' && !officialBaseUrls.includes(baseUrl);
+  const customAuth = (auth) => {
+    if (!auth || typeof auth !== 'object') return filled(auth);
+    const { mode, ...rest } = auth;
+    return (mode !== undefined && mode !== 'provider-default') || Object.values(rest).some(filled);
+  };
+  const custom = (item) => {
+    if (!item || typeof item !== 'object') return false;
+    if ([item.apiKey, item.authHeader, item.headers, item.request?.headers].some(filled)) return true;
+    if (customAuth(item.request?.auth)) return true;
+    const baseUrl = typeof item.baseUrl === 'string' ? item.baseUrl.trim().replace(/\/+$/, '') : '';
+    return baseUrl !== '' && !officialBaseUrls.includes(baseUrl);
+  };
+  return custom(entry) || (Array.isArray(entry.models) && entry.models.some(custom));
 }
 
 function hasConfiguredKey(value) {
