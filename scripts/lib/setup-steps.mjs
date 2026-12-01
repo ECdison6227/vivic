@@ -44,12 +44,17 @@ export const MODEL_SERVICES = [
     authChoice: 'xai-oauth',
     subscriptionProvider: 'xai',
     vendor: 'xAI',
+    // Grok 的搜索和代码执行工具优先用这把按量密钥，会员登录管不住它。
+    extraKeyPaths: ['plugins.entries.xai.config.webSearch.apiKey'],
     loginArgs: ['models', 'auth', 'login', '--provider', 'xai', '--method', 'oauth'],
     fallbackModel: 'xai/grok-4.7',
   },
 ];
 // 菜单最后一项：打开 OpenClaw 原版的完整列表。
 const OTHER_CHOICE = String(MODEL_SERVICES.length + 1);
+// 新版 onboard 默认先检测电脑上已有的 AI，检测 Codex 出错时会一直停着；经典版直接给完整列表。
+// --skip-ui：登录完不打开 OpenClaw 自己的聊天界面，回到 Vivic 向导接着走。
+const FULL_LIST_ONBOARD_ARGS = ['onboard', '--classic', '--skip-ui'];
 export const PLUGIN_DIRS = [
   'plugins/space',
   'plugins/voice',
@@ -1062,26 +1067,41 @@ function parseJsonOutput(result) {
   }
 }
 
-// 直接写在配置里的按量密钥不是账户，账户顺序管不住它。是用户的东西，不替他删；
-// 在登录和改主模型之前就停下，原来的设置一点不动。提供方名按 OpenClaw 的规则不分大小写。
-async function rejectConfiguredApiKey(ctx, step, service) {
+// 直接写在配置里的按量密钥不是账户，账户顺序管不住它；登录这家会员时 OpenClaw 还可能把它覆盖掉。
+// 是用户的东西，不替他删也不让它被覆盖：主力在登录和改主模型之前就停下，备用跳过这家。
+// 提供方名按 OpenClaw 的规则不分大小写。
+async function findConfiguredApiKey(ctx, step, service) {
   const provider = service.subscriptionProvider;
-  if (!provider) return;
+  if (!provider) return null;
   const providers = (await readConfigJson(ctx, step, 'models.providers')).value;
-  if (!providers || typeof providers !== 'object') return;
-  const name = Object.keys(providers).find(
-    (k) => k.trim().toLowerCase() === provider && hasConfiguredKey(providers[k]?.apiKey)
-  );
-  if (!name) return;
-  const keyPath = `models.providers.${name}.apiKey`;
+  if (providers && typeof providers === 'object') {
+    const name = Object.keys(providers).find(
+      (k) => k.trim().toLowerCase() === provider && hasConfiguredKey(providers[k]?.apiKey)
+    );
+    if (name) return { keyPath: `models.providers.${name}.apiKey`, readPath: 'models.providers' };
+  }
+  for (const keyPath of service.extraKeyPaths ?? []) {
+    const res = await readConfigJson(ctx, step, keyPath);
+    if (res.found && hasConfiguredKey(res.value)) return { keyPath, readPath: keyPath };
+  }
+  return null;
+}
+
+function apiKeyRemovalHint(service, keyPath) {
   const shownPath = /\s/.test(keyPath) ? `'${keyPath}'` : keyPath;
+  return `不需要它就运行 openclaw config unset ${shownPath} 删掉，再重新运行安装向导`;
+}
+
+async function rejectConfiguredApiKey(ctx, step, service) {
+  const found = await findConfiguredApiKey(ctx, step, service);
+  if (!found) return;
   throw new SetupStepError({
     step,
-    command: formatCommand(ctx.bin, ['config', 'get', 'models.providers', '--json']),
-    rawOutput: `配置里直接填了 ${service.vendor} 按量付费的密钥（${keyPath}）`,
+    command: formatCommand(ctx.bin, ['config', 'get', found.readPath, '--json']),
+    rawOutput: `配置里直接填了 ${service.vendor} 按量付费的密钥（${found.keyPath}）`,
     hint:
-      `你选了${service.label}，但配置里还直接填着 ${service.vendor} 按量付费的密钥，登录会员后对话仍会用它扣费，所以这一步还没登录、原来的设置也没动。` +
-      `不需要它就运行 openclaw config unset ${shownPath} 删掉，再重新运行安装向导；想继续按量付费，第 4 步选别的方式。`,
+      `你选了${service.label}，但配置里还直接填着 ${service.vendor} 按量付费的密钥，登录会员后仍会用它扣费，所以这一步还没登录、原来的设置也没动。` +
+      `${apiKeyRemovalHint(service, found.keyPath)}；想继续按量付费，第 4 步选别的方式。`,
   });
 }
 
@@ -1193,6 +1213,15 @@ async function loginExtraServices(ctx, selectedIndex) {
         installedIds?.add(service.pluginId);
       }
     }
+    const keyFound = await findConfiguredApiKey(ctx, '第 4/11 步：登录备用模型服务', service);
+    if (keyFound) {
+      ctx.io.log(
+        `配置里直接填着 ${service.vendor} 按量付费的密钥（${keyFound.keyPath}），登录${service.label}会改掉它，先跳过这家。` +
+          apiKeyRemovalHint(service, keyFound.keyPath) +
+          '。'
+      );
+      continue;
+    }
     const loginResult = await ctx.exec(ctx.bin, service.loginArgs, { stdio: 'inherit' });
     if (loginResult?.error || loginResult?.status !== 0) {
       ctx.io.log(`${service.label} 没有登录成功，先跳过这家。`);
@@ -1211,9 +1240,9 @@ export async function stepRunOnboard(options = {}) {
   if (ctx.dryRun) {
     logDryRun(ctx, ['config', 'get', 'agents.defaults.model.primary'], '读取当前主模型，决定默认选项');
     for (const service of MODEL_SERVICES) {
-      logDryRun(ctx, ['onboard', '--auth-choice', service.authChoice], `若选择 ${service.label}`);
+      logDryRun(ctx, ['onboard', '--auth-choice', service.authChoice, '--skip-ui'], `若选择 ${service.label}`);
     }
-    logDryRun(ctx, ['onboard'], '若选择其他（打开 OpenClaw 完整列表）');
+    logDryRun(ctx, FULL_LIST_ONBOARD_ARGS, '若选择其他（打开 OpenClaw 完整列表）');
     for (const service of MODEL_SERVICES) {
       if (service.plugin) {
         logDryRun(
@@ -1242,8 +1271,8 @@ export async function stepRunOnboard(options = {}) {
     if (choice !== OTHER_CHOICE) await rejectConfiguredApiKey(ctx, step, MODEL_SERVICES[Number(choice) - 1]);
     const args =
       choice === OTHER_CHOICE
-        ? ['onboard']
-        : ['onboard', '--auth-choice', MODEL_SERVICES[Number(choice) - 1].authChoice];
+        ? FULL_LIST_ONBOARD_ARGS
+        : ['onboard', '--auth-choice', MODEL_SERVICES[Number(choice) - 1].authChoice, '--skip-ui'];
     const result = await ctx.exec(ctx.bin, args, { stdio: 'inherit' });
     if (result?.error || result?.status !== 0) {
       ctx.io.log('这家没有登录成功');

@@ -338,7 +338,7 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
 
   // Pre-onboard snapshot must occur BEFORE onboard
   const onboardIdx = calls.findIndex((c) => c.args[0] === 'onboard');
-  assert.deepEqual(calls[onboardIdx].args, ['onboard', '--auth-choice', 'openai-device-code']);
+  assert.deepEqual(calls[onboardIdx].args, ['onboard', '--auth-choice', 'openai-device-code', '--skip-ui']);
   assert.equal(calls[onboardIdx].stdio, 'inherit');
   const firstBindReadIdx = calls.findIndex((c) => c.args.join(' ') === 'config get gateway.bind --json');
   assert.ok(firstBindReadIdx >= 0 && firstBindReadIdx < onboardIdx, 'snapshot must happen before onboard');
@@ -1141,6 +1141,8 @@ function createModelExec({
   openaiProfiles = [{ id: 'openai:me@example.com', type: 'oauth' }],
   ignoreOrder = false,
   providers,
+  xaiProfiles = [{ id: 'xai:default', type: 'oauth' }],
+  webSearchKey,
 } = {}) {
   let order = null;
   return createFakeExec((_bin, args, options) => {
@@ -1158,8 +1160,18 @@ function createModelExec({
     if (args.slice(0, 6).join(' ') === 'models auth list --provider openai --json') {
       return ok(JSON.stringify({ provider: 'openai', profiles: openaiProfiles }));
     }
+    if (key === 'config get plugins.entries.xai.config.webSearch.apiKey --json') {
+      return webSearchKey ? ok(JSON.stringify(webSearchKey)) : notFound('plugins.entries.xai.config.webSearch.apiKey');
+    }
     if (args.slice(0, 6).join(' ') === 'models auth list --provider xai --json') {
-      return ok(JSON.stringify({ provider: 'xai', profiles: [{ id: 'xai:default', type: 'oauth' }] }));
+      return ok(JSON.stringify({ provider: 'xai', profiles: xaiProfiles }));
+    }
+    if (args.slice(0, 6).join(' ') === 'models auth order set --provider xai') {
+      order = args.slice(6).filter((arg, i, all) => arg !== '--agent' && all[i - 1] !== '--agent');
+      return ok();
+    }
+    if (args.slice(0, 7).join(' ') === 'models auth order get --provider xai --json') {
+      return ok(JSON.stringify({ provider: 'xai', order }));
     }
     if (args.slice(0, 6).join(' ') === 'models auth order set --provider openai') {
       if (!ignoreOrder) order = args.slice(6).filter((arg, i, all) => arg !== '--agent' && all[i - 1] !== '--agent');
@@ -1229,7 +1241,7 @@ test('stepRunOnboard defaults to ChatGPT, keeps the current model on 0, and open
     assert.match(logs.join('\n'), /没看懂/);
     assert.deepEqual(
       calls.filter((call) => call.args[0] === 'onboard').map((call) => [call.args, call.stdio]),
-      [[['onboard', '--auth-choice', 'openai-device-code'], 'inherit']]
+      [[['onboard', '--auth-choice', 'openai-device-code', '--skip-ui'], 'inherit']]
     );
     assert.equal(calls.some((call) => call.args[0] === 'models' && call.args[2] === 'login'), false);
   }
@@ -1262,7 +1274,7 @@ test('stepRunOnboard defaults to ChatGPT, keeps the current model on 0, and open
     await stepRunOnboard({ exec, io, confirm: asked.confirm });
     assert.deepEqual(
       calls.filter((call) => call.args[0] === 'onboard').map((call) => [call.args, call.stdio]),
-      [[['onboard'], 'inherit']]
+      [[['onboard', '--classic', '--skip-ui'], 'inherit']]
     );
     assert.match(asked.prompts[0], /4\. Grok 会员（SuperGrok）/);
     assert.match(asked.prompts[0], /5\. 其他（打开 OpenClaw 完整列表）/);
@@ -1275,7 +1287,7 @@ test('stepRunOnboard defaults to ChatGPT, keeps the current model on 0, and open
     await stepRunOnboard({ exec, io, confirm: asked.confirm });
     assert.deepEqual(
       calls.filter((call) => call.args[0] === 'onboard').map((call) => call.args),
-      [['onboard', '--auth-choice', 'xai-oauth']]
+      [['onboard', '--auth-choice', 'xai-oauth', '--skip-ui']]
     );
     const patch = calls.find((call) => call.args.join(' ') === 'config patch --stdin');
     assert.equal(JSON.parse(patch.input).agents.defaults.model.primary, 'xai/grok-4.7');
@@ -1399,6 +1411,35 @@ test('stepRunOnboard makes the chosen service the primary model, keeps it if alr
       );
       assert.equal(inline.calls.some((call) => ['onboard', 'patch', 'unset'].some((a) => call.args.includes(a))), false);
     }
+    // Grok: a key under models.providers.xai or the xAI tools key also blocks before logging in.
+    for (const opts of [{ providers: { xAI: { apiKey: 'k' } } }, { webSearchKey: 'k' }]) {
+      const grok = createModelExec(opts);
+      await assert.rejects(
+        () => stepRunOnboard({ exec: grok.exec, io, confirm: scriptedConfirm(['4', '']).confirm }),
+        (err) => err instanceof SetupStepError && err.rawOutput.includes('xAI') && err.hint.includes('config unset')
+      );
+      assert.equal(grok.calls.some((call) => ['onboard', 'patch', 'login'].some((a) => call.args.includes(a))), false);
+    }
+    // As a backup, Grok is skipped (logging in would overwrite the key) and the rest goes on.
+    {
+      const backup = createModelExec({ primary: 'openai/gpt-6.2-astra', providers: { xai: { apiKey: 'k' } } });
+      const res = await stepRunOnboard({ exec: backup.exec, io, confirm: scriptedConfirm(['0', '3,4']).confirm });
+      assert.deepEqual(res.extra, ['deepseek']);
+      assert.equal(backup.calls.some((call) => call.args[2] === 'login' && call.args.includes('xai')), false);
+      assert.ok(logs.some((line) => line.includes('models.providers.xai.apiKey') && line.includes('先跳过这家')));
+    }
+    // Grok member plus an xAI pay-as-you-go account: keep only the member login.
+    {
+      const both = createModelExec({
+        xaiProfiles: [
+          { id: 'xai:manual', type: 'api_key' },
+          { id: 'xai:default', type: 'oauth' },
+        ],
+      });
+      await stepRunOnboard({ exec: both.exec, io, confirm: scriptedConfirm(['4', '']).confirm });
+      assert.ok(both.calls.some((call) => call.args.join(' ') === 'models auth order set --provider xai xai:default'));
+      assert.ok(logs.some((line) => line.startsWith('xAI 现在只用Grok 会员') && line.includes('xai:manual')));
+    }
     // Another provider's key does not block ChatGPT, and Kimi is not checked at all.
     const other = createModelExec({ providers: { deepseek: { apiKey: 'x' }, openai: { baseUrl: 'https://x' } } });
     await stepRunOnboard({ exec: other.exec, io, confirm: scriptedConfirm(['1', '']).confirm });
@@ -1468,8 +1509,8 @@ test('stepRunOnboard lets the user switch services after a failed login and stop
     assert.deepEqual(
       calls.filter((call) => call.args[0] === 'onboard').map((call) => call.args),
       [
-        ['onboard', '--auth-choice', 'openai-device-code'],
-        ['onboard', '--auth-choice', 'kimi-code-api-key'],
+        ['onboard', '--auth-choice', 'openai-device-code', '--skip-ui'],
+        ['onboard', '--auth-choice', 'kimi-code-api-key', '--skip-ui'],
       ]
     );
     assert.equal(asked.prompts.at(-1).includes('2. Kimi 会员'), false);
@@ -1507,7 +1548,7 @@ test('stepRunOnboard installs a missing provider plugin before a backup login, s
       [
         [['config', 'get', 'agents.defaults.model.primary'], 'pipe'],
         [['config', 'get', 'models.providers', '--json'], 'pipe'],
-        [['onboard', '--auth-choice', 'openai-device-code'], 'inherit'],
+        [['onboard', '--auth-choice', 'openai-device-code', '--skip-ui'], 'inherit'],
         [['config', 'get', 'agents.defaults.model.primary'], 'pipe'],
         [['config', 'get', 'agents', '--json'], 'pipe'],
         [['config', 'patch', '--stdin'], 'pipe'],
