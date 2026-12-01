@@ -1769,7 +1769,7 @@ export async function stepShowOwnerQr(options = {}) {
 
   const qr = await issueAndDisplayQr(ctx, { step, requestedLimited: false });
   if (!qr.downgraded) {
-    ctx.io.log('用 Vivic 手机 App 扫这个码。这台手机是主人设备，之后再加其他手机在终端运行 cd ~/Vivic && npm run pair。');
+    ctx.io.log('用 Vivic 手机 App 扫这个码。这台手机是主人设备，之后再加其他手机，新打开一个终端窗口运行 cd ~/Vivic && npm run pair。');
   }
   return { ok: true, ownerExists: false, ...qr };
 }

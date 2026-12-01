@@ -399,7 +399,7 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
   assert.ok(logs.includes('配对码：SETUP-CODE-OWNER-123'));
   assert.ok(logs.includes('网关地址：wss://192.168.1.10:18789'));
   assert.ok(logs.includes('权限：主人'));
-  assert.ok(logs.includes('用 Vivic 手机 App 扫这个码。这台手机是主人设备，之后再加其他手机在终端运行 cd ~/Vivic && npm run pair。'));
+  assert.ok(logs.includes('用 Vivic 手机 App 扫这个码。这台手机是主人设备，之后再加其他手机，新打开一个终端窗口运行 cd ~/Vivic && npm run pair。'));
 
   // Re-run check: when all 7 defaults already exist BEFORE onboard, defaults patch is skipped completely
   {

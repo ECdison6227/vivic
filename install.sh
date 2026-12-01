@@ -155,6 +155,13 @@ if ! node_ok; then
 fi
 
 if ! node_ok; then
+  for arg in "$@"; do
+    if [ "$arg" = "--dry-run" ]; then
+      echo "[dry-run] 这台电脑还没有可用的 Node.js 24，正式安装时会自动装到 ${NODE_HOME}，并把它加进终端的搜索路径。"
+      echo "[dry-run] 装好 Node.js 之后才能继续预览安装向导，预览到此为止。"
+      exit 0
+    fi
+  done
   echo "这台电脑还没有可用的 Node.js 24，正在自动安装..."
   install_local_node
   export PATH="${NODE_HOME}/bin:${PATH}"
