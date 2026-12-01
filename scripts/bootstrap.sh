@@ -28,7 +28,15 @@ main() {
 
   local preview=0 arg
   for arg in "$@"; do
-    case "$arg" in --dry-run|--help|-h) preview=1 ;; esac
+    case "$arg" in
+      --dry-run) preview=1 ;;
+      --help|-h)
+        echo "用法：curl -fsSL https://vivic.edsionc.top/install | bash -s -- [参数]"
+        echo "  不加参数    安装或更新 Vivic（装到 ${target}）"
+        echo "  --yes       跳过安装插件前的那次确认"
+        echo "  --dry-run   只预览，不改动电脑"
+        return 0 ;;
+    esac
   done
 
   # 只替换这条命令以前装好的目录（带标记文件）；自己下载或克隆的代码、别的同名文件夹一律不动。
