@@ -7,6 +7,11 @@ DIST_BASE="https://nodejs.org/dist/latest-v24.x"
 NODE_HOME="${HOME}/.vivic/node"
 MANUAL_HINT="请到 https://nodejs.org 安装 Node.js 24（24.16 或更高），装好后重新运行安装命令：curl -fsSL https://vivic.edsionc.top/install | bash"
 
+dry_run=0
+for arg in "$@"; do
+  [ "$arg" = "--dry-run" ] && dry_run=1
+done
+
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 version_ge() {
@@ -150,18 +155,16 @@ if ! node_ok; then
   if [ -x "${NODE_HOME}/bin/node" ]; then
     export PATH="${NODE_HOME}/bin:${PATH}"
     hash -r
-    ensure_path_in_profile
+    [ "$dry_run" = 1 ] || ensure_path_in_profile
   fi
 fi
 
 if ! node_ok; then
-  for arg in "$@"; do
-    if [ "$arg" = "--dry-run" ]; then
-      echo "[dry-run] 这台电脑还没有可用的 Node.js 24，正式安装时会自动装到 ${NODE_HOME}，并把它加进终端的搜索路径。"
-      echo "[dry-run] 装好 Node.js 之后才能继续预览安装向导，预览到此为止。"
-      exit 0
-    fi
-  done
+  if [ "$dry_run" = 1 ]; then
+    echo "[dry-run] 这台电脑还没有可用的 Node.js 24，正式安装时会自动装到 ${NODE_HOME}，并把它加进终端的搜索路径。"
+    echo "[dry-run] 装好 Node.js 之后才能继续预览安装向导，预览到此为止。"
+    exit 0
+  fi
   echo "这台电脑还没有可用的 Node.js 24，正在自动安装..."
   install_local_node
   export PATH="${NODE_HOME}/bin:${PATH}"

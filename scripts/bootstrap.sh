@@ -5,6 +5,8 @@
 # 整个脚本包在 main 里，下载到一半断掉时不会执行半截命令。
 set -euo pipefail
 
+MARKER=".vivic-oneline-install"
+
 main() {
   local repo="ECdison6227/vivic"
   local branch="main"
@@ -26,12 +28,16 @@ main() {
 
   local preview=0 arg
   for arg in "$@"; do
-    [ "$arg" = "--dry-run" ] && preview=1
+    case "$arg" in --dry-run|--help|-h) preview=1 ;; esac
   done
 
-  # 只替换以前由 Vivic 装好的目录，别的同名文件夹一律不动。
-  if [ -e "$target" ] && ! is_vivic_dir "$target"; then
-    echo "${target} 已经存在，但不是 Vivic 的目录。请改名或挪走它，再重新运行这条命令。"
+  # 只替换这条命令以前装好的目录（带标记文件）；自己下载或克隆的代码、别的同名文件夹一律不动。
+  if [ -e "$target" ] && [ ! -f "$target/$MARKER" ]; then
+    if [ -d "$target/.git" ]; then
+      echo "${target} 是 Vivic 的源码仓库，这条命令不会替换它。请在里面用 git pull 更新，再运行 ./install.sh。"
+    else
+      echo "${target} 已经存在，但不是这条命令装的 Vivic。请改名或挪走它，再重新运行这条命令。"
+    fi
     exit 1
   fi
 
@@ -46,13 +52,13 @@ main() {
   fi
   mkdir -p "$tmp/src"
   tar -xzf "$tmp/vivic.tar.gz" -C "$tmp/src" --strip-components 1
-  if [ ! -x "$tmp/src/install.sh" ] || ! is_vivic_dir "$tmp/src"; then
+  if [ ! -x "$tmp/src/install.sh" ] || ! grep -q '"name": "vivic"' "$tmp/src/package.json" 2>/dev/null; then
     echo "下载的文件不完整，请重新运行这条命令。"
     exit 1
   fi
 
   if [ "$preview" = 1 ]; then
-    echo "② 预览模式：不改动 ${target}，只列出安装向导会做的事 ..."
+    echo "② 预览模式：不改动 ${target} ..."
     "$tmp/src/install.sh" "$@" < /dev/tty
     return
   fi
@@ -63,6 +69,7 @@ main() {
     backup="$(mktemp -d "${target}.old.XXXXXX")"
     mv "$target" "$backup/Vivic"
   fi
+  : > "$tmp/src/$MARKER"
   mv "$tmp/src" "$target"
 
   echo "② 打开安装向导（第一次大约 10 分钟，跟着提示按回车即可）..."
@@ -79,10 +86,6 @@ main() {
     echo "这次没装完，已经换回原来的版本。解决上面提示的问题后，重新运行这条命令。"
   fi
   exit 1
-}
-
-is_vivic_dir() {
-  [ -f "$1/install.sh" ] && grep -q '"name": "vivic"' "$1/package.json" 2>/dev/null
 }
 
 main "$@"
