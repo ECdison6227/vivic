@@ -46,8 +46,9 @@ export const MODEL_SERVICES = [
     vendor: 'xAI',
     // Grok 的搜索和代码执行工具优先用这把按量密钥，会员登录管不住它。
     extraKeyPaths: ['plugins.entries.xai.config.webSearch.apiKey'],
-    // 登录 Grok 会员时 OpenClaw 会重写 models.providers.xai（地址、请求头、密钥），已有的这一项整个算冲突。
-    replacesProviderConfig: true,
+    // 登录 Grok 会员时 OpenClaw 会重写 models.providers.xai：换掉地址、清掉密钥和请求头。
+    // 它自己写的标准地址不算冲突；带凭据或自定义地址的算。
+    officialBaseUrls: ['https://api.x.ai/v1', 'https://cli-chat-proxy.grok.com/v1'],
     loginArgs: ['models', 'auth', 'login', '--provider', 'xai', '--method', 'oauth'],
     fallbackModel: 'xai/grok-4.7',
   },
@@ -1080,11 +1081,11 @@ async function findConfiguredApiKey(ctx, step, service) {
     const name = Object.keys(providers).find((k) => {
       if (k.trim().toLowerCase() !== provider) return false;
       const entry = providers[k];
-      if (service.replacesProviderConfig) return entry && typeof entry === 'object' && Object.keys(entry).length > 0;
+      if (service.officialBaseUrls) return hasCustomConnection(entry, service.officialBaseUrls);
       return hasConfiguredKey(entry?.apiKey);
     });
     if (name) {
-      const keyPath = service.replacesProviderConfig ? `models.providers.${name}` : `models.providers.${name}.apiKey`;
+      const keyPath = service.officialBaseUrls ? `models.providers.${name}` : `models.providers.${name}.apiKey`;
       return { keyPath, readPath: 'models.providers' };
     }
   }
@@ -1111,6 +1112,17 @@ async function rejectConfiguredApiKey(ctx, step, service) {
       `你选了${service.label}，但配置里还直接填着 ${service.vendor} 按量付费的密钥或连接，登录会员会改掉它或继续用它扣费，所以这一步还没登录、原来的设置也没动。` +
       `${apiKeyRemovalHint(service, found.keyPath)}；想继续按量付费，第 4 步选别的方式。`,
   });
+}
+
+function hasCustomConnection(entry, officialBaseUrls) {
+  if (!entry || typeof entry !== 'object') return false;
+  const filled = (value) =>
+    value && typeof value === 'object' ? Object.keys(value).length > 0 : hasConfiguredKey(value);
+  if ([entry.apiKey, entry.authHeader, entry.headers, entry.request?.auth, entry.request?.headers].some(filled)) {
+    return true;
+  }
+  const baseUrl = typeof entry.baseUrl === 'string' ? entry.baseUrl.trim().replace(/\/+$/, '') : '';
+  return baseUrl !== '' && !officialBaseUrls.includes(baseUrl);
 }
 
 function hasConfiguredKey(value) {

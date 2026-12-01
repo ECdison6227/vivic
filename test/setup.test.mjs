@@ -1420,6 +1420,15 @@ test('stepRunOnboard makes the chosen service the primary model, keeps it if alr
       );
       assert.equal(grok.calls.some((call) => ['onboard', 'patch', 'login'].some((a) => call.args.includes(a))), false);
     }
+    // OpenClaw's own Grok member entry is not a conflict: switching the primary to Grok goes through.
+    {
+      const own = createModelExec({
+        primary: 'openai/gpt-6.2-astra',
+        providers: { xai: { baseUrl: 'https://cli-chat-proxy.grok.com/v1', models: [{ id: 'grok-4.7' }], request: {} } },
+      });
+      await stepRunOnboard({ exec: own.exec, io, confirm: scriptedConfirm(['4', '']).confirm });
+      assert.ok(own.calls.some((call) => call.args.includes('xai-oauth')));
+    }
     // As a backup, Grok is skipped (logging in would overwrite the key) and the rest goes on.
     {
       const backup = createModelExec({
