@@ -191,12 +191,12 @@ test('runSetup requires interactive stdin and stdout TTY before step 1 (even wit
         }),
       (err) => {
         assert.ok(err instanceof SetupStepError);
-        assert.equal(err.hint, '安装向导要在终端里一步步回答问题，请直接在终端运行 ./install.sh');
+        assert.equal(err.hint, '安装向导要在终端里一步步回答问题，请直接在终端窗口里运行安装命令：curl -fsSL https://vivic.edsionc.top/install | bash');
         return true;
       }
     );
     assert.equal(calls.length, 0);
-    assert.ok(errors.join('\n').includes('安装向导要在终端里一步步回答问题，请直接在终端运行 ./install.sh'));
+    assert.ok(errors.join('\n').includes('安装向导要在终端里一步步回答问题，请直接在终端窗口里运行安装命令：curl -fsSL https://vivic.edsionc.top/install | bash'));
   }
 });
 
@@ -399,7 +399,7 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
   assert.ok(logs.includes('配对码：SETUP-CODE-OWNER-123'));
   assert.ok(logs.includes('网关地址：wss://192.168.1.10:18789'));
   assert.ok(logs.includes('权限：主人'));
-  assert.ok(logs.includes('用 Vivic 手机 App 扫这个码。这台手机是主人设备，之后再加其他手机请运行 npm run pair。'));
+  assert.ok(logs.includes('用 Vivic 手机 App 扫这个码。这台手机是主人设备，之后再加其他手机在终端运行 cd ~/Vivic && npm run pair。'));
 
   // Re-run check: when all 7 defaults already exist BEFORE onboard, defaults patch is skipped completely
   {
@@ -553,7 +553,7 @@ test('stepInstallPlugins prompts with capabilities, respects --yes, skips prompt
         }),
       (err) => {
         assert.ok(err instanceof SetupStepError);
-        assert.match(err.hint, /\.\/install\.sh/);
+        assert.match(err.hint, /vivic\.edsionc\.top\/install \| bash/);
         return true;
       }
     );
@@ -656,7 +656,7 @@ test('stepMigrateLegacy stops running gateway with inherit stdio, re-checks stat
     assert.equal(res.stoppedGateway, false);
     assert.equal(res.reason, 'foreground-gateway');
     assert.deepEqual(calls.map((c) => c.args), [['gateway', 'status', '--json']]);
-    assert.ok(logs.some((l) => /Ctrl\+C/.test(l) && /\.\/install\.sh/.test(l)));
+    assert.ok(logs.some((l) => /Ctrl\+C/.test(l) && /vivic\.edsionc\.top\/install \| bash/.test(l)));
   }
 
   // 2. Gateway still reports runtime.status="running" after stop -> warns, does NOT run migrate, does NOT throw
@@ -924,7 +924,7 @@ test('stepShowOwnerQr handles existing mobile owner and TLS-downgraded owner QR 
     assert.equal(logs.includes('权限：主人'), false);
     assert.ok(
       logs.includes(
-        '因为网关没有开启加密连接，这次只能给普通权限的码。开启加密（gateway.tls）后重新运行 ./install.sh 即可拿到主人码'
+        '因为网关没有开启加密连接，这次只能给普通权限的码。开启加密（gateway.tls）后重新运行安装命令（curl -fsSL https://vivic.edsionc.top/install | bash）即可拿到主人码'
       )
     );
     assert.equal(
@@ -1460,7 +1460,7 @@ test('stepRunOnboard lets the user switch services after a failed login and stop
       (err) => {
         assert.ok(err instanceof SetupStepError);
         assert.match(err.command, /deepseek-api-key/);
-        assert.match(err.hint, /\.\/install\.sh/);
+        assert.match(err.hint, /vivic\.edsionc\.top\/install \| bash/);
         assert.match(err.rawOutput, /onboard failed/);
         return true;
       }
@@ -1668,7 +1668,7 @@ test('runSetup rejects Node.js below 24.16.0 before any install step', async () 
       assert.match(err.hint, /24\.15\.9/);
       assert.match(err.hint, /https:\/\/nodejs\.org/);
       assert.match(err.hint, /Node\.js 24/);
-      assert.match(err.hint, /install\.sh/);
+      assert.match(err.hint, /vivic\.edsionc\.top\/install \| bash/);
       return true;
     }
   );

@@ -2,8 +2,8 @@
 
 ## 一览
 
-- **做什么**：`install.sh` 在全新的 Mac 上装好 Node.js 24 和 OpenClaw，再打开 11 步安装向导；向导装插件、引导登录模型、可选搬旧资料、写默认设置、重启网关、出手机配对码。另有几个给 `npm test` 用的检查脚本。
-- **入口**：`../install.sh` → `npm run setup`（`setup.mjs`）→ `lib/setup-steps.mjs` 里的 11 个 `step*` 函数；`npm run pair`（`pair.mjs`）。
+- **做什么**：`bootstrap.sh` 是一行命令安装（`curl -fsSL https://vivic.edsionc.top/install | bash`）在服务器上的那份脚本的源文件：下载 main 的代码包到 `~/Vivic` 并运行其中的 `install.sh`。`install.sh` 在全新的 Mac 上装好 Node.js 24 和 OpenClaw，再打开 11 步安装向导；向导装插件、引导登录模型、可选搬旧资料、写默认设置、重启网关、出手机配对码。另有几个给 `npm test` 用的检查脚本。
+- **入口**：`bootstrap.sh` → `../install.sh` → `npm run setup`（`setup.mjs`）→ `lib/setup-steps.mjs` 里的 11 个 `step*` 函数；`npm run pair`（`pair.mjs`）。
 - **对外接口**：没有 HTTP。只调用本机 `openclaw` 命令（路径可用环境变量 `OPENCLAW_BIN` 改）和 npm（`NPM_BIN`）。
 - **本地跑和测**：`npm run setup -- --dry-run` 只打印命令；`node --test test/setup.test.mjs` 跑向导测试（假的 `openclaw`，不碰本机设置）。要在真环境试，先建一个干净的家目录：`HOME=/tmp/某目录 ./install.sh`。注意这样只隔开了设置文件，后台服务名和端口 18789 仍和本机正式网关相同；本机已经在跑 Vivic 时，用另一个系统账户试装。
 - **常改的地方**：见下文「常改的地方」。
@@ -31,6 +31,7 @@
 
 | 脚本 | 用途 |
 | --- | --- |
+| `bootstrap.sh` | 一行命令安装：下载代码包到 `~/Vivic`（整目录替换，重跑即更新）再运行 `install.sh`；改了要同步到服务器 `/var/www/vivic-host/install/install.sh` |
 | `pair.mjs` | 给已装好的网关再出一个普通权限的手机配对码 |
 | `check-licensed-assets.mjs` | 扫插件、大屏源码和发布目录，拦住禁用字体和指定指纹的素材 |
 | `check-display-dist.mjs` | 大屏构建结果必须和 `plugins/space/space/` 逐文件一致，不一致时打印同步命令 |

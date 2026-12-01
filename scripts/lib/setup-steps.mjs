@@ -72,7 +72,8 @@ export const PLUGIN_CAPABILITIES = {
 };
 export const LEGACY_MIGRATE_CONFIRM_PROMPT = '发现旧版 Vivic 的资料，要现在搬过来吗？[y/N] ';
 
-const RETRY_SETUP_HINT = '解决问题后，请重新运行 ./install.sh 继续（已完成的步骤会自动跳过）。';
+export const INSTALL_COMMAND = 'curl -fsSL https://vivic.edsionc.top/install | bash';
+const RETRY_SETUP_HINT = `解决问题后，请重新运行安装命令（${INSTALL_COMMAND}）继续（已完成的步骤会自动跳过）。`;
 const RETRY_PAIR_HINT = '解决问题后，请重新运行 npm run pair 重试。';
 const INSTALL_OPENCLAW_PROMPT = '要现在安装（或升级）OpenClaw 吗？[Y/n] ';
 const RETRY_ONBOARD_PROMPT = '要换一家再试吗？[Y/n] ';
@@ -658,7 +659,7 @@ async function issueAndDisplayQr(ctx, { step, requestedLimited, hint = RETRY_SET
   ctx.io.log(`权限：${isFullAccess ? '主人' : '普通'}`);
   if (downgraded) {
     ctx.io.log(
-      '因为网关没有开启加密连接，这次只能给普通权限的码。开启加密（gateway.tls）后重新运行 ./install.sh 即可拿到主人码'
+      `因为网关没有开启加密连接，这次只能给普通权限的码。开启加密（gateway.tls）后重新运行安装命令（${INSTALL_COMMAND}）即可拿到主人码`
     );
   }
   return { setupCode, gatewayUrl, access, accessDowngraded, limited: !isFullAccess, downgraded };
@@ -726,7 +727,7 @@ async function inspectOpenClawVersion(ctx, step) {
         step,
         command: formatCommand(ctx.bin, args),
         rawOutput: collectRawOutput(result),
-        hint: `未检测到可用的 ${ctx.bin}。请先安装 OpenClaw ${MIN_OPENCLAW_VERSION} 或更高版本（例如运行：npm install -g openclaw@latest），装好后再重新运行 ./install.sh。`,
+        hint: `未检测到可用的 ${ctx.bin}。请先安装 OpenClaw ${MIN_OPENCLAW_VERSION} 或更高版本（例如运行：npm install -g openclaw@latest），装好后再重新运行安装命令（${INSTALL_COMMAND}）。`,
         exitCode: result?.status || 1,
       }),
     };
@@ -742,7 +743,7 @@ async function inspectOpenClawVersion(ctx, step) {
         step,
         command: formatCommand(ctx.bin, args),
         rawOutput: versionOutput,
-        hint: `无法识别 OpenClaw 版本号。请确认已安装 OpenClaw ${MIN_OPENCLAW_VERSION} 或更高版本（例如运行：npm install -g openclaw@latest），然后重新运行 ./install.sh。`,
+        hint: `无法识别 OpenClaw 版本号。请确认已安装 OpenClaw ${MIN_OPENCLAW_VERSION} 或更高版本（例如运行：npm install -g openclaw@latest），然后重新运行安装命令（${INSTALL_COMMAND}）。`,
       }),
     };
   }
@@ -756,7 +757,7 @@ async function inspectOpenClawVersion(ctx, step) {
         step,
         command: formatCommand(ctx.bin, args),
         rawOutput: versionOutput,
-        hint: `当前 OpenClaw 版本为 ${parsed.raw}，Vivic 需要 ${MIN_OPENCLAW_VERSION} 或更高版本。请先升级（例如运行：npm install -g openclaw@latest），升级后再重新运行 ./install.sh。`,
+        hint: `当前 OpenClaw 版本为 ${parsed.raw}，Vivic 需要 ${MIN_OPENCLAW_VERSION} 或更高版本。请先升级（例如运行：npm install -g openclaw@latest），升级后再重新运行安装命令（${INSTALL_COMMAND}）。`,
       }),
     };
   }
@@ -798,7 +799,7 @@ export async function stepCheckVersion(options = {}) {
       step,
       command: formatCommand(ctx.npmBin, installArgs),
       rawOutput: collectRawOutput(installed),
-      hint: `自动安装 OpenClaw 没有成功。请看上面的出错信息，处理后重新运行 ./install.sh 继续。`,
+      hint: `自动安装 OpenClaw 没有成功。请看上面的出错信息，处理后重新运行安装命令（${INSTALL_COMMAND}）继续。`,
     });
   }
   let bin = ctx.bin;
@@ -907,7 +908,7 @@ export async function stepInstallPlugins(options = {}) {
     if (normalized !== 'y' && normalized !== 'yes') {
       throw new SetupStepError({
         step,
-        hint: '已取消安装插件。准备好了随时可以重新运行 ./install.sh 继续。',
+        hint: `已取消安装插件。准备好了随时可以重新运行安装命令（${INSTALL_COMMAND}）继续。`,
       });
     }
   }
@@ -1300,7 +1301,7 @@ export async function stepMigrateLegacy(options = {}) {
   // 前台运行的网关（终端里的 gateway run）向导停掉后无法替用户重新启动，交给用户停、再重跑向导
   if (running && isForegroundOnlyGateway(statusData)) {
     ctx.io.log(
-      '网关正在另一个终端窗口里运行，向导没法替你停下再启动。请先在那个窗口按 Ctrl+C 停掉网关，再重新运行 ./install.sh，就会搬入旧版资料。'
+      `网关正在另一个终端窗口里运行，向导没法替你停下再启动。请先在那个窗口按 Ctrl+C 停掉网关，再重新运行安装命令（${INSTALL_COMMAND}），就会搬入旧版资料。`
     );
     return { ok: true, migrated: false, skipped: true, reason: 'foreground-gateway', stoppedGateway: false };
   }
@@ -1716,7 +1717,7 @@ export async function stepRestartGateway(options = {}) {
         step,
         command: formatCommand(ctx.bin, ['gateway', 'run']),
         rawOutput: '网关一直没有运行，没法生成配对码。',
-        hint: `在另一个终端运行 ${ctx.bin} gateway run 后，再重新运行 ./install.sh。`,
+        hint: `在另一个终端运行 ${ctx.bin} gateway run 后，再重新运行安装命令（${INSTALL_COMMAND}）。`,
       });
     }
     return { ok: true, restarted: false, serviceInstalled: false };
@@ -1768,7 +1769,7 @@ export async function stepShowOwnerQr(options = {}) {
 
   const qr = await issueAndDisplayQr(ctx, { step, requestedLimited: false });
   if (!qr.downgraded) {
-    ctx.io.log('用 Vivic 手机 App 扫这个码。这台手机是主人设备，之后再加其他手机请运行 npm run pair。');
+    ctx.io.log('用 Vivic 手机 App 扫这个码。这台手机是主人设备，之后再加其他手机在终端运行 cd ~/Vivic && npm run pair。');
   }
   return { ok: true, ownerExists: false, ...qr };
 }
@@ -1779,7 +1780,7 @@ export async function runSetup(options = {}) {
   if (nodeCheck.tooOld) {
     const err = new SetupStepError({
       step: '检查 Node.js 版本',
-      hint: `当前 Node.js 是 ${nodeCheck.shown || '未知版本'}，需要 ${MIN_NODE_VERSION} 或更高。请到 https://nodejs.org 安装 Node.js 24，或运行仓库根目录的 install.sh。`,
+      hint: `当前 Node.js 是 ${nodeCheck.shown || '未知版本'}，需要 ${MIN_NODE_VERSION} 或更高。请到 https://nodejs.org 安装 Node.js 24，或重新运行安装命令（${INSTALL_COMMAND}）。`,
     });
     ctx.io.error(err.format());
     err.logged = true;
@@ -1788,7 +1789,7 @@ export async function runSetup(options = {}) {
   if (!ctx.dryRun && (!ctx.isStdinTTY || !ctx.isStdoutTTY)) {
     const err = new SetupStepError({
       step: '检查运行环境',
-      hint: '安装向导要在终端里一步步回答问题，请直接在终端运行 ./install.sh',
+      hint: `安装向导要在终端里一步步回答问题，请直接在终端窗口里运行安装命令：${INSTALL_COMMAND}`,
     });
     ctx.io.error(err.format());
     err.logged = true;

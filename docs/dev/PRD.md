@@ -31,7 +31,7 @@
 
 | 能力 | 现状 | 依据 |
 | --- | --- | --- |
-| 一键安装（自动装 Node.js 和 OpenClaw）、选模型服务并登录、默认网关（局域网、自签证书、令牌）、时区、模型与备用模型、主人配对码 | 已完成 | `install.sh`；`scripts/lib/setup-steps.mjs` 第 1 到 11 步；`docs/install.md` |
+| 一键安装（自动装 Node.js 和 OpenClaw）、选模型服务并登录、默认网关（局域网、自签证书、令牌）、时区、模型与备用模型、主人配对码 | 已完成 | 一行命令 `curl -fsSL https://vivic.edsionc.top/install \| bash`（`scripts/bootstrap.sh`）→ `install.sh`；`scripts/lib/setup-steps.mjs` 第 1 到 11 步；`docs/install.md` |
 | 再配一台普通权限的手机 | 已完成 | `scripts/pair.mjs` 只发 `--limited` 配对码 |
 | 回答整理 | 已完成 | `plugins/replies/`，自带 `node --test`，另有 `evals/` |
 | 卡片存储、刷新、归档 | 已完成 | `plugins/space/lib/cards.js`、`lib/refresh.js`；插件测试是 `scripts/selftest.mjs` |
@@ -44,7 +44,7 @@
 
 ## 安卓手机
 
-用户拿来扫码、聊天、看卡片、接管虚拟平板的那个 App，源码不在本仓库，在私有仓库 `vivic-android` 的 `vivic-android` 分支（OpenClaw 官方仓库的分支，App 在 `apps/android/`，编译见根目录 [README](../../README.md)「手机 App」）。
+用户拿来扫码、聊天、看卡片、接管虚拟平板的那个 App，源码不在本仓库，在私有仓库 `vivic-android` 的 `vivic-android` 分支（OpenClaw 官方仓库的分支，App 在 `apps/android/`，编译见 [开发者指南](README.md)「手机 App」）。
 
 | 能力 | 现状 | 依据 |
 | --- | --- | --- |
@@ -89,7 +89,7 @@
 | 默认识别与合成用火山，对话用 DeepSeek，思考默认关掉 | 已完成，可用环境变量换成 DeepSeek 或本机识别合成 | `services/vivic-live/src/config.ts` |
 | 官网三分钟体验 | 代码已完成 | `src/trial.ts`、`docs/website-trial.md` |
 | 插件侧接入 | 已完成 | `plugins/voice/` |
-| 部署在服务器上、现在可通话 | 已上线 | 服务器 47.108.117.1 上的 `duplex-live.service`，监听本机 18797；nginx 把 `https://edsionc.top/duplex/` 转给它（插件默认连这里），官网首页的体验区通过 `https://vivic.edsionc.top/try/*` 领体验时长。11-30 核对：`/duplex/healthz` 正常，`/try/status` 正常。对话模型用 DeepSeek |
+| 部署在服务器上、现在可通话 | 已上线 | 语音服务器上的 `duplex-live.service`，监听本机 18797；nginx 把 `https://edsionc.top/duplex/` 转给它（插件默认连这里），官网首页的体验区通过 `https://vivic.edsionc.top/try/*` 领体验时长。11-30 核对：`/duplex/healthz` 正常，`/try/status` 正常。对话模型用 DeepSeek |
 
 ## 和口头目标不一致的地方
 

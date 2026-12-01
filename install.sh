@@ -5,7 +5,7 @@ set -euo pipefail
 MIN_NODE="24.16.0"
 DIST_BASE="https://nodejs.org/dist/latest-v24.x"
 NODE_HOME="${HOME}/.vivic/node"
-MANUAL_HINT="请到 https://nodejs.org 安装 Node.js 24（24.16 或更高），装好后重新运行 ./install.sh。"
+MANUAL_HINT="请到 https://nodejs.org 安装 Node.js 24（24.16 或更高），装好后重新运行安装命令：curl -fsSL https://vivic.edsionc.top/install | bash"
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
