@@ -42,7 +42,7 @@
 | 配置路径 | 何时写入 | 写入的值 |
 | --- | --- | --- |
 | `agents.defaults.model.primary`，以及主聊天助手的 `agents.entries.<编号>.model` | 第 4 步：选了某家且当前值不等于这家推荐模型 | 这家的推荐模型（`MODEL_SERVICES` 的 `fallbackModel`，例如 `kimi/kimi-for-coding`） |
-| 主聊天助手的 OpenAI / xAI 账户顺序（OpenClaw 账户库，不在配置文件里） | 第 4 步：选 ChatGPT 会员（或 Grok 会员），且这家下除会员登录外还有别的账户（如按量密钥） | 只留会员登录；恢复用向导打印的那条命令（`openclaw models auth order clear --provider openai|xai --agent <助手编号>`）。对话里手动选定的账户不受影响（向导会提示）；配置里直接填的这家按量密钥（`models.providers.<openai 或 xai，不分大小写>.apiKey`，Grok 还有工具用的 `plugins.entries.xai.config.webSearch.apiKey`）向导不删，登录前发现就停下，什么都不改 |
+| 主聊天助手的 OpenAI / xAI 账户顺序（OpenClaw 账户库，不在配置文件里） | 第 4 步：选 ChatGPT 会员（或 Grok 会员），且这家下除会员登录外还有别的账户（如按量密钥） | 只留会员登录；恢复用向导打印的那条命令（ChatGPT：`openclaw models auth order clear --provider openai --agent <助手编号>`；Grok 把 `openai` 换成 `xai`）。对话里手动选定的账户不受影响（向导会提示）；配置里直接填的这家按量密钥（`models.providers.<openai，不分大小写>.apiKey`；Grok 是整个 `models.providers.<xai>` 和工具用的 `plugins.entries.xai.config.webSearch.apiKey`）向导不删，登录前发现就停下，什么都不改 |
 | `agents.defaults.model.primary` | 第 8 步：当前主模型已经以 `openai/` 开头，子助手和辅助模型都还没设，且第 4 步没选「保持现在的设置」 | `openai/gpt-6.2-astra` |
 | `agents.defaults.subagents.model` | 同上 | 主模型 `openai/gpt-6.2-sol` |
 | `agents.defaults.utilityModel` | 同上 | 主模型 `openai/gpt-6-luna` |

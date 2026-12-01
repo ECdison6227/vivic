@@ -46,6 +46,8 @@ export const MODEL_SERVICES = [
     vendor: 'xAI',
     // Grok 的搜索和代码执行工具优先用这把按量密钥，会员登录管不住它。
     extraKeyPaths: ['plugins.entries.xai.config.webSearch.apiKey'],
+    // 登录 Grok 会员时 OpenClaw 会重写 models.providers.xai（地址、请求头、密钥），已有的这一项整个算冲突。
+    replacesProviderConfig: true,
     loginArgs: ['models', 'auth', 'login', '--provider', 'xai', '--method', 'oauth'],
     fallbackModel: 'xai/grok-4.7',
   },
@@ -1075,10 +1077,16 @@ async function findConfiguredApiKey(ctx, step, service) {
   if (!provider) return null;
   const providers = (await readConfigJson(ctx, step, 'models.providers')).value;
   if (providers && typeof providers === 'object') {
-    const name = Object.keys(providers).find(
-      (k) => k.trim().toLowerCase() === provider && hasConfiguredKey(providers[k]?.apiKey)
-    );
-    if (name) return { keyPath: `models.providers.${name}.apiKey`, readPath: 'models.providers' };
+    const name = Object.keys(providers).find((k) => {
+      if (k.trim().toLowerCase() !== provider) return false;
+      const entry = providers[k];
+      if (service.replacesProviderConfig) return entry && typeof entry === 'object' && Object.keys(entry).length > 0;
+      return hasConfiguredKey(entry?.apiKey);
+    });
+    if (name) {
+      const keyPath = service.replacesProviderConfig ? `models.providers.${name}` : `models.providers.${name}.apiKey`;
+      return { keyPath, readPath: 'models.providers' };
+    }
   }
   for (const keyPath of service.extraKeyPaths ?? []) {
     const res = await readConfigJson(ctx, step, keyPath);
@@ -1098,9 +1106,9 @@ async function rejectConfiguredApiKey(ctx, step, service) {
   throw new SetupStepError({
     step,
     command: formatCommand(ctx.bin, ['config', 'get', found.readPath, '--json']),
-    rawOutput: `配置里直接填了 ${service.vendor} 按量付费的密钥（${found.keyPath}）`,
+    rawOutput: `配置里直接填了 ${service.vendor} 按量付费的密钥或连接（${found.keyPath}）`,
     hint:
-      `你选了${service.label}，但配置里还直接填着 ${service.vendor} 按量付费的密钥，登录会员后仍会用它扣费，所以这一步还没登录、原来的设置也没动。` +
+      `你选了${service.label}，但配置里还直接填着 ${service.vendor} 按量付费的密钥或连接，登录会员会改掉它或继续用它扣费，所以这一步还没登录、原来的设置也没动。` +
       `${apiKeyRemovalHint(service, found.keyPath)}；想继续按量付费，第 4 步选别的方式。`,
   });
 }
@@ -1216,7 +1224,7 @@ async function loginExtraServices(ctx, selectedIndex) {
     const keyFound = await findConfiguredApiKey(ctx, '第 4/11 步：登录备用模型服务', service);
     if (keyFound) {
       ctx.io.log(
-        `配置里直接填着 ${service.vendor} 按量付费的密钥（${keyFound.keyPath}），登录${service.label}会改掉它，先跳过这家。` +
+        `配置里直接填着 ${service.vendor} 按量付费的密钥或连接（${keyFound.keyPath}），登录${service.label}会改掉它，先跳过这家。` +
           apiKeyRemovalHint(service, keyFound.keyPath) +
           '。'
       );

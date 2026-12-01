@@ -1422,11 +1422,14 @@ test('stepRunOnboard makes the chosen service the primary model, keeps it if alr
     }
     // As a backup, Grok is skipped (logging in would overwrite the key) and the rest goes on.
     {
-      const backup = createModelExec({ primary: 'openai/gpt-6.2-astra', providers: { xai: { apiKey: 'k' } } });
+      const backup = createModelExec({
+        primary: 'openai/gpt-6.2-astra',
+        providers: { xai: { baseUrl: 'https://proxy.example', headers: { Authorization: 'Bearer k' } } },
+      });
       const res = await stepRunOnboard({ exec: backup.exec, io, confirm: scriptedConfirm(['0', '3,4']).confirm });
       assert.deepEqual(res.extra, ['deepseek']);
       assert.equal(backup.calls.some((call) => call.args[2] === 'login' && call.args.includes('xai')), false);
-      assert.ok(logs.some((line) => line.includes('models.providers.xai.apiKey') && line.includes('先跳过这家')));
+      assert.ok(logs.some((line) => line.includes('config unset models.providers.xai') && line.includes('先跳过这家')));
     }
     // Grok member plus an xAI pay-as-you-go account: keep only the member login.
     {
