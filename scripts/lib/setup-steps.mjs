@@ -1,6 +1,16 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { accessSync, appendFileSync, constants as fsConstants, readdirSync, readFileSync, statSync } from 'node:fs';
+import {
+  accessSync,
+  appendFileSync,
+  constants as fsConstants,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -150,6 +160,177 @@ function quoteArg(arg) {
   return `'${String(arg).replace(/'/g, "'\\''")}'`;
 }
 
+// 代理软件开着时，x.ai 这类网址在本机会解析成代理的假地址，OpenClaw 直连前的安全检查会拦下（Grok 会员登录和后台续期都会失败）。
+// 把 macOS 系统代理写进 OpenClaw 原生的 proxy.proxyUrl，并在状态目录记下是向导写入的：
+// 重跑或更新时随系统代理变化自动更新或清除，用户自己配的代理保持不动；同时把直连名单传给 npm_config_noproxy，不破坏扩展下载直连。
+export function detectMacSystemProxy(
+  readScutil = () => spawnSync('scutil', ['--proxy'], { encoding: 'utf8' }).stdout
+) {
+  const text = readScutil() ?? '';
+  const field = (name) => text.match(new RegExp(`^\\s*${name}\\s*:\\s*(\\S+)`, 'm'))?.[1];
+  const scheme = field('HTTPSEnable') === '1' ? 'HTTPS' : field('HTTPEnable') === '1' ? 'HTTP' : null;
+  const host = scheme && field(`${scheme}Proxy`);
+  const port = scheme && field(`${scheme}Port`);
+  let proxyUrl = null;
+  if (host && port && /^\d+$/.test(port)) {
+    const formattedHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+    proxyUrl = `http://${formattedHost}:${port}`;
+  }
+  const exceptionsBlock = text.match(/ExceptionsList\s*:\s*<array>\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+  const exceptions = [];
+  for (const match of exceptionsBlock.matchAll(/^\s*\d+\s*:\s*(\S+)/gm)) {
+    const entry = match[1].trim();
+    if (entry && entry !== '<local>') exceptions.push(entry);
+  }
+  return { proxyUrl, exceptions };
+}
+
+export function buildNpmPluginInstallEnv(env = process.env, systemExceptions = []) {
+  const out = {};
+  if (!env?.npm_config_noproxy && !env?.NPM_CONFIG_NOPROXY) {
+    const fromEnv = String(env?.NO_PROXY ?? env?.no_proxy ?? '')
+      .split(/[,\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const merged = [...new Set([...fromEnv, ...(Array.isArray(systemExceptions) ? systemExceptions : [])])];
+    if (merged.length > 0) out.npm_config_noproxy = merged.join(',');
+  }
+  if (!env?.npm_config_proxy && !env?.NPM_CONFIG_PROXY) {
+    const httpProxy = env?.HTTP_PROXY || env?.http_proxy;
+    if (httpProxy) out.npm_config_proxy = httpProxy;
+  }
+  if (!env?.npm_config_https_proxy && !env?.NPM_CONFIG_HTTPS_PROXY) {
+    const httpsProxy = env?.HTTPS_PROXY || env?.https_proxy;
+    if (httpsProxy) out.npm_config_https_proxy = httpsProxy;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function managedProxyFile(stateDir) {
+  return resolve(stateDir, 'vivic-setup', 'system-proxy.json');
+}
+
+function readManagedProxyFile(stateDir) {
+  try {
+    const data = JSON.parse(readFileSync(managedProxyFile(stateDir), 'utf8'));
+    return typeof data?.proxyUrl === 'string' && data.proxyUrl.trim() ? data.proxyUrl.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeManagedProxyFile(stateDir, proxyUrl) {
+  const filePath = managedProxyFile(stateDir);
+  mkdirSync(dirname(filePath), { recursive: true });
+  writeFileSync(filePath, `${JSON.stringify({ proxyUrl }, null, 2)}\n`, 'utf8');
+}
+
+function clearManagedProxyFile(stateDir) {
+  rmSync(managedProxyFile(stateDir), { force: true });
+}
+
+export function parseRawProxyUrlFromConfigText(text) {
+  if (typeof text !== 'string' || !text.trim()) return null;
+  const readUrl = (parsed) =>
+    typeof parsed?.proxy?.proxyUrl === 'string' && parsed.proxy.proxyUrl.trim()
+      ? parsed.proxy.proxyUrl.trim()
+      : null;
+  try {
+    return readUrl(JSON.parse(text));
+  } catch {
+    const cleaned = text
+      .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, (m) =>
+        m.startsWith('"') || m.startsWith("'") ? m : ''
+      )
+      .replace(/,\s*([}\]])/g, '$1');
+    try {
+      return readUrl(JSON.parse(cleaned));
+    } catch {
+      return null;
+    }
+  }
+}
+
+function readRawProxyUrlFromFile(configFilePath) {
+  try {
+    return parseRawProxyUrlFromConfigText(readFileSync(configFilePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+const OPENCLAW_REDACTED_MARKER = '__OPENCLAW_REDACTED__';
+
+export async function configureSystemProxy(options = {}) {
+  const ctx = normalizeContext(options);
+  const step = '配置系统代理';
+  if (ctx.platform !== 'darwin') return { ok: true, skipped: true, exceptions: [] };
+  if (ctx.dryRun) {
+    logDryRun(
+      ctx,
+      ['config', 'get', 'proxy', '--json'],
+      '若系统开了代理且 OpenClaw 尚未配置，会写入或更新 proxy.proxyUrl；关闭系统代理时清除之前自动写入的配置'
+    );
+    return { ok: true, dryRun: true, exceptions: [] };
+  }
+  if (ctx.env?.OPENCLAW_PROXY_URL?.trim()) return { ok: true, skipped: true, exceptions: [] };
+
+  const detected = ctx.getSystemProxy();
+  const proxyUrl = typeof detected === 'string' ? detected : detected?.proxyUrl ?? null;
+  const exceptions = Array.isArray(detected?.exceptions) ? detected.exceptions : [];
+
+  const managedUrl = await ctx.readManagedProxy();
+  if (!proxyUrl && !managedUrl) return { ok: true, skipped: true, exceptions };
+
+  const existing = await readConfigJson(ctx, step, 'proxy');
+  const currentObj = existing.found && existing.value && typeof existing.value === 'object' ? existing.value : null;
+  if (currentObj?.enabled === false) return { ok: true, skipped: true, exceptions };
+  const reportedUrl =
+    typeof currentObj?.proxyUrl === 'string' && currentObj.proxyUrl.trim() ? currentObj.proxyUrl.trim() : null;
+  // OpenClaw 2026.11.13+ 对 config get 返回的 proxy.proxyUrl 做脱敏（__OPENCLAW_REDACTED__），需要读本地配置原值比对
+  const rawUrl = reportedUrl === OPENCLAW_REDACTED_MARKER ? await ctx.readRawProxyUrl() : null;
+  const currentUrl = reportedUrl === OPENCLAW_REDACTED_MARKER ? (rawUrl ?? reportedUrl) : reportedUrl;
+  const isRedactedUnreadable = reportedUrl === OPENCLAW_REDACTED_MARKER && !rawUrl;
+  const isManaged = Boolean(managedUrl && currentUrl && currentUrl === managedUrl);
+
+  if (currentUrl && !isManaged) {
+    if (managedUrl && !isRedactedUnreadable) await ctx.clearManagedProxy();
+    return { ok: true, skipped: true, exceptions };
+  }
+
+  if (!proxyUrl) {
+    if (isManaged) {
+      await execOrThrow(ctx, {
+        step,
+        args: ['config', 'unset', 'proxy.proxyUrl'],
+        stdio: 'pipe',
+      });
+      await ctx.clearManagedProxy();
+      ctx.io.log(`未检测到系统代理，已清除之前自动写入的 OpenClaw 代理配置（${currentUrl}）。`);
+      return { ok: true, skipped: false, cleared: true, exceptions };
+    }
+    if (managedUrl) await ctx.clearManagedProxy();
+    return { ok: true, skipped: true, exceptions };
+  }
+
+  if (currentUrl === proxyUrl) {
+    return { ok: true, skipped: true, proxyUrl, exceptions };
+  }
+
+  await execOrThrow(ctx, {
+    step,
+    args: ['config', 'set', 'proxy.proxyUrl', proxyUrl],
+    stdio: 'pipe',
+  });
+  await ctx.writeManagedProxy(proxyUrl);
+  ctx.io.log(
+    isManaged
+      ? `系统代理已变更为 ${proxyUrl}，已更新 OpenClaw 代理配置。`
+      : `检测到系统代理 ${proxyUrl}，已写入 OpenClaw 配置，登录和后台服务都会通过它连网。`
+  );
+  return { ok: true, skipped: false, updated: isManaged, proxyUrl, exceptions };
+}
+
 export function formatCommand(bin, args = []) {
   return [bin, ...args].map(quoteArg).join(' ');
 }
@@ -177,7 +358,7 @@ export function createSpawnExec(env = process.env) {
     const spawnOpts = {
       encoding: 'utf8',
       stdio,
-      env: childEnv,
+      env: options.env ? { ...childEnv, ...options.env } : childEnv,
     };
     if (hasInput) spawnOpts.input = options.input;
     if (options.cwd) spawnOpts.cwd = options.cwd;
@@ -466,9 +647,13 @@ function normalizeContext(options = {}) {
       }
     });
   const stateDir = options.stateDir;
+  const configPath = options.configPath;
   const generateToken = options.generateToken ?? (() => randomBytes(32).toString('base64url'));
   const getTimeZone = options.getTimeZone ?? (() => Intl.DateTimeFormat().resolvedOptions().timeZone);
-  return {
+  const platform = options.platform ?? process.platform;
+  const getSystemProxy = options.getSystemProxy ?? (() => detectMacSystemProxy());
+  const systemProxyExceptions = Array.isArray(options.systemProxyExceptions) ? options.systemProxyExceptions : [];
+  const ctx = {
     env,
     bin,
     npmBin,
@@ -489,9 +674,22 @@ function normalizeContext(options = {}) {
     hasLegacyData,
     hasMigrateReceipts,
     stateDir,
+    configPath,
     generateToken,
     getTimeZone,
+    platform,
+    getSystemProxy,
+    systemProxyExceptions,
   };
+  ctx.readManagedProxy =
+    options.readManagedProxy ?? (async () => readManagedProxyFile(await resolveOpenClawStateDir(ctx)));
+  ctx.writeManagedProxy =
+    options.writeManagedProxy ?? (async (url) => writeManagedProxyFile(await resolveOpenClawStateDir(ctx), url));
+  ctx.clearManagedProxy =
+    options.clearManagedProxy ?? (async () => clearManagedProxyFile(await resolveOpenClawStateDir(ctx)));
+  ctx.readRawProxyUrl =
+    options.readRawProxyUrl ?? (async () => readRawProxyUrlFromFile(await resolveOpenClawConfigFile(ctx)));
+  return ctx;
 }
 
 function logDryRun(ctx, args, note = '', bin = ctx.bin) {
@@ -583,6 +781,29 @@ async function readConfigScalar(ctx, step, configPath) {
     }
   }
   return { found: true, value: trimmed };
+}
+
+async function resolveOpenClawConfigFile(ctx) {
+  if (ctx.configPath) return expandHome(ctx.configPath, ctx.homeDir);
+  const fromEnv = ctx.env?.OPENCLAW_CONFIG_PATH?.trim();
+  if (fromEnv) return expandHome(fromEnv, ctx.homeDir);
+
+  const result = await ctx.exec(ctx.bin, ['config', 'file'], { stdio: 'pipe' });
+  if (!result?.error && result?.status === 0) {
+    const trimmed = (result.stdout ?? '').trim();
+    if (trimmed) {
+      let configFilePath = trimmed.split(/\r?\n/)[0].trim();
+      if (configFilePath.startsWith('"') && configFilePath.endsWith('"')) {
+        try {
+          configFilePath = JSON.parse(configFilePath);
+        } catch {
+          // 保留原字符串
+        }
+      }
+      if (configFilePath) return expandHome(configFilePath, ctx.homeDir);
+    }
+  }
+  return resolve(await resolveOpenClawStateDir(ctx), 'openclaw.json');
 }
 
 async function resolveOpenClawStateDir(ctx) {
@@ -1241,7 +1462,12 @@ async function loginExtraServices(ctx, selectedIndex) {
       const already = installedIds?.has(service.pluginId) === true;
       if (!already) {
         const installArgs = ['plugins', 'install', `npm:${service.plugin}`];
-        const installResult = await ctx.exec(ctx.bin, installArgs, { stdio: 'inherit' });
+        const npmEnv = buildNpmPluginInstallEnv(ctx.env, ctx.systemProxyExceptions);
+        const installResult = await ctx.exec(
+          ctx.bin,
+          installArgs,
+          npmEnv ? { stdio: 'inherit', env: npmEnv } : { stdio: 'inherit' }
+        );
         if (installResult?.error || installResult?.status !== 0) {
           ctx.io.log(`${service.label} 没能装上扩展，先跳过这家。`);
           continue;
@@ -1309,7 +1535,12 @@ export async function stepRunOnboard(options = {}) {
       choice === OTHER_CHOICE
         ? FULL_LIST_ONBOARD_ARGS
         : ['onboard', '--auth-choice', MODEL_SERVICES[Number(choice) - 1].authChoice, '--skip-ui'];
-    const result = await ctx.exec(ctx.bin, args, { stdio: 'inherit' });
+    const npmEnv = buildNpmPluginInstallEnv(ctx.env, ctx.systemProxyExceptions);
+    const result = await ctx.exec(
+      ctx.bin,
+      args,
+      npmEnv ? { stdio: 'inherit', env: npmEnv } : { stdio: 'inherit' }
+    );
     if (result?.error || result?.status !== 0) {
       ctx.io.log('这家没有登录成功');
       const again = await askUntilValid(ctx, RETRY_ONBOARD_PROMPT, parseYesDefault);
@@ -1880,7 +2111,11 @@ export async function runSetup(options = {}) {
     if (versionRes?.bin) stepOptions.bin = versionRes.bin;
     await stepInstallPlugins(stepOptions);
     const preOnboardDefaults = await snapshotPreOnboardDefaults(stepOptions);
-    const onboardRes = await stepRunOnboard(stepOptions);
+    const proxyRes = await configureSystemProxy(stepOptions);
+    const onboardRes = await stepRunOnboard({
+      ...stepOptions,
+      systemProxyExceptions: proxyRes?.exceptions ?? [],
+    });
     const migrateRes = await stepMigrateLegacy(stepOptions);
     await stepApplyDefaults({ ...stepOptions, preOnboardDefaults });
     await stepConfigureTimezone(stepOptions);

@@ -32,6 +32,10 @@ import {
   stepRestartGateway,
   stepShowOwnerQr,
   withoutLocalBins,
+  detectMacSystemProxy,
+  buildNpmPluginInstallEnv,
+  parseRawProxyUrlFromConfigText,
+  configureSystemProxy,
 } from '../scripts/lib/setup-steps.mjs';
 
 function createIo() {
@@ -331,6 +335,8 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
       return '[QR-ART]';
     },
     getTimeZone: () => 'Asia/Shanghai',
+    getSystemProxy: () => null,
+    readManagedProxy: async () => null,
   });
 
   assert.equal(result.ok, true);
@@ -432,6 +438,8 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
       hasLegacyData: () => false,
       confirm: async () => '',
       renderQr: async () => '[QR-2]',
+      getSystemProxy: () => null,
+      readManagedProxy: async () => null,
     });
     assert.equal(calls2.some((c) => c.args[1] === 'patch'), false);
   }
@@ -1784,4 +1792,204 @@ test('withoutLocalBins drops node_modules/.bin entries so the wizard drives the 
   assert.equal(out.PATH, '/h/.vivic/node/bin:/usr/bin');
   assert.equal(out.HOME, '/h');
   assert.equal(env.PATH.includes('node_modules'), true);
+});
+
+test('detectMacSystemProxy parses scutil --proxy output and ExceptionsList safely', () => {
+  const both = `<dictionary> {
+  ExceptionsList : <array> {
+    0 : 127.0.0.1
+    1 : registry.npmjs.org
+    2 : <local>
+  }
+  HTTPEnable : 1
+  HTTPPort : 7897
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7898
+  HTTPSProxy : 127.0.0.1
+}`;
+  assert.deepEqual(detectMacSystemProxy(() => both), {
+    proxyUrl: 'http://127.0.0.1:7898',
+    exceptions: ['127.0.0.1', 'registry.npmjs.org'],
+  });
+
+  const httpOnly = '<dictionary> {\n  HTTPEnable : 1\n  HTTPPort : 7897\n  HTTPProxy : 127.0.0.1\n  HTTPSEnable : 0\n}';
+  assert.deepEqual(detectMacSystemProxy(() => httpOnly), { proxyUrl: 'http://127.0.0.1:7897', exceptions: [] });
+
+  const ipv6 = '<dictionary> {\n  HTTPSEnable : 1\n  HTTPSPort : 7897\n  HTTPSProxy : ::1\n}';
+  assert.deepEqual(detectMacSystemProxy(() => ipv6), { proxyUrl: 'http://[::1]:7897', exceptions: [] });
+
+  const none = '<dictionary> {\n  HTTPEnable : 0\n  HTTPSEnable : 0\n}';
+  assert.deepEqual(detectMacSystemProxy(() => none), { proxyUrl: null, exceptions: [] });
+});
+
+test('buildNpmPluginInstallEnv preserves bypass rules and pre-install npm proxies', () => {
+  assert.deepEqual(
+    buildNpmPluginInstallEnv({ NO_PROXY: 'localhost', HTTP_PROXY: 'http://127.0.0.1:7897' }, [
+      'localhost',
+      'registry.npmjs.org',
+    ]),
+    {
+      npm_config_noproxy: 'localhost,registry.npmjs.org',
+      npm_config_proxy: 'http://127.0.0.1:7897',
+    }
+  );
+  assert.equal(buildNpmPluginInstallEnv({}, []), undefined);
+  assert.equal(buildNpmPluginInstallEnv({ npm_config_noproxy: 'custom.local' }, ['registry.npmjs.org']), undefined);
+});
+
+test('configureSystemProxy manages wizard-written proxy.proxyUrl across install, port change, disable, and user override', async () => {
+  // 1. First install: writes proxy.proxyUrl and records receipt (even when terminal has https_proxy)
+  let savedReceipt = null;
+  {
+    const { logs, io } = createIo();
+    const env = { https_proxy: 'http://127.0.0.1:7897' };
+    const { calls, exec } = createFakeExec((_bin, args) => {
+      const key = args.join(' ');
+      if (key === 'config get proxy --json') return notFound('proxy');
+      if (key === 'config set proxy.proxyUrl http://127.0.0.1:7897') return ok();
+      throw new Error(`Unexpected: ${key}`);
+    });
+    const res = await configureSystemProxy({
+      platform: 'darwin',
+      env,
+      exec,
+      io,
+      getSystemProxy: () => ({ proxyUrl: 'http://127.0.0.1:7897', exceptions: ['registry.npmjs.org'] }),
+      readManagedProxy: async () => savedReceipt,
+      writeManagedProxy: async (url) => { savedReceipt = url; },
+      clearManagedProxy: async () => { savedReceipt = null; },
+    });
+    assert.equal(res.skipped, false);
+    assert.equal(res.proxyUrl, 'http://127.0.0.1:7897');
+    assert.deepEqual(res.exceptions, ['registry.npmjs.org']);
+    assert.equal(savedReceipt, 'http://127.0.0.1:7897');
+    assert.deepEqual(calls.map((c) => c.args.join(' ')), [
+      'config get proxy --json',
+      'config set proxy.proxyUrl http://127.0.0.1:7897',
+    ]);
+    assert.deepEqual(env, { https_proxy: 'http://127.0.0.1:7897' });
+    assert.ok(logs.some((l) => l.includes('http://127.0.0.1:7897')));
+  }
+
+  // 2. Re-run after system proxy port changed (7897 -> 7890) with OpenClaw 2026.11.13 redacted config get output
+  {
+    const { io } = createIo();
+    const { calls, exec } = createFakeExec((_bin, args) => {
+      const key = args.join(' ');
+      if (key === 'config get proxy --json') return ok('{"proxyUrl":"__OPENCLAW_REDACTED__"}');
+      if (key === 'config set proxy.proxyUrl http://127.0.0.1:7890') return ok();
+      throw new Error(`Unexpected: ${key}`);
+    });
+    const res = await configureSystemProxy({
+      platform: 'darwin',
+      env: {},
+      exec,
+      io,
+      getSystemProxy: () => ({ proxyUrl: 'http://127.0.0.1:7890', exceptions: [] }),
+      readManagedProxy: async () => savedReceipt,
+      writeManagedProxy: async (url) => { savedReceipt = url; },
+      clearManagedProxy: async () => { savedReceipt = null; },
+      readRawProxyUrl: async () => 'http://127.0.0.1:7897',
+    });
+    assert.equal(res.skipped, false);
+    assert.equal(res.updated, true);
+    assert.equal(savedReceipt, 'http://127.0.0.1:7890');
+    assert.deepEqual(calls.map((c) => c.args.join(' ')), [
+      'config get proxy --json',
+      'config set proxy.proxyUrl http://127.0.0.1:7890',
+    ]);
+  }
+
+  // 3. Re-run after system proxy turned off (still redacted by OpenClaw): unsets wizard-written proxy.proxyUrl and clears receipt
+  {
+    const { io } = createIo();
+    const { calls, exec } = createFakeExec((_bin, args) => {
+      const key = args.join(' ');
+      if (key === 'config get proxy --json') return ok('{"proxyUrl":"__OPENCLAW_REDACTED__"}');
+      if (key === 'config unset proxy.proxyUrl') return ok();
+      throw new Error(`Unexpected: ${key}`);
+    });
+    const res = await configureSystemProxy({
+      platform: 'darwin',
+      env: {},
+      exec,
+      io,
+      getSystemProxy: () => ({ proxyUrl: null, exceptions: [] }),
+      readManagedProxy: async () => savedReceipt,
+      writeManagedProxy: async (url) => { savedReceipt = url; },
+      clearManagedProxy: async () => { savedReceipt = null; },
+      readRawProxyUrl: async () => 'http://127.0.0.1:7890',
+    });
+    assert.equal(res.skipped, false);
+    assert.equal(res.cleared, true);
+    assert.equal(savedReceipt, null);
+    assert.deepEqual(calls.map((c) => c.args.join(' ')), [
+      'config get proxy --json',
+      'config unset proxy.proxyUrl',
+    ]);
+  }
+
+  // 4. Preserves user-configured proxy.proxyUrl (both plain and redacted) and proxy.enabled=false
+  for (const [existingJson, rawProxyUrl, expectCleared] of [
+    ['{"proxyUrl":"http://10.0.0.2:8080"}', null, true],
+    ['{"proxyUrl":"__OPENCLAW_REDACTED__"}', 'http://10.0.0.2:8080', true],
+    ['{"proxyUrl":"__OPENCLAW_REDACTED__"}', null, false],
+    ['{"enabled":false}', null, false],
+  ]) {
+    let receipt = 'http://127.0.0.1:7897';
+    const { io } = createIo();
+    const { calls, exec } = createFakeExec((_bin, args) => {
+      if (args.join(' ') === 'config get proxy --json') return ok(existingJson);
+      throw new Error(`Unexpected: ${args.join(' ')}`);
+    });
+    const res = await configureSystemProxy({
+      platform: 'darwin',
+      env: {},
+      exec,
+      io,
+      getSystemProxy: () => ({ proxyUrl: 'http://127.0.0.1:7890', exceptions: [] }),
+      readManagedProxy: async () => receipt,
+      writeManagedProxy: async (url) => { receipt = url; },
+      clearManagedProxy: async () => { receipt = null; },
+      readRawProxyUrl: async () => rawProxyUrl,
+    });
+    assert.equal(res.skipped, true);
+    assert.equal(calls.length, 1);
+    assert.equal(receipt === null, expectCleared);
+  }
+
+  // 5. Skips when OPENCLAW_PROXY_URL is set, on non-darwin, or in --dry-run (without calling getSystemProxy)
+  for (const opts of [
+    { platform: 'darwin', env: { OPENCLAW_PROXY_URL: 'http://10.0.0.2:8080' } },
+    { platform: 'linux', env: {} },
+    { platform: 'darwin', env: {}, dryRun: true },
+  ]) {
+    const { io } = createIo();
+    const { calls, exec } = createFakeExec(() => {
+      throw new Error('exec must not be called');
+    });
+    await configureSystemProxy({
+      ...opts,
+      exec,
+      io,
+      getSystemProxy: () => {
+        throw new Error('must not probe system proxy');
+      },
+      readManagedProxy: async () => {
+        throw new Error('must not read managed proxy');
+      },
+    });
+    assert.equal(calls.length, 0);
+  }
+});
+
+test('parseRawProxyUrlFromConfigText handles standard JSON and JSON5 comments/trailing commas', () => {
+  assert.equal(parseRawProxyUrlFromConfigText('{"proxy":{"proxyUrl":"http://127.0.0.1:7897"}}'), 'http://127.0.0.1:7897');
+  assert.equal(
+    parseRawProxyUrlFromConfigText('{\n  // user comment\n  "proxy": { "proxyUrl": "http://127.0.0.1:7890", },\n}'),
+    'http://127.0.0.1:7890'
+  );
+  assert.equal(parseRawProxyUrlFromConfigText('{"proxy":{}}'), null);
+  assert.equal(parseRawProxyUrlFromConfigText('not json'), null);
 });
