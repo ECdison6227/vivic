@@ -1412,15 +1412,26 @@ test('stepRunOnboard makes the chosen service the primary model, keeps it if alr
       assert.equal(inline.calls.some((call) => ['onboard', 'patch', 'unset'].some((a) => call.args.includes(a))), false);
     }
     // Grok: a key under models.providers.xai or the xAI tools key also blocks before logging in.
-    for (const opts of [
-      { providers: { xAI: { apiKey: 'k' } } },
-      { webSearchKey: 'k' },
-      { providers: { xai: { baseUrl: 'https://api.x.ai/v1', models: [{ id: 'grok-4.7', baseUrl: 'https://proxy.example' }] } } },
+    // The hint names only the offending fields, so other model settings are not removed with them.
+    for (const [opts, unset] of [
+      [{ providers: { xAI: { apiKey: 'k' } } }, 'config unset models.providers.xAI.apiKey 删掉'],
+      [{ webSearchKey: 'k' }, 'config unset plugins.entries.xai.config.webSearch.apiKey 删掉'],
+      [
+        {
+          providers: {
+            xai: {
+              baseUrl: 'https://api.x.ai/v1',
+              models: [{ id: 'grok-4', contextWindow: 1 }, { id: 'grok-4.7', baseUrl: 'https://proxy.example' }],
+            },
+          },
+        },
+        'config unset models.providers.xai.models[1].baseUrl 删掉',
+      ],
     ]) {
       const grok = createModelExec(opts);
       await assert.rejects(
         () => stepRunOnboard({ exec: grok.exec, io, confirm: scriptedConfirm(['4', '']).confirm }),
-        (err) => err instanceof SetupStepError && err.rawOutput.includes('xAI') && err.hint.includes('config unset')
+        (err) => err instanceof SetupStepError && err.rawOutput.includes('xAI') && err.hint.includes(unset)
       );
       assert.equal(grok.calls.some((call) => ['onboard', 'patch', 'login'].some((a) => call.args.includes(a))), false);
     }
@@ -1448,7 +1459,7 @@ test('stepRunOnboard makes the chosen service the primary model, keeps it if alr
       const res = await stepRunOnboard({ exec: backup.exec, io, confirm: scriptedConfirm(['0', '3,4']).confirm });
       assert.deepEqual(res.extra, ['deepseek']);
       assert.equal(backup.calls.some((call) => call.args[2] === 'login' && call.args.includes('xai')), false);
-      assert.ok(logs.some((line) => line.includes('config unset models.providers.xai') && line.includes('先跳过这家')));
+      assert.ok(logs.some((line) => line.includes('config unset models.providers.xai.headers、openclaw config unset models.providers.xai.baseUrl 删掉') && line.includes('先跳过这家')));
     }
     // Grok member plus an xAI pay-as-you-go account: keep only the member login.
     {

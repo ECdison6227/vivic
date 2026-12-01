@@ -1078,27 +1078,28 @@ async function findConfiguredApiKey(ctx, step, service) {
   if (!provider) return null;
   const providers = (await readConfigJson(ctx, step, 'models.providers')).value;
   if (providers && typeof providers === 'object') {
-    const name = Object.keys(providers).find((k) => {
-      if (k.trim().toLowerCase() !== provider) return false;
-      const entry = providers[k];
-      if (service.officialBaseUrls) return hasCustomConnection(entry, service.officialBaseUrls);
-      return hasConfiguredKey(entry?.apiKey);
-    });
-    if (name) {
-      const keyPath = service.officialBaseUrls ? `models.providers.${name}` : `models.providers.${name}.apiKey`;
-      return { keyPath, readPath: 'models.providers' };
+    for (const name of Object.keys(providers)) {
+      if (name.trim().toLowerCase() !== provider) continue;
+      const entry = providers[name];
+      const prefix = `models.providers.${name}`;
+      if (service.officialBaseUrls) {
+        const paths = customConnectionPaths(entry, service.officialBaseUrls, prefix);
+        if (paths.length > 0) return { keyPaths: paths, readPath: 'models.providers' };
+      } else if (hasConfiguredKey(entry?.apiKey)) {
+        return { keyPaths: [`${prefix}.apiKey`], readPath: 'models.providers' };
+      }
     }
   }
   for (const keyPath of service.extraKeyPaths ?? []) {
     const res = await readConfigJson(ctx, step, keyPath);
-    if (res.found && hasConfiguredKey(res.value)) return { keyPath, readPath: keyPath };
+    if (res.found && hasConfiguredKey(res.value)) return { keyPaths: [keyPath], readPath: keyPath };
   }
   return null;
 }
 
-function apiKeyRemovalHint(service, keyPath) {
-  const shownPath = /\s/.test(keyPath) ? `'${keyPath}'` : keyPath;
-  return `不需要它就运行 openclaw config unset ${shownPath} 删掉，再重新运行安装向导`;
+function apiKeyRemovalHint(service, keyPaths) {
+  const commands = keyPaths.map((p) => `openclaw config unset ${/\s/.test(p) ? `'${p}'` : p}`);
+  return `不需要它就运行 ${commands.join('、')} 删掉，再重新运行安装向导`;
 }
 
 async function rejectConfiguredApiKey(ctx, step, service) {
@@ -1107,16 +1108,17 @@ async function rejectConfiguredApiKey(ctx, step, service) {
   throw new SetupStepError({
     step,
     command: formatCommand(ctx.bin, ['config', 'get', found.readPath, '--json']),
-    rawOutput: `配置里直接填了 ${service.vendor} 按量付费的密钥或连接（${found.keyPath}）`,
+    rawOutput: `配置里直接填了 ${service.vendor} 按量付费的密钥或连接（${found.keyPaths.join('、')}）`,
     hint:
       `你选了${service.label}，但配置里还直接填着 ${service.vendor} 按量付费的密钥或连接，登录会员会改掉它或继续用它扣费，所以这一步还没登录、原来的设置也没动。` +
-      `${apiKeyRemovalHint(service, found.keyPath)}；想继续按量付费，第 4 步选别的方式。`,
+      `${apiKeyRemovalHint(service, found.keyPaths)}；想继续按量付费，第 4 步选别的方式。`,
   });
 }
 
-// 提供方这一项和它下面每个模型，都看有没有自带凭据或非官方地址；认证方式 provider-default 是 OpenClaw 默认，不算。
-function hasCustomConnection(entry, officialBaseUrls) {
-  if (!entry || typeof entry !== 'object') return false;
+// 提供方这一项和它下面每个模型，列出自带凭据或非官方地址的具体字段；认证方式 provider-default 是 OpenClaw 默认，不算。
+// 只提示删这些字段，别的模型设置（上下文长度等）不动。
+function customConnectionPaths(entry, officialBaseUrls, prefix) {
+  if (!entry || typeof entry !== 'object') return [];
   const filled = (value) =>
     value && typeof value === 'object' ? Object.keys(value).length > 0 : hasConfiguredKey(value);
   const customAuth = (auth) => {
@@ -1124,14 +1126,19 @@ function hasCustomConnection(entry, officialBaseUrls) {
     const { mode, ...rest } = auth;
     return (mode !== undefined && mode !== 'provider-default') || Object.values(rest).some(filled);
   };
-  const custom = (item) => {
-    if (!item || typeof item !== 'object') return false;
-    if ([item.apiKey, item.authHeader, item.headers, item.request?.headers].some(filled)) return true;
-    if (customAuth(item.request?.auth)) return true;
+  const fieldsOf = (item, at) => {
+    if (!item || typeof item !== 'object') return [];
+    const out = [];
+    for (const key of ['apiKey', 'authHeader', 'headers']) if (filled(item[key])) out.push(`${at}.${key}`);
+    if (filled(item.request?.headers)) out.push(`${at}.request.headers`);
+    if (customAuth(item.request?.auth)) out.push(`${at}.request.auth`);
     const baseUrl = typeof item.baseUrl === 'string' ? item.baseUrl.trim().replace(/\/+$/, '') : '';
-    return baseUrl !== '' && !officialBaseUrls.includes(baseUrl);
+    if (baseUrl !== '' && !officialBaseUrls.includes(baseUrl)) out.push(`${at}.baseUrl`);
+    return out;
   };
-  return custom(entry) || (Array.isArray(entry.models) && entry.models.some(custom));
+  const paths = fieldsOf(entry, prefix);
+  if (Array.isArray(entry.models)) entry.models.forEach((m, i) => paths.push(...fieldsOf(m, `${prefix}.models[${i}]`)));
+  return paths;
 }
 
 function hasConfiguredKey(value) {
@@ -1245,8 +1252,8 @@ async function loginExtraServices(ctx, selectedIndex) {
     const keyFound = await findConfiguredApiKey(ctx, '第 4/11 步：登录备用模型服务', service);
     if (keyFound) {
       ctx.io.log(
-        `配置里直接填着 ${service.vendor} 按量付费的密钥或连接（${keyFound.keyPath}），登录${service.label}会改掉它，先跳过这家。` +
-          apiKeyRemovalHint(service, keyFound.keyPath) +
+        `配置里直接填着 ${service.vendor} 按量付费的密钥或连接（${keyFound.keyPaths.join('、')}），登录${service.label}会改掉它，先跳过这家。` +
+          apiKeyRemovalHint(service, keyFound.keyPaths) +
           '。'
       );
       continue;
