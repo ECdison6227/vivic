@@ -8,10 +8,9 @@ set -euo pipefail
 MARKER=".vivic-oneline-install"
 
 main() {
-  local repo="ECdison6227/vivic"
-  local branch="main"
   local target="${VIVIC_DIR:-$HOME/Vivic}"
-  local url="https://codeload.github.com/${repo}/tar.gz/refs/heads/${branch}"
+  # 代码包由 scripts/publish-install.sh 从 main 打包放到服务器（GitHub 的打包下载不稳定）。
+  local url="https://vivic.edsionc.top/download/vivic.tar.gz"
 
   case "$(uname -s)" in
     Darwin|Linux) ;;

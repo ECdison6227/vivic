@@ -31,7 +31,8 @@
 
 | 脚本 | 用途 |
 | --- | --- |
-| `bootstrap.sh` | 一行命令安装：下载代码包到 `~/Vivic`（整目录替换，重跑即更新）再运行 `install.sh`；改了要同步到服务器 `/var/www/vivic-host/install/install.sh` |
+| `bootstrap.sh` | 一行命令安装：下载代码包到 `~/Vivic`（整目录替换，重跑即更新）再运行 `install.sh`；代码包来自你的服务器 |
+| `publish-install.sh` | 合并进 main 后运行：把 main 打成代码包、连同 `bootstrap.sh` 一起传到服务器（`/download/vivic.tar.gz` 和 `/install`） |
 | `pair.mjs` | 给已装好的网关再出一个普通权限的手机配对码 |
 | `check-licensed-assets.mjs` | 扫插件、大屏源码和发布目录，拦住禁用字体和指定指纹的素材 |
 | `check-display-dist.mjs` | 大屏构建结果必须和 `plugins/space/space/` 逐文件一致，不一致时打印同步命令 |
