@@ -94,6 +94,6 @@
 ## 和口头目标不一致的地方
 
 - 口头：底座不改 OpenClaw，我们的东西全是插件。代码符合。五个插件都用 `definePluginEntry`，见各插件的 `index.js`。
-- 口头：不接 Claude，用用户自己的 ChatGPT、Kimi Code、DeepSeek 等。代码符合：第 4 步菜单是 ChatGPT 会员、Kimi 会员（Kimi Code 密钥）、DeepSeek，第 4 项「其他」打开 OpenClaw 原生的完整列表（里面有 Anthropic，属 OpenClaw 自带，向导不推荐）。备用按 OpenAI、Kimi、DeepSeek、xAI 补（`MODEL_SERVICES`、`FALLBACK_MODEL_BY_PROVIDER`）。
+- 口头：不接 Claude，用用户自己的 ChatGPT、Kimi Code、DeepSeek 等。代码符合：第 4 步菜单是 ChatGPT 会员、Kimi 会员（Kimi Code 密钥）、DeepSeek、Grok 会员（SuperGrok 网页登录），第 5 项「其他」打开 OpenClaw 原生的完整列表（里面有 Anthropic，属 OpenClaw 自带，向导不推荐）。备用按 OpenAI、Kimi、DeepSeek、xAI 补（`MODEL_SERVICES`、`FALLBACK_MODEL_BY_PROVIDER`）。
 - 口头：电视先做安卓安装包，网页大屏暂缓。代码里网页大屏已发布，电视安装包没有。
 - 口头：有安卓手机 App。代码符合：协议和网关在本仓库，App 在私有仓库 `vivic-android`。

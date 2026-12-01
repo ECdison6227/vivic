@@ -1158,6 +1158,9 @@ function createModelExec({
     if (args.slice(0, 6).join(' ') === 'models auth list --provider openai --json') {
       return ok(JSON.stringify({ provider: 'openai', profiles: openaiProfiles }));
     }
+    if (args.slice(0, 6).join(' ') === 'models auth list --provider xai --json') {
+      return ok(JSON.stringify({ provider: 'xai', profiles: [{ id: 'xai:default', type: 'oauth' }] }));
+    }
     if (args.slice(0, 6).join(' ') === 'models auth order set --provider openai') {
       if (!ignoreOrder) order = args.slice(6).filter((arg, i, all) => arg !== '--agent' && all[i - 1] !== '--agent');
       return ok();
@@ -1210,7 +1213,7 @@ function scriptedConfirm(answers) {
   };
 }
 
-test('stepRunOnboard defaults to ChatGPT, keeps the current model on 0, and opens the full list on 4', async () => {
+test('stepRunOnboard defaults to ChatGPT, keeps the current model on 0, and opens the full list on 5', async () => {
   const { io, logs } = createIo();
 
   {
@@ -1249,7 +1252,21 @@ test('stepRunOnboard defaults to ChatGPT, keeps the current model on 0, and open
     assert.match(asked.prompts[1], /1\. ChatGPT 会员/);
     assert.match(asked.prompts[1], /2\. Kimi 会员/);
     assert.match(asked.prompts[1], /3\. DeepSeek/);
+    assert.match(asked.prompts[1], /4\. Grok 会员/);
     assert.match(asked.prompts[1], /直接回车跳过/);
+  }
+
+  {
+    const { calls, exec } = createModelExec();
+    const asked = scriptedConfirm(['5', '']);
+    await stepRunOnboard({ exec, io, confirm: asked.confirm });
+    assert.deepEqual(
+      calls.filter((call) => call.args[0] === 'onboard').map((call) => [call.args, call.stdio]),
+      [[['onboard'], 'inherit']]
+    );
+    assert.match(asked.prompts[0], /4\. Grok 会员（SuperGrok）/);
+    assert.match(asked.prompts[0], /5\. 其他（打开 OpenClaw 完整列表）/);
+    assert.match(asked.prompts[1], /1\. ChatGPT 会员/);
   }
 
   {
@@ -1257,10 +1274,18 @@ test('stepRunOnboard defaults to ChatGPT, keeps the current model on 0, and open
     const asked = scriptedConfirm(['4', '']);
     await stepRunOnboard({ exec, io, confirm: asked.confirm });
     assert.deepEqual(
-      calls.filter((call) => call.args[0] === 'onboard').map((call) => [call.args, call.stdio]),
-      [[['onboard'], 'inherit']]
+      calls.filter((call) => call.args[0] === 'onboard').map((call) => call.args),
+      [['onboard', '--auth-choice', 'xai-oauth']]
     );
-    assert.match(asked.prompts[1], /1\. ChatGPT 会员/);
+    const patch = calls.find((call) => call.args.join(' ') === 'config patch --stdin');
+    assert.equal(JSON.parse(patch.input).agents.defaults.model.primary, 'xai/grok-4.7');
+  }
+
+  {
+    const { exec } = createModelExec();
+    const asked = scriptedConfirm(['6', '5', '']);
+    await stepRunOnboard({ exec, io, confirm: asked.confirm });
+    assert.equal(asked.prompts.length, 3);
   }
 });
 
@@ -1513,7 +1538,7 @@ test('stepRunOnboard installs a missing provider plugin before a backup login, s
       failInstall: new Set(['npm:@openclaw/kimi-provider']),
       failLogin: new Set(['deepseek']),
     });
-    const asked = scriptedConfirm(['4', '2，3']);
+    const asked = scriptedConfirm(['5', '2，3']);
     const res = await stepRunOnboard({ exec, io, confirm: asked.confirm });
     assert.equal(res.ok, true);
     assert.deepEqual(res.extra, []);

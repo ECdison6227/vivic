@@ -16,6 +16,7 @@ export const MODEL_SERVICES = [
     label: 'ChatGPT 会员',
     authChoice: 'openai-device-code',
     subscriptionProvider: 'openai',
+    vendor: 'OpenAI',
     loginArgs: ['models', 'auth', 'login', '--provider', 'openai', '--method', 'device-code'],
     fallbackModel: 'openai/gpt-6.2-astra',
   },
@@ -37,7 +38,18 @@ export const MODEL_SERVICES = [
     loginArgs: ['models', 'auth', 'login', '--provider', 'deepseek', '--method', 'api-key'],
     fallbackModel: 'deepseek/deepseek-v4-pro',
   },
+  {
+    id: 'xai',
+    label: 'Grok 会员（SuperGrok）',
+    authChoice: 'xai-oauth',
+    subscriptionProvider: 'xai',
+    vendor: 'xAI',
+    loginArgs: ['models', 'auth', 'login', '--provider', 'xai', '--method', 'oauth'],
+    fallbackModel: 'xai/grok-4.7',
+  },
 ];
+// 菜单最后一项：打开 OpenClaw 原版的完整列表。
+const OTHER_CHOICE = String(MODEL_SERVICES.length + 1);
 export const PLUGIN_DIRS = [
   'plugins/space',
   'plugins/voice',
@@ -59,10 +71,9 @@ export const DEFAULT_OPENAI_MODELS = {
   subagents: 'openai/gpt-6.2-sol',
   utility: 'openai/gpt-6-luna',
 };
-export const FALLBACK_MODEL_BY_PROVIDER = {
-  ...Object.fromEntries(MODEL_SERVICES.map((service) => [service.id, service.fallbackModel])),
-  xai: 'xai/grok-4.7',
-};
+export const FALLBACK_MODEL_BY_PROVIDER = Object.fromEntries(
+  MODEL_SERVICES.map((service) => [service.id, service.fallbackModel])
+);
 export const PLUGIN_CAPABILITIES = {
   'vivic-space': '大屏面板：在电视/大屏浏览器显示卡片，提供卡片和大屏配对工具',
   'vivic-voice': '语音：提供实时语音对话',
@@ -953,7 +964,7 @@ function buildModelServicePrompt(primary) {
   MODEL_SERVICES.forEach((service, index) => {
     lines.push(`${index + 1}. ${service.label}`);
   });
-  lines.push('4. 其他（打开 OpenClaw 完整列表）');
+  lines.push(`${OTHER_CHOICE}. 其他（打开 OpenClaw 完整列表）`);
   if (primary) {
     lines.push(`0. 保持现在的设置（主模型 ${primary}）`);
     lines.push('直接回车保持现在的设置。请输入编号：');
@@ -966,7 +977,8 @@ function buildModelServicePrompt(primary) {
 function parseModelChoice(text, hasPrimary) {
   const trimmed = String(text ?? '').trim();
   if (trimmed === '') return hasPrimary ? '0' : '1';
-  if (trimmed === '1' || trimmed === '2' || trimmed === '3' || trimmed === '4') return trimmed;
+  const max = MODEL_SERVICES.length + 1;
+  if (/^[1-9]\d*$/.test(trimmed) && Number(trimmed) <= max) return trimmed;
   if (trimmed === '0' && hasPrimary) return '0';
   return null;
 }
@@ -1066,9 +1078,9 @@ async function rejectConfiguredApiKey(ctx, step, service) {
   throw new SetupStepError({
     step,
     command: formatCommand(ctx.bin, ['config', 'get', 'models.providers', '--json']),
-    rawOutput: `配置里直接填了 OpenAI 按量付费的密钥（${keyPath}）`,
+    rawOutput: `配置里直接填了 ${service.vendor} 按量付费的密钥（${keyPath}）`,
     hint:
-      `你选了${service.label}，但配置里还直接填着 OpenAI 按量付费的密钥，登录会员后对话仍会用它扣费，所以这一步还没登录、原来的设置也没动。` +
+      `你选了${service.label}，但配置里还直接填着 ${service.vendor} 按量付费的密钥，登录会员后对话仍会用它扣费，所以这一步还没登录、原来的设置也没动。` +
       `不需要它就运行 openclaw config unset ${shownPath} 删掉，再重新运行安装向导；想继续按量付费，第 4 步选别的方式。`,
   });
 }
@@ -1078,8 +1090,8 @@ function hasConfiguredKey(value) {
   return value !== undefined && value !== null && value !== false;
 }
 
-// ChatGPT 会员和 OpenAI 按量密钥都记在 openai 名下，OpenClaw 会让已有对话继续用它记住的那把密钥。
-// 选了会员就把这个助手的 OpenAI 账户限定为会员登录：不在顺序里的账户，对话里记住的也会被放弃。
+// 会员登录和同一家的按量密钥记在同一个提供方名下（ChatGPT 会员与 OpenAI 密钥、Grok 会员与 xAI 密钥），
+// OpenClaw 会让已有对话继续用它记住的那把密钥。选了会员就把这个助手在这家的账户限定为会员登录：不在顺序里的账户，对话里记住的也会被放弃。
 async function useSubscriptionOnly(ctx, step, service, agentId, failedAt) {
   const provider = service.subscriptionProvider;
   if (!provider) return;
@@ -1101,7 +1113,7 @@ async function useSubscriptionOnly(ctx, step, service, agentId, failedAt) {
     throw failedAt(`保存后读回的账户顺序：${Array.isArray(order) ? order.join('、') : '未设置'}`, getArgs);
   }
   ctx.io.log(
-    `OpenAI 现在只用${service.label}登录，不再自动用按量付费的密钥（${others.join('、')}）。` +
+    `${service.vendor} 现在只用${service.label}登录，不再自动用按量付费的密钥（${others.join('、')}）。` +
       `想恢复，运行 openclaw models auth order clear --provider ${provider}${agentId ? ` --agent ${agentId}` : ''}。`
   );
   // 对话里用 /model …@账户 手动选定的账户不受账户顺序影响，OpenClaw 也没有命令能从外面清掉，只能在那个对话里改。
@@ -1227,9 +1239,9 @@ export async function stepRunOnboard(options = {}) {
       return { ok: true, serviceIndex: -1, kept: true, extra };
     }
 
-    if (choice !== '4') await rejectConfiguredApiKey(ctx, step, MODEL_SERVICES[Number(choice) - 1]);
+    if (choice !== OTHER_CHOICE) await rejectConfiguredApiKey(ctx, step, MODEL_SERVICES[Number(choice) - 1]);
     const args =
-      choice === '4'
+      choice === OTHER_CHOICE
         ? ['onboard']
         : ['onboard', '--auth-choice', MODEL_SERVICES[Number(choice) - 1].authChoice];
     const result = await ctx.exec(ctx.bin, args, { stdio: 'inherit' });
@@ -1246,7 +1258,7 @@ export async function stepRunOnboard(options = {}) {
       }
       continue;
     }
-    selectedIndex = choice === '4' ? -1 : Number(choice) - 1;
+    selectedIndex = choice === OTHER_CHOICE ? -1 : Number(choice) - 1;
     if (selectedIndex >= 0) await usePrimaryFrom(ctx, step, MODEL_SERVICES[selectedIndex]);
     break;
   }
