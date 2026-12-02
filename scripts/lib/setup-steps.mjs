@@ -67,9 +67,9 @@ export const MODEL_SERVICES = [
 const OTHER_CHOICE = String(MODEL_SERVICES.length + 1);
 // 新版 onboard 默认先检测电脑上已有的 AI，检测 Codex 出错时会一直停着；经典版直接给完整列表。
 // 第 4 步只借 OpenClaw 原版设置来登录模型，登录完就回到 Vivic 向导：
-// --skip-ui 不打开它自己的聊天界面；聊天频道、搜索、技能、钩子这几段也跳过，
+// --skip-ui 不打开它自己的聊天界面；聊天频道、搜索、技能这几段也跳过（钩子不跳：跳过会连默认的会话记忆一起关掉），
 // 否则登录成功后会接着弹频道设置，用户一取消，原版设置整体算失败，向导就误报“没有登录成功”。
-const ONBOARD_LOGIN_SKIPS = ['--skip-ui', '--skip-channels', '--skip-search', '--skip-skills', '--skip-hooks'];
+const ONBOARD_LOGIN_SKIPS = ['--skip-ui', '--skip-channels', '--skip-search', '--skip-skills'];
 const FULL_LIST_ONBOARD_ARGS = ['onboard', '--classic', ...ONBOARD_LOGIN_SKIPS];
 function onboardLoginArgs(service) {
   return ['onboard', '--auth-choice', service.authChoice, ...ONBOARD_LOGIN_SKIPS];
@@ -2017,7 +2017,7 @@ export async function stepRestartGateway(options = {}) {
   if (!installed && !options.stoppedGateway) {
     // 在终端里运行的网关会自动按新设置重启，不另装后台服务，免得两个网关抢端口
     let running = isGatewayRuntimeRunning(statusData);
-    if (!running && (await installGatewayService(ctx, statusArgs))) {
+    if (!running && (await canAutoInstallGateway(ctx, step, statusData)) && (await installGatewayService(ctx, statusArgs))) {
       ctx.io.log('已把 OpenClaw 网关装成后台服务并启动，以后开机会自动运行。');
       return { ok: true, restarted: true, serviceInstalled: true };
     }
@@ -2054,7 +2054,31 @@ export async function stepRestartGateway(options = {}) {
   return { ok: true, restarted: true, serviceInstalled: true };
 }
 
-// 网关还没装成后台服务又没在运行：直接装上并启动（安装命令自带启动），等它能连上。
+// 只有确定是全新电脑才自动装：系统里还没有服务文件（停掉的旧服务保留原来的定义和端口），
+// 且网关密码、令牌、代理不是只放在当前终端里——后台服务读不到这些，装上也起不来或连不上模型。
+const TERMINAL_ONLY_AUTH_ENV = ['OPENCLAW_GATEWAY_PASSWORD', 'OPENCLAW_GATEWAY_TOKEN'];
+const TERMINAL_ONLY_PROXY_ENV = ['OPENCLAW_PROXY_URL', 'HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY'];
+async function canAutoInstallGateway(ctx, step, statusData) {
+  if (statusData?.service?.runtime?.missingUnit !== true) return false;
+  const env = ctx.env ?? {};
+  const isSet = (name) => Boolean(env[name]?.trim?.() || env[name.toLowerCase()]?.trim?.());
+  const terminalOnly = TERMINAL_ONLY_AUTH_ENV.filter(isSet);
+  const proxyEnv = TERMINAL_ONLY_PROXY_ENV.filter(isSet);
+  if (proxyEnv.length > 0) {
+    // 配置里已经写了代理（比如第 3 步按系统代理写入的），后台服务照样能联网
+    const proxy = await readConfigJson(ctx, step, 'proxy');
+    const value = proxy.found && proxy.value && typeof proxy.value === 'object' ? proxy.value : null;
+    const configured = value?.enabled !== false && typeof value?.proxyUrl === 'string' && value.proxyUrl.trim();
+    if (!configured) terminalOnly.push(...proxyEnv);
+  }
+  if (terminalOnly.length > 0) {
+    ctx.io.log(`当前终端里设了 ${terminalOnly.join('、')}，后台服务读不到，所以不自动安装网关服务。`);
+    return false;
+  }
+  return true;
+}
+
+// 网关还没装成后台服务又没在运行：直接装上并启动（安装命令自带启动），等本机能连上它。
 // 装不上或一直连不上就返回 false，退回让用户手动启动。
 const GATEWAY_INSTALL_CHECKS = 15;
 async function installGatewayService(ctx, statusArgs) {
@@ -2067,7 +2091,8 @@ async function installGatewayService(ctx, statusArgs) {
   for (let check = 0; check < GATEWAY_INSTALL_CHECKS; check++) {
     const recheck = await ctx.exec(ctx.bin, statusArgs, { stdio: 'pipe' });
     try {
-      if (isGatewayRuntimeRunning(JSON.parse((recheck?.stdout ?? '').trim()))) return true;
+      // 进程起来不等于能用：要本机真连上，第 11 步才读得到设备列表和证书
+      if (JSON.parse((recheck?.stdout ?? '').trim())?.rpc?.ok === true) return true;
     } catch {
       // 还没就绪，接着等
     }
