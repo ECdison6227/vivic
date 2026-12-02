@@ -968,6 +968,8 @@ test('stepRestartGateway installs the gateway service itself only on a fresh com
   const STOPPED_UNIT = '{"service":{"loaded":false,"runtime":{"status":"stopped"}}}\n';
   const READY = '{"service":{"loaded":true,"runtime":{"status":"running"}},"rpc":{"ok":true}}\n';
   const PROCESS_ONLY = '{"service":{"loaded":true,"runtime":{"status":"running"}},"rpc":{"ok":false}}\n';
+  const sources = (config = {}, dotEnvKeys = []) => async () => ({ config, dotEnvKeys });
+  const readServiceEnvSources = sources();
 
   // 全新电脑：自动装成后台服务，等本机真连上才继续，不让用户另开窗口
   {
@@ -982,7 +984,7 @@ test('stepRestartGateway installs the gateway service itself only on a fresh com
       throw new Error(`Unexpected: ${cmd}`);
     });
     let asked = false;
-    const res = await stepRestartGateway({ exec, io, env: {}, bin: 'openclaw', sleep: noSleep, confirm: async () => { asked = true; return ''; } });
+    const res = await stepRestartGateway({ exec, io, env: {}, bin: 'openclaw', sleep: noSleep, readServiceEnvSources, confirm: async () => { asked = true; return ''; } });
     assert.equal(asked, false);
     assert.equal(res.serviceInstalled, true);
     assert.deepEqual(calls.map((c) => c.args.join(' ')), [
@@ -999,27 +1001,49 @@ test('stepRestartGateway installs the gateway service itself only on a fresh com
     const { calls, exec } = createFakeExec((_bin, args) => {
       const cmd = args.join(' ');
       if (cmd === 'gateway status --json') return ok(++statusCalls === 1 ? FRESH : READY);
-      if (cmd === 'config get proxy --json') return ok('{"proxyUrl":"http://127.0.0.1:7897"}\n');
       if (cmd === 'gateway install') return ok('');
       throw new Error(`Unexpected: ${cmd}`);
     });
-    const res = await stepRestartGateway({ exec, io, env: { https_proxy: 'http://127.0.0.1:7897' }, bin: 'openclaw', sleep: noSleep, confirm: async () => '' });
+    const res = await stepRestartGateway({ exec, io, env: { https_proxy: 'http://127.0.0.1:7897' }, bin: 'openclaw', sleep: noSleep, readServiceEnvSources: sources({ proxy: { proxyUrl: 'http://127.0.0.1:7897' } }), confirm: async () => '' });
+    assert.equal(res.serviceInstalled, true);
+    assert.ok(calls.some((c) => c.args.join(' ') === 'gateway install'));
+  }
+
+  // 配置引用的变量写在配置 env 段或状态目录 .env 里：后台读得到，照样自动装
+  for (const [config, dotEnvKeys] of [
+    [{ env: { vars: { MY_GATEWAY_PASSWORD: 'x' } }, gateway: { auth: { password: '${MY_GATEWAY_PASSWORD}' } } }, []],
+    [{ gateway: { auth: { token: { source: 'env', provider: 'default', id: 'MY_TOKEN' } } } }, ['MY_TOKEN']],
+    [{ gateway: { auth: { password: '${MY_GATEWAY_PASSWORD:-fallback}' } } }, []],
+  ]) {
+    let statusCalls = 0;
+    const { calls, exec } = createFakeExec((_bin, args) => {
+      const cmd = args.join(' ');
+      if (cmd === 'gateway status --json') return ok(++statusCalls === 1 ? FRESH : READY);
+      if (cmd === 'gateway install') return ok('');
+      throw new Error(`Unexpected: ${cmd}`);
+    });
+    const res = await stepRestartGateway({ exec, io, env: {}, bin: 'openclaw', sleep: noSleep, readServiceEnvSources: sources(config, dotEnvKeys), confirm: async () => '' });
     assert.equal(res.serviceInstalled, true);
     assert.ok(calls.some((c) => c.args.join(' ') === 'gateway install'));
   }
 
   // 不自动装：已有停掉的服务定义、网关密码只在终端里、代理只在终端里——退回请用户在终端启动
-  for (const [status, env, proxyConfig] of [
-    [STOPPED_UNIT, {}, null],
-    [FRESH, { OPENCLAW_GATEWAY_PASSWORD: 'secret' }, null],
-    [FRESH, { HTTPS_PROXY: 'http://10.0.0.1:3128' }, ''],
+  // 网关密码、令牌或代理引用了只在终端里设的变量、配置文件读不懂
+  for (const [status, env, config] of [
+    [STOPPED_UNIT, {}, {}],
+    [FRESH, { OPENCLAW_GATEWAY_PASSWORD: 'secret' }, {}],
+    [FRESH, { HTTPS_PROXY: 'http://10.0.0.1:3128' }, {}],
+    [FRESH, { MY_GATEWAY_PASSWORD: 'secret' }, { gateway: { auth: { mode: 'password', password: '${MY_GATEWAY_PASSWORD}' } } }],
+    [FRESH, {}, { gateway: { auth: { token: { source: 'env', provider: 'default', id: 'MY_TOKEN' } } } }],
+    [FRESH, {}, { gateway: { auth: { token: '$MY_TOKEN' } } }],
+    [FRESH, {}, { proxy: { proxyUrl: 'http://${PROXY_HOST}:3128' } }],
+    [FRESH, {}, null],
   ]) {
     const prompts = [];
     let started = false;
     const { calls, exec } = createFakeExec((_bin, args) => {
       const cmd = args.join(' ');
       if (cmd === 'gateway status --json') return ok(started ? READY : status);
-      if (cmd === 'config get proxy --json' && proxyConfig !== null) return ok(proxyConfig);
       throw new Error(`Unexpected: ${cmd}`);
     });
     const res = await stepRestartGateway({
@@ -1027,7 +1051,7 @@ test('stepRestartGateway installs the gateway service itself only on a fresh com
       io,
       env,
       bin: 'openclaw',
-      sleep: noSleep,
+      sleep: noSleep, readServiceEnvSources: sources(config),
       confirm: async (p) => {
         prompts.push(p);
         started = true;
@@ -1040,6 +1064,10 @@ test('stepRestartGateway installs the gateway service itself only on a fresh com
     assert.ok(!calls.some((c) => c.args.join(' ') === 'gateway install'));
   }
   assert.ok(logs.some((line) => line.includes('OPENCLAW_GATEWAY_PASSWORD')));
+  for (const name of ['MY_GATEWAY_PASSWORD', 'MY_TOKEN', 'PROXY_HOST']) {
+    assert.ok(logs.some((line) => line.includes(name) && line.includes('不自动安装')), name);
+  }
+  assert.ok(logs.some((line) => line.includes('读不懂 OpenClaw 配置文件')));
 
   // 自动安装失败：退回请用户在终端启动
   {
@@ -1056,7 +1084,7 @@ test('stepRestartGateway installs the gateway service itself only on a fresh com
       io,
       env: {},
       bin: 'openclaw',
-      sleep: noSleep,
+      sleep: noSleep, readServiceEnvSources,
       confirm: async (p) => {
         prompts.push(p);
         started = true;
@@ -1073,7 +1101,7 @@ test('stepRestartGateway installs the gateway service itself only on a fresh com
   {
     const { calls, exec } = createFakeExec(() => ok('{"service":{"loaded":false,"runtime":{"missingUnit":true}},"rpc":{"ok":true}}\n'));
     let asked = false;
-    await stepRestartGateway({ exec, io, env: {}, bin: 'openclaw', sleep: noSleep, confirm: async () => { asked = true; return ''; } });
+    await stepRestartGateway({ exec, io, env: {}, bin: 'openclaw', sleep: noSleep, readServiceEnvSources, confirm: async () => { asked = true; return ''; } });
     assert.equal(asked, false);
     assert.ok(!calls.some((c) => c.args.join(' ') === 'gateway install'));
   }
@@ -1082,7 +1110,7 @@ test('stepRestartGateway installs the gateway service itself only on a fresh com
   {
     const { exec } = createFakeExec((_bin, args) => ok(args.join(' ') === 'gateway status --json' ? PROCESS_ONLY.replace('"loaded":true', '"loaded":false').replace('"status":"running"', '"status":"unknown","missingUnit":true') : ''));
     await assert.rejects(
-      () => stepRestartGateway({ exec, io, env: {}, bin: 'openclaw', sleep: noSleep, confirm: async () => '' }),
+      () => stepRestartGateway({ exec, io, env: {}, bin: 'openclaw', sleep: noSleep, readServiceEnvSources, confirm: async () => '' }),
       (err) => err instanceof SetupStepError && /gateway run/.test(err.hint)
     );
   }

@@ -235,14 +235,11 @@ function clearManagedProxyFile(stateDir) {
   rmSync(managedProxyFile(stateDir), { force: true });
 }
 
-export function parseRawProxyUrlFromConfigText(text) {
+// 本地配置文件允许注释和尾逗号；读不懂时返回 null
+export function parseRawConfigText(text) {
   if (typeof text !== 'string' || !text.trim()) return null;
-  const readUrl = (parsed) =>
-    typeof parsed?.proxy?.proxyUrl === 'string' && parsed.proxy.proxyUrl.trim()
-      ? parsed.proxy.proxyUrl.trim()
-      : null;
   try {
-    return readUrl(JSON.parse(text));
+    return JSON.parse(text);
   } catch {
     const cleaned = text
       .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, (m) =>
@@ -250,11 +247,18 @@ export function parseRawProxyUrlFromConfigText(text) {
       )
       .replace(/,\s*([}\]])/g, '$1');
     try {
-      return readUrl(JSON.parse(cleaned));
+      return JSON.parse(cleaned);
     } catch {
       return null;
     }
   }
+}
+
+export function parseRawProxyUrlFromConfigText(text) {
+  const parsed = parseRawConfigText(text);
+  return typeof parsed?.proxy?.proxyUrl === 'string' && parsed.proxy.proxyUrl.trim()
+    ? parsed.proxy.proxyUrl.trim()
+    : null;
 }
 
 function readRawProxyUrlFromFile(configFilePath) {
@@ -697,6 +701,9 @@ function normalizeContext(options = {}) {
     options.clearManagedProxy ?? (async () => clearManagedProxyFile(await resolveOpenClawStateDir(ctx)));
   ctx.readRawProxyUrl =
     options.readRawProxyUrl ?? (async () => readRawProxyUrlFromFile(await resolveOpenClawConfigFile(ctx)));
+  ctx.readServiceEnvSources =
+    options.readServiceEnvSources ??
+    (async () => readServiceEnvSources(await resolveOpenClawConfigFile(ctx), await resolveOpenClawStateDir(ctx)));
   return ctx;
 }
 
@@ -2017,7 +2024,7 @@ export async function stepRestartGateway(options = {}) {
   if (!installed && !options.stoppedGateway) {
     // 在终端里运行的网关会自动按新设置重启，不另装后台服务，免得两个网关抢端口
     let running = isGatewayRuntimeRunning(statusData);
-    if (!running && (await canAutoInstallGateway(ctx, step, statusData)) && (await installGatewayService(ctx, statusArgs))) {
+    if (!running && (await canAutoInstallGateway(ctx, statusData)) && (await installGatewayService(ctx, statusArgs))) {
       ctx.io.log('已把 OpenClaw 网关装成后台服务并启动，以后开机会自动运行。');
       return { ok: true, restarted: true, serviceInstalled: true };
     }
@@ -2056,26 +2063,74 @@ export async function stepRestartGateway(options = {}) {
 
 // 只有确定是全新电脑才自动装：系统里还没有服务文件（停掉的旧服务保留原来的定义和端口），
 // 且网关密码、令牌、代理不是只放在当前终端里——后台服务读不到这些，装上也起不来或连不上模型。
+// 配置里引用的环境变量（${VAR}、$VAR 或 {source:"env"}）只有写在配置的 env 段或状态目录的 .env 里，后台服务才读得到。
 const TERMINAL_ONLY_AUTH_ENV = ['OPENCLAW_GATEWAY_PASSWORD', 'OPENCLAW_GATEWAY_TOKEN'];
 const TERMINAL_ONLY_PROXY_ENV = ['OPENCLAW_PROXY_URL', 'HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY'];
-async function canAutoInstallGateway(ctx, step, statusData) {
+async function canAutoInstallGateway(ctx, statusData) {
   if (statusData?.service?.runtime?.missingUnit !== true) return false;
+  const sources = await ctx.readServiceEnvSources();
+  if (sources.config === null) {
+    ctx.io.log('读不懂 OpenClaw 配置文件，没法确认后台服务能拿到网关密码和代理，所以不自动安装网关服务。');
+    return false;
+  }
+  const config = sources.config ?? {};
   const env = ctx.env ?? {};
   const isSet = (name) => Boolean(env[name]?.trim?.() || env[name.toLowerCase()]?.trim?.());
   const terminalOnly = TERMINAL_ONLY_AUTH_ENV.filter(isSet);
-  const proxyEnv = TERMINAL_ONLY_PROXY_ENV.filter(isSet);
-  if (proxyEnv.length > 0) {
-    // 配置里已经写了代理（比如第 3 步按系统代理写入的），后台服务照样能联网
-    const proxy = await readConfigJson(ctx, step, 'proxy');
-    const value = proxy.found && proxy.value && typeof proxy.value === 'object' ? proxy.value : null;
-    const configured = value?.enabled !== false && typeof value?.proxyUrl === 'string' && value.proxyUrl.trim();
-    if (!configured) terminalOnly.push(...proxyEnv);
+  const proxyUrl = config.proxy?.enabled !== false ? config.proxy?.proxyUrl : undefined;
+  // 配置里已经写了代理（比如第 3 步按系统代理写入的），后台服务照样能联网
+  if (!(typeof proxyUrl === 'string' && proxyUrl.trim())) terminalOnly.push(...TERMINAL_ONLY_PROXY_ENV.filter(isSet));
+  const durable = new Set([...collectConfigEnvKeys(config), ...sources.dotEnvKeys].map((k) => k.toUpperCase()));
+  const referenced = [config.gateway?.auth?.password, config.gateway?.auth?.token, proxyUrl].flatMap(envRefNames);
+  for (const name of referenced) {
+    if (!durable.has(name.toUpperCase()) && !terminalOnly.includes(name)) terminalOnly.push(name);
   }
   if (terminalOnly.length > 0) {
-    ctx.io.log(`当前终端里设了 ${terminalOnly.join('、')}，后台服务读不到，所以不自动安装网关服务。`);
+    ctx.io.log(
+      `网关用到的 ${terminalOnly.join('、')} 只在终端里，后台服务读不到，所以不自动安装网关服务。请在设了这些变量的终端里启动网关。`
+    );
     return false;
   }
   return true;
+}
+
+// 配置值引用的环境变量名：{source:"env",id}、整串 $VAR、串里的 ${VAR}（带 :- 默认值的不算，缺了也能起）
+function envRefNames(value) {
+  if (value && typeof value === 'object' && value.source === 'env' && typeof value.id === 'string') return [value.id];
+  if (typeof value !== 'string') return [];
+  const whole = /^\s*\$([A-Z][A-Z0-9_]*)\s*$/.exec(value);
+  if (whole) return [whole[1]];
+  return [...value.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)].map((m) => m[1]);
+}
+
+function collectConfigEnvKeys(config) {
+  const envConfig = config?.env;
+  if (!envConfig || typeof envConfig !== 'object') return [];
+  const entries = [
+    ...Object.entries(envConfig.vars ?? {}),
+    ...Object.entries(envConfig).filter(([key]) => key !== 'shellEnv' && key !== 'vars'),
+  ];
+  return entries.filter(([, value]) => typeof value === 'string').map(([key]) => key);
+}
+
+// 配置文件不存在 → config 为 undefined；存在但读不懂 → null
+function readServiceEnvSources(configFilePath, stateDir) {
+  let config;
+  try {
+    config = parseRawConfigText(readFileSync(configFilePath, 'utf8'));
+  } catch (error) {
+    config = error?.code === 'ENOENT' ? undefined : null;
+  }
+  let dotEnvKeys = [];
+  try {
+    dotEnvKeys = readFileSync(resolve(stateDir, '.env'), 'utf8')
+      .split(/\r?\n/)
+      .map((line) => /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(line)?.[1])
+      .filter(Boolean);
+  } catch {
+    // 没有 .env
+  }
+  return { config, dotEnvKeys };
 }
 
 // 网关还没装成后台服务又没在运行：直接装上并启动（安装命令自带启动），等本机能连上它。
