@@ -1057,6 +1057,9 @@ test('stepRestartGateway installs the gateway service itself only on a fresh com
   }
   assert.ok(logs.some((line) => line.includes('读不懂 OpenClaw 配置文件')));
   assert.ok(logs.some((line) => line.includes('分成了多个文件')));
+  // 分文件、读不懂：同样提醒先设好变量，且不建议装后台服务
+  assert.equal(allPrompts.filter((p) => p.includes('如果用到环境变量')).length, 2);
+  assert.equal(logs.filter((line) => line.includes('如需开机自动运行')).length, 1);
 
   // 自动安装失败：退回请用户在终端启动
   {

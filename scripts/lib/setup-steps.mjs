@@ -2026,15 +2026,17 @@ export async function stepRestartGateway(options = {}) {
     let running = isGatewayRuntimeRunning(statusData);
     // 网关要用只在终端里的变量时，提示用户在设好这些变量的终端里启动，不建议装后台服务
     let terminalVars = [];
+    let unsure = false;
     if (!running) {
       const check = await canAutoInstallGateway(ctx, statusData);
       terminalVars = check.terminalVars;
+      unsure = check.unsure === true;
       if (check.ok && (await installGatewayService(ctx, statusArgs))) {
         ctx.io.log('已把 OpenClaw 网关装成后台服务并启动，以后开机会自动运行。');
         return { ok: true, restarted: true, serviceInstalled: true };
       }
     }
-    if (terminalVars.length === 0) {
+    if (terminalVars.length === 0 && !unsure) {
       ctx.io.log(
         `检测到 OpenClaw 网关尚未安装为系统服务，本次先跳过重启。如需开机自动运行，请执行：${ctx.bin} gateway install`
       );
@@ -2042,7 +2044,9 @@ export async function stepRestartGateway(options = {}) {
     const startHint =
       terminalVars.length > 0
         ? `请新开一个终端窗口，先按你平时的方式设好 ${terminalVars.join('、')}，再运行 ${ctx.bin} gateway run`
-        : `请在另一个终端窗口运行 ${ctx.bin} gateway run`;
+        : unsure
+          ? `请新开一个终端窗口，网关密码、令牌或代理如果用到环境变量，先按你平时的方式设好，再运行 ${ctx.bin} gateway run`
+          : `请在另一个终端窗口运行 ${ctx.bin} gateway run`;
     // 自动安装没成功时，请用户先在终端启动，确认能连上再出配对码
     for (let attempt = 0; !running && attempt < GATEWAY_START_ATTEMPTS; attempt++) {
       await ctx.confirm(`网关现在没有运行。${startHint}，看到网关启动后回到这里按回车继续：`);
@@ -2082,13 +2086,13 @@ async function canAutoInstallGateway(ctx, statusData) {
   const sources = await ctx.readServiceEnvSources();
   if (sources.config === null) {
     ctx.io.log('读不懂 OpenClaw 配置文件，没法确认后台服务能拿到网关密码和代理，所以不自动安装网关服务。');
-    return { ok: false, terminalVars: [] };
+    return { ok: false, terminalVars: [], unsure: true };
   }
   const config = sources.config ?? {};
   // 分文件的配置（$include）里可能另有密码和代理设置，不逐个展开核对，直接不自动装
   if (hasInclude(config)) {
     ctx.io.log('OpenClaw 配置分成了多个文件，没法确认后台服务能拿到网关密码和代理，所以不自动安装网关服务。');
-    return { ok: false, terminalVars: [] };
+    return { ok: false, terminalVars: [], unsure: true };
   }
   const env = ctx.env ?? {};
   const isSet = (name) => Boolean(env[name]?.trim?.() || env[name.toLowerCase()]?.trim?.());
