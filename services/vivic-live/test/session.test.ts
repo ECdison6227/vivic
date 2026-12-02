@@ -290,6 +290,74 @@ test('delegation_announce=off keeps results silent until asked', async () => {
   h.session.close();
 });
 
+for (const scenario of [
+  { name: 'only the lead-in played', count: 1, wholeChunks: 1, partialMs: 0, retryIndex: 0 },
+  { name: 'the conclusion played but the closing did not', count: 1, wholeChunks: 2, partialMs: 0, retryIndex: -1 },
+  { name: 'only the first of two results played', count: 2, wholeChunks: 2, partialMs: 0, retryIndex: 1 },
+  { name: 'the first result and half of the second played', count: 2, wholeChunks: 2, partialMs: 50, retryIndex: 1 },
+]) {
+  test(`interrupted announcement: ${scenario.name}`, async t => {
+    const tasks = [
+      { objective: '查天气', result: '凌晨最低气温4°C', speech: '清早出门要穿厚外套。' },
+      { objective: '查车次', result: 'G101 始发站为北京西', speech: '动车从西站出发。' },
+    ].slice(0, scenario.count);
+    const intro = '你刚才让我查的那件事，';
+    const closing = '还想听细节吗？';
+    const announcements: string[][] = [];
+    const h = harness({
+      ttsChunks: 1, // one 100 ms chunk per sentence, so receipts determine the playhead exactly
+      llm: b => {
+        const note = b.messages.at(-1).content;
+        if (b.messages.at(-1).role === 'system' && note.includes('现在主动')) {
+          const pending = tasks.filter(task => note.includes(task.objective));
+          announcements.push(pending.map(task => task.objective));
+          return llmText(intro + pending.map((task, i) => `[[${i + 1}]]${task.speech}[[/]]`).join('') + closing);
+        }
+        if (b.messages.filter((m: any) => m.role === 'user').length > 1) return llmText('你说吧。');
+        const tool_calls = tasks.map((task, index) => ({ index, id: 'call_' + index,
+          function: { name: 'delegate_task', arguments: JSON.stringify({ objective: task.objective }) } }));
+        return [`data: ${JSON.stringify({ choices: [{ delta: { tool_calls }, finish_reason: 'tool_calls' }] })}\n\n`, 'data: [DONE]\n\n'];
+      },
+    });
+    t.after(() => h.session.close());
+    h.asr.say('帮我查一下出门要用的信息', true);
+    const [ack] = await h.waitFor('response.audio.done');
+    const created = h.find('session.delegation.created');
+    for (const [i, task] of tasks.entries()) {
+      h.send({ action: 'session.commentary.append', delegation_id: created[i].data.delegation.id, status: 'completed', content: task.result });
+    }
+    h.send({ action: 'playback.completed', ...ack.data });
+    const initial = (await h.waitFor('response.audio.done', 2))[1].data;
+    const chunks = h.find('response.audio.context').filter(e => e.data.run_id === initial.run_id);
+    assert.equal(chunks.length, tasks.length + 2);
+    assert.equal(h.find('output.transcript.done')[1].data.text, intro + tasks.map(task => task.speech).join('') + closing);
+
+    // For the lead-in case, let the server clock overestimate playback. For the others,
+    // receipts arrive after stop, while the server clock still underestimates playback.
+    if (scenario.wholeChunks === 1) await sleep(250);
+    h.asr.say('停一下', false);
+    assert.equal(h.find('response.interrupted').at(-1).data.run_id, initial.run_id);
+    for (const chunk of chunks.slice(0, scenario.wholeChunks)) h.send({ action: 'playback.chunk.completed', ...chunk.data });
+    h.send({ action: 'playback.stopped', ...initial, played_audio_ms: scenario.partialMs });
+    h.asr.say('先听我说个别的事情', true);
+    const userReply = (await h.waitFor('response.audio.done', 3))[2].data;
+    assert.equal(h.find('output.transcript.done')[2].data.text, '你说吧。');
+    assert.equal(announcements.length, 1);
+    h.send({ action: 'playback.completed', ...userReply });
+
+    if (scenario.retryIndex >= 0) {
+      const retry = (await h.waitFor('response.audio.done', 4))[3].data;
+      const task = tasks[scenario.retryIndex];
+      const unheard = task.speech.slice(Math.floor(task.speech.length * scenario.partialMs / 100));
+      assert.deepEqual(announcements[1], [task.objective]);
+      assert.equal(h.find('output.transcript.done')[3].data.text, unheard);
+      h.send({ action: 'playback.completed', ...retry });
+    }
+    await sleep(1600); // one quiet gap in which an incorrectly queued result would start again
+    assert.equal(announcements.length, scenario.retryIndex < 0 ? 1 : 2);
+  });
+}
+
 test('length-truncated answer keeps whole sentences and offers to continue', async () => {
   const cut = [
     ...['第一步是准备材料。', '第二步是准'].map(t => `data: ${JSON.stringify({ choices: [{ delta: { content: t } }] })}\n\n`),
