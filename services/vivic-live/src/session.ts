@@ -39,7 +39,7 @@ export interface Recogniser {
 import { synthesize, warmTts } from './providers/volcTts.ts';
 import { chat, type ChatMessage, type ToolCall, type ToolSpec } from './providers/llm.ts';
 import { SentenceChunker } from './text.ts';
-import { announcementParts } from './announcement.ts';
+import { announcementParts, announcementSentences } from './announcement.ts';
 import { bargeIn, isBackchannel, looksLikeSelfEcho, normalize } from './turn.ts';
 import { createVad, rms } from './audio.ts';
 import { runAgent, type AgentUpdate } from './sandbox/agent.ts';
@@ -181,7 +181,6 @@ const TRACE = new Set(['input.speech.started', 'input.transcript.done', 'respons
   'response.ended', 'response.function_call_arguments.done', 'session.delegation.created', 'error']);
 const pick = (d: Json) => Object.fromEntries(['text', 'turn', 'name', 'arguments', 'objective', 'status', 'reason', 'error'].filter(k => d[k] !== undefined).map(k => [k, d[k]]));
 const SILENT = '[[SILENT]]';
-const sentenceSegmenter = new Intl.Segmenter('zh', { granularity: 'sentence' });
 // Match the whole utterance: even a short conclusion after an opener is already an answer.
 function isCardPreamble(text: string) {
   return speakable(text).split(/[，,。.!！？?；;：:\n]/u).every(clause => {
@@ -1102,9 +1101,8 @@ export class RealtimeSession {
     for (const { text, index } of parts) {
       if (index === undefined && resuming) continue; // no need to repeat the lead-in or the closing
       const remaining = index === undefined ? undefined : tasks[index].remaining;
-      // A line wrap or an early TTS cut at a comma can occur inside a single instruction.
       const body = remaining && remaining.mode === run.announceMode
-        ? remaining.sentences : Array.from(sentenceSegmenter.segment(text.replace(/[\r\n\u2028\u2029]+/g, ' ')), s => s.segment);
+        ? remaining.sentences : announcementSentences(text);
       const chunker = new SentenceChunker();
       const boundaries = [];
       for (const sentence of body) {

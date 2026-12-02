@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { announcementParts, announcementSentences } from '../src/announcement.ts';
 import { harness, llmText, llmTool, sleep } from './helpers.ts';
 
 test('voice-only session pushes a cleaned Space card and speaks the conclusion in the same run', async t => {
@@ -312,6 +313,14 @@ test('delegation_announce=off keeps results silent until asked', async () => {
   h.session.close();
 });
 
+test('announcement restart points use only explicit sentence endings', () => {
+  const split = (text: string) => announcementSentences(text).map(s => s.trim()).filter(Boolean);
+  assert.deepEqual(split('甲。乙！丙？丁；戊\r\n己\n庚! 辛?\t壬!'), ['甲。', '乙！', '丙？', '丁；', '戊', '己', '庚!', '辛?', '壬!']);
+  assert.deepEqual(split('A. B; C!D?E，F：G'), ['A. B; C!D?E，F：G']);
+  const warning = '请不要向 ABC Inc. 转账。';
+  assert.deepEqual(announcementParts(warning, ['转账。'], false).filter(p => p.index === 0), [{ index: 0, text: warning }]);
+});
+
 for (const scenario of [
   { name: 'only the lead-in played', count: 1, wholeChunks: 1, partialMs: 0, retryIndex: 0 },
   { name: 'the conclusion played but the closing did not', count: 1, wholeChunks: 2, partialMs: 0, retryIndex: -1 },
@@ -319,6 +328,12 @@ for (const scenario of [
   { name: 'the first result and half of the second played', count: 2, wholeChunks: 2, partialMs: 50, retryIndex: 1 },
   { name: 'stopping just after 别再 replays the whole warning and skips the preceding sentence',
     count: 1, wholeChunks: 2, partialMs: 25, retryIndex: 0, warning: true },
+  { name: 'stopping at the dot in ABC Inc. replays the whole transfer warning',
+    count: 1, wholeChunks: 1, partialMs: 77, retryIndex: 0, dotted: '请不要向 ABC Inc. 转账。' },
+  { name: 'stopping at the decimal point in 3.5 元 replays the whole payment warning',
+    count: 1, wholeChunks: 1, partialMs: 67, retryIndex: 0, dotted: '请不要支付 3.5 元。' },
+  { name: 'stopping at the dot in example.com replays the whole domain warning',
+    count: 1, wholeChunks: 1, partialMs: 65, retryIndex: 0, dotted: '请不要向 example.com 转账。' },
   { name: 'the phone reported its stop before ASR detected the interruption',
     count: 1, wholeChunks: 1, partialMs: 0, retryIndex: 0, early: true },
 ]) {
@@ -328,6 +343,7 @@ for (const scenario of [
       { objective: '查车次', result: 'G101 始发站为北京西', speech: '动车从西站出发。' },
     ].slice(0, scenario.count);
     if (scenario.warning) tasks[0] = { objective: '查商家', result: '交易待核查，勿继续汇款。', speech: '款项仍在核查。别再给这家店转账。' };
+    if (scenario.dotted) tasks[0] = { objective: '核对付款信息', result: scenario.dotted, speech: scenario.dotted };
     const intro = '你刚才让我查的那件事，';
     const closing = '还想听细节吗？';
     const announcements: string[][] = [];
@@ -377,6 +393,10 @@ for (const scenario of [
     assert.equal(h.find('output.transcript.done')[2].data.text, '你说吧。');
     if (scenario.warning) {
       assert.ok(h.requests.at(-1).messages.some((m: any) => m.content === intro + '款项仍在核查。别再（被用户打断）'));
+    }
+    if (scenario.dotted) {
+      const prefix = scenario.dotted.slice(0, scenario.dotted.indexOf('.') + 1);
+      assert.ok(h.requests.at(-1).messages.some((m: any) => m.content === intro + prefix + '（被用户打断）'));
     }
     assert.equal(announcements.length, 1);
     h.send({ action: 'playback.completed', ...userReply });
