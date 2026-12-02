@@ -44,6 +44,7 @@ import { createVad, rms } from './audio.ts';
 import { runAgent, type AgentUpdate } from './sandbox/agent.ts';
 import type { Store, FileRecord } from './store.ts';
 import { webSearch } from './tools/web.ts';
+import { cardParameters, readCard } from './tools/card.ts';
 
 type Json = Record<string, any>;
 
@@ -148,6 +149,15 @@ const SEARCH_TOOL: ToolSpec = {
   },
 };
 
+const CARD_TOOL: ToolSpec = {
+  type: 'function',
+  function: {
+    name: 'show_card',
+    description: '访客的问题答案里有数字、多条并列信息、步骤、对比或日期时，调用 show_card 把要点放到屏幕上，同时口头直接说结论，无需预告推卡，不要逐字念卡片内容。闲聊不推卡片。',
+    parameters: cardParameters,
+  },
+};
+
 const CANCEL_TOOL: ToolSpec = {
   type: 'function',
   function: {
@@ -195,6 +205,7 @@ export class RealtimeSession {
   private appended: string[] = [];
   private facts: string[] = [];
   private tools = new Map<string, ToolDef>();
+  private cards = true;
   private speaker: string;
   private speechRate = 0;
   private loudnessRate = 0;
@@ -366,13 +377,14 @@ export class RealtimeSession {
   private sessionUpdate(session: Json) {
     const fail = (error: string) => this.emit('session.updated', { error, tools: [...this.tools.keys()] });
     if (!session || typeof session !== 'object') return fail('session must be an object');
+    if (session.cards !== undefined && typeof session.cards !== 'boolean') return fail('cards must be a boolean');
     let nextTools = this.tools;
     if (Array.isArray(session.tools)) {
       if (session.tools.length > 128) return fail('too many tools');
       nextTools = new Map();
       for (const t of session.tools) {
         const name = t?.name;
-        if (typeof name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name) || nextTools.has(name) || name === 'delegate_task' || name === 'cancel_task') return fail(`invalid tool name: ${String(name)}`);
+        if (typeof name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name) || nextTools.has(name) || ['delegate_task', 'cancel_task', 'show_card'].includes(name)) return fail(`invalid tool name: ${String(name)}`);
         if (typeof t.description !== 'string' || !t.description.trim()) return fail(`tool ${name} needs description`);
         const mode = t.execution_mode ?? 'sync';
         if (!['sync', 'async_query', 'async_effect'].includes(mode)) return fail(`tool ${name} invalid execution_mode`);
@@ -402,6 +414,7 @@ export class RealtimeSession {
     if (announce !== undefined && !['auto', 'ask', 'off'].includes(announce)) return fail('delegation_announce must be auto, ask or off');
     if (announce) this.announceMode = announce;
     this.tools = nextTools;
+    this.cards = session.cards ?? this.cards;
     this.persona = nextPersona;
     this.instructions = nextInstructions;
     this.emit('session.updated', { error: '', tools: [...this.tools.keys()] });
@@ -603,6 +616,7 @@ export class RealtimeSession {
       function: { name: t.name, description: t.description + (t.executionMode !== 'sync' ? '（耗时操作，结果稍后返回）' : ''), parameters: t.parameters },
     }));
     specs.push(SEARCH_TOOL);
+    if (this.cards) specs.push(CARD_TOOL);
     if (this.delegation !== 'none') specs.push(DELEGATE_TOOL, CANCEL_TOOL);
     return specs;
   }
@@ -654,10 +668,11 @@ export class RealtimeSession {
     }
   }
 
-  private async runResponse(run: Run) {
+  private async runResponse(run: Run, speechOnly = false): Promise<void> {
     const messages: ChatMessage[] = [{ role: 'system', content: this.systemPrompt() }, ...this.trimmedHistory()];
     const note = this.announceNote(run);
     if (note) messages.push({ role: 'system', content: note });
+    if (speechOnly) messages.push({ role: 'system', content: '现在用一两句话口头回答刚才的问题，直接说结论。不要逐字念卡片或工具回执。' });
     const segmentQueue: string[] = [];
     let llmDone = false;
     let wake: (() => void) | null = null;
@@ -692,7 +707,7 @@ export class RealtimeSession {
     let fed = 0; // characters of fullText already given to the chunker
     const chunker = new SentenceChunker();
     try {
-      for await (const ev of chat(this.cfg.llm, messages, this.llmTools(), run.abort.signal)) {
+      for await (const ev of chat(this.cfg.llm, messages, speechOnly ? [] : this.llmTools(), run.abort.signal)) {
         if (ev.type === 'text') {
           fullText += ev.delta;
           if (silent) continue;
@@ -703,7 +718,7 @@ export class RealtimeSession {
           for (const s of chunker.push(fullText.slice(fed))) { const t = speakable(s); if (t) { segmentQueue.push(t); emitted += t; notify(); } }
           fed = fullText.length;
         } else if (ev.type === 'tool_calls') {
-          toolCalls = ev.calls;
+          toolCalls = speechOnly ? [] : ev.calls;
           callsComplete = ev.complete;
         } else if (ev.type === 'end') {
           textTruncated = ev.truncated;
@@ -725,15 +740,19 @@ export class RealtimeSession {
       fullText = emitted + (emitted ? '……' : '') + ask;
     } else if (!silent) for (const s of chunker.flush()) { const t = speakable(s); if (t) segmentQueue.push(t); }
     if (silent) { fullText = SILENT; segmentQueue.length = 0; toolCalls = []; } // history keeps only the marker, never prose the model could imitate aloud
+    // A card may accompany streamed speech or be the model's entire message. Only the
+    // latter needs a spoken completion. Mixed batches keep the other tools' normal flow.
+    const needsCardSpeech = toolCalls.length > 0 && toolCalls.every(c => c.function.name === 'show_card')
+      && !run.segments.length && !segmentQueue.length;
     if (!callsComplete) toolCalls = []; // truncated stream: never dispatch half-formed calls
-    if (toolCalls.length && !normalize(fullText)) {
+    if (!needsCardSpeech && toolCalls.length && !normalize(fullText)) {
       const ack = this.ackFor(toolCalls);
       if (ack) { segmentQueue.push(ack); fullText = ack; }
     }
     llmDone = true;
     notify();
 
-    if (!run.abort.signal.aborted) {
+    if (!run.abort.signal.aborted && (toolCalls.length || !needsCardSpeech)) {
       // Record the turn and hand out tool calls now, without waiting for speech synthesis.
       run.historyIndex = this.pushHistory(toolCalls.length
         ? { role: 'assistant', content: fullText || null, tool_calls: toolCalls }
@@ -744,6 +763,10 @@ export class RealtimeSession {
     await tts;
     if (run.failed) return this.failRun(run);
     if (run.abort.signal.aborted || run.phase === 'done') return;
+    if (needsCardSpeech) {
+      run.historyIndex = undefined; // interruptions now belong to the spoken answer
+      return this.runResponse(run, true);
+    }
     run.ttsDone = true;
     if (run.audioStarted) {
       this.emit('output.transcript.done', { text: run.spokenText, run_id: run.id, turn_id: run.turnId });
@@ -1044,6 +1067,15 @@ export class RealtimeSession {
       const toolReply = (content: string) => this.pushHistory({ role: 'tool', tool_call_id: call.id, content });
       if (!args) { toolReply('参数不是合法的 JSON 对象，未执行。'); continue; }
 
+      if (name === 'show_card') {
+        if (!this.cards) { toolReply('本会话已关闭卡片。'); continue; }
+        let card;
+        try { card = readCard(args); }
+        catch (err) { toolReply(`卡片未显示：${(err as Error).message}`); continue; }
+        this.emit('response.card', { run_id: run.id, turn_id: run.turnId, card_id: shortId(), card });
+        toolReply('已显示在屏幕上');
+        continue;
+      }
       if (name === 'delegate_task' && this.delegation !== 'none') {
         const running = [...this.delegations.values()].filter(d => d.status === 'running').length;
         if (this.delegations.size >= MAX_DELEGATIONS || running >= MAX_ASYNC_RUNNING) { toolReply('后台任务太多，暂时不能再派发。'); continue; }

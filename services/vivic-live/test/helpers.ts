@@ -56,7 +56,7 @@ export function mockFetch(script: Script) {
   return requests;
 }
 
-export function harness(script: Script) {
+export function harness(script: Script, options: { voiceOnly?: boolean } = {}) {
   const requests = mockFetch(script);
   const events: any[] = [];
   let binaries = 0;
@@ -66,7 +66,7 @@ export function harness(script: Script) {
     sendJson: e => events.push(e),
     sendBinary: () => { binaries++; },
     close: () => {},
-  }, { createAsr: () => asr as any });
+  }, { ...options, createAsr: () => asr as any });
   session.onText(JSON.stringify({ action: 'attach_session', delegation: { type: 'client' } }));
   return {
     session, asr, events, requests,

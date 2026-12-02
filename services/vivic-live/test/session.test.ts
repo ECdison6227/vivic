@@ -2,6 +2,128 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { harness, llmText, llmTool, sleep } from './helpers.ts';
 
+test('voice-only session pushes a cleaned Space card and speaks the conclusion in the same run', async t => {
+  const title = '🌤'.repeat(40);
+  const card = {
+    title, icon: 'sun', blocks: [
+      { type: 'stats', items: [{ label: '气温', value: '24', unit: '℃', suffix: '当前' }] },
+      { type: 'sentence', runs: [{ text: '带伞 ' }, { text: '以防阵雨', secondary: true }], aside: '午后出门' },
+      { type: 'countdown', items: [{ label: '出发', date: '2028-02-29 12:00' }] },
+      { type: 'list', id: 'packing', ordered: true, items: [{ title: '雨伞', done: false, day: '2028-02-29', lines: ['折叠伞'] }] },
+    ],
+  };
+  const args = { ...card, title: title + '超出', debug: true, blocks: [
+    { type: 'stats', text: '忽略', items: [{ ...card.blocks[0].items![0], debug: true }] }, ...card.blocks.slice(1),
+  ] };
+  const answer = '午后可能有雨，出门带把伞。';
+  const h = harness({ llm: b => b.messages.some((m: any) => m.role === 'tool')
+    ? llmText(answer) : llmTool('weather_card', 'show_card', JSON.stringify(args)) }, { voiceOnly: true });
+  t.after(() => h.session.close());
+  h.asr.say('午后出门要准备什么', true);
+  const [pushed] = await h.waitFor('response.card');
+  assert.deepEqual(pushed.data.card, card);
+  const { run_id, turn_id, card_id } = pushed.data;
+  assert.ok(run_id && turn_id && typeof card_id === 'string' && card_id.length > 0);
+  assert.ok(h.requests[0].tools.some((tool: any) => tool.function.name === 'show_card'));
+  assert.deepEqual(h.requests[1].messages.find((m: any) => m.role === 'tool'),
+    { role: 'tool', tool_call_id: 'weather_card', content: '已显示在屏幕上' });
+  const [audio] = await h.waitFor('response.audio.done');
+  assert.deepEqual(audio.data, { run_id, turn_id });
+  assert.deepEqual(h.find('output.transcript.done').map(e => e.data), [{ run_id, turn_id, text: answer }]);
+  assert.ok(h.binaries > 0);
+  h.send({ action: 'playback.completed', run_id, turn_id });
+  await sleep(30); // let the normal follow-up scheduler drain
+  assert.equal(h.requests.length, 2);
+  assert.deepEqual(h.find('response.ended').map(e => e.data), [{ run_id, turn_id, status: 'completed' }]);
+  assert.equal(h.find('response.card').length, 1);
+  assert.equal(h.find('response.function_call_arguments.done').length, 0);
+});
+
+test('cards accompanying speech neither repeat it nor start another completion', async t => {
+  const cards = [
+    { title: '计划', blocks: [
+      { type: 'text', text: '甲'.repeat(310) },
+      { type: 'progress', items: [{ label: '准备', value: 25 }] },
+      { type: 'stages', items: [{ label: '开始', state: 'current' }] },
+      { type: 'links', items: [{ title: '详情', url: 'https://example.com/plan' }] },
+    ] },
+    { title: '比较', blocks: [{ type: 'table', columns: ['选项', '耗时'], rows: [
+      ['甲', '半天'], { cells: ['乙', '一天'], tone: 'green', unknown: true },
+    ] }] },
+  ];
+  const answer = '选甲更快。';
+  let calls = 0;
+  const h = harness({ llm: () => llmTool('card_' + calls, 'show_card', JSON.stringify(cards[calls++]), answer) });
+  t.after(() => h.session.close());
+  const ids = new Set();
+  for (const [index, question] of ['请说一下计划', '比较一下两个选项'].entries()) {
+    h.asr.say(question, true);
+    const events = await h.waitFor('response.audio.done', index + 1);
+    const audio = events[index].data;
+    const event = h.find('response.card')[index].data;
+    ids.add(event.card_id);
+    assert.deepEqual(audio, { run_id: event.run_id, turn_id: event.turn_id });
+    assert.equal(h.find('output.transcript.done')[index].data.text, answer);
+    h.send({ action: 'playback.completed', ...audio });
+  }
+  assert.equal(ids.size, 2);
+  const [first, second] = h.find('response.card').map(e => e.data.card);
+  assert.deepEqual(first.blocks, [{ type: 'text', text: '甲'.repeat(299) + '…' }, ...cards[0].blocks.slice(1)]);
+  assert.deepEqual(second.blocks[0].rows, [{ cells: ['甲', '半天'] }, { cells: ['乙', '一天'], tone: 'green' }]);
+  await sleep(30);
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.find('response.ended').length, 2);
+});
+
+test('rejected cards return the reason to the model without emitting an event', async t => {
+  const textBlock = { type: 'text', text: '说明' };
+  const cases: [unknown, RegExp][] = [
+    [{ blocks: [textBlock] }, /title/],
+    [{ title: '空', blocks: [] }, /blocks/],
+    [{ title: '太多', blocks: Array(5).fill(textBlock) }, /blocks/],
+    [{ title: '类型', blocks: [textBlock, { type: 'mindmap' }] }, /type/],
+    [{ title: '清单', blocks: [{ type: 'list', items: [{ title: '一', done: 'yes' }] }] }, /done/],
+    [{ title: '倒计时', blocks: [{ type: 'countdown', items: [{ label: '截止', date: '2027-02-29' }] }] }, /date/],
+    [{ title: '链接', blocks: [{ type: 'links', items: [{ title: '打开', url: 'javascript:void(0)' }] }] }, /url/],
+    [{ title: '太大', blocks: [{ type: 'sentence', runs: Array(12).fill({ text: '字'.repeat(200) }) }] }, /6 KB/],
+  ];
+  for (const [args, reason] of cases) {
+    await t.test(reason.source, async t => {
+      let n = 0;
+      const h = harness({ llm: () => ++n === 1 ? llmTool('bad', 'show_card', JSON.stringify(args)) : llmText('我直接告诉你。') });
+      t.after(() => h.session.close());
+      h.asr.say('帮我整理一下', true);
+      await h.waitFor('output.transcript.done');
+      assert.equal(h.find('response.card').length, 0);
+      assert.match(h.requests[1].messages.find((m: any) => m.tool_call_id === 'bad').content, reason);
+    });
+  }
+});
+
+test('cards:false hides and disables show_card until the session enables it again', async t => {
+  const args = JSON.stringify({ title: '事项', blocks: [{ type: 'list', items: [], empty: '暂无事项' }] });
+  const h = harness({ llm: () => llmTool('card', 'show_card', args, '今天没有待办。') });
+  t.after(() => h.session.close());
+  h.send({ action: 'session.update', session: { cards: false } });
+  h.send({ action: 'session.update', session: { instructions: '尽量简洁' } });
+  h.send({ action: 'session.update', session: { cards: true, tools: [{ name: 'show_card', description: '同名工具' }] } });
+  assert.match(h.find('session.updated').at(-1).data.error, /show_card/);
+  h.asr.say('说一下今天的事', true);
+  const [audio] = await h.waitFor('response.audio.done');
+  assert.ok(!h.requests[0].tools.some((tool: any) => tool.function.name === 'show_card'));
+  assert.equal(h.find('response.card').length, 0);
+  h.send({ action: 'playback.completed', ...audio.data });
+  h.send({ action: 'session.update', session: { cards: true } });
+  // 体验网关要求 session.updated 的 tools 为空，内置的 show_card 绝不能出现在里面
+  assert.ok(h.find('session.updated').every(e => !(e.data.tools ?? []).includes('show_card')));
+  assert.deepEqual(h.find('session.updated').at(-1).data.tools, []);
+  h.asr.say('再给我看看', true);
+  const [shown] = await h.waitFor('response.card');
+  assert.deepEqual(shown.data.card, JSON.parse(args));
+  assert.ok(h.requests[1].tools.some((tool: any) => tool.function.name === 'show_card'));
+  assert.match(h.requests[1].messages.find((m: any) => m.role === 'tool').content, /已关闭/);
+});
+
 test('response.ended waits for the client playback.completed (client playback mode)', async () => {
   const h = harness({ llm: () => llmText('你好呀。') });
   h.asr.say('你好', true);
