@@ -344,7 +344,7 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
 
   // Pre-onboard snapshot must occur BEFORE onboard
   const onboardIdx = calls.findIndex((c) => c.args[0] === 'onboard');
-  assert.deepEqual(calls[onboardIdx].args, ['onboard', '--auth-choice', 'openai-device-code', '--skip-ui']);
+  assert.deepEqual(calls[onboardIdx].args, ['onboard', '--auth-choice', 'openai-device-code', '--skip-ui', '--skip-channels', '--skip-search', '--skip-skills', '--skip-hooks']);
   assert.equal(calls[onboardIdx].stdio, 'inherit');
   const firstBindReadIdx = calls.findIndex((c) => c.args.join(' ') === 'config get gateway.bind --json');
   assert.ok(firstBindReadIdx >= 0 && firstBindReadIdx < onboardIdx, 'snapshot must happen before onboard');
@@ -961,56 +961,81 @@ test('stepCheckVersion fails clearly when OpenClaw is missing or below the minim
   );
 });
 
-test('stepRestartGateway suggests openclaw gateway install when gateway service is not installed', async () => {
+test('stepRestartGateway installs the gateway service itself when it is neither installed nor running', async () => {
   const { logs, io } = createIo();
-  const { calls, exec } = createFakeExec((_bin, args) => {
-    if (args.join(' ') === 'gateway status --json') {
-      return { status: 1, stdout: '{"service":{"installed":false}}\n', stderr: '', error: null };
-    }
-    throw new Error(`Unexpected: ${args.join(' ')}`);
-  });
+  const noSleep = async () => {};
 
-  const prompts = [];
-  let statusCalls = 0;
-  const { calls: c2, exec: exec2 } = createFakeExec((_bin, args) => {
-    if (args.join(' ') === 'gateway status --json') {
-      statusCalls++;
-      return ok(statusCalls === 1 ? '{"service":{"loaded":false}}\n' : '{"service":{"loaded":false},"rpc":{"ok":true}}\n');
-    }
-    throw new Error(`Unexpected: ${args.join(' ')}`);
-  });
-  const res = await stepRestartGateway({
-    exec: exec2,
-    io,
-    bin: 'openclaw',
-    confirm: async (p) => {
-      prompts.push(p);
-      return '';
-    },
-  });
-  assert.equal(res.restarted, false);
-  assert.equal(c2.length, 2);
-  assert.equal(prompts.length, 1);
-  assert.match(prompts[0], /openclaw gateway run/);
-  assert.ok(logs.some((line) => line.includes('openclaw gateway install')));
-
-  // 终端里运行着的网关：不提示，直接继续
+  // 没装也没在跑：自动装成后台服务，等它连上就继续，不让用户另开窗口
   {
-    const { exec: exec3 } = createFakeExec(() => ok('{"service":{"loaded":false},"rpc":{"ok":true}}\n'));
+    let statusCalls = 0;
+    const { calls, exec } = createFakeExec((_bin, args) => {
+      const cmd = args.join(' ');
+      if (cmd === 'gateway status --json') {
+        statusCalls++;
+        return ok(statusCalls <= 2 ? '{"service":{"loaded":false}}\n' : '{"service":{"loaded":true},"rpc":{"ok":true}}\n');
+      }
+      if (cmd === 'gateway install') return ok('installed\n');
+      throw new Error(`Unexpected: ${cmd}`);
+    });
     let asked = false;
-    await stepRestartGateway({ exec: exec3, io, bin: 'openclaw', confirm: async () => { asked = true; return ''; } });
+    const res = await stepRestartGateway({ exec, io, bin: 'openclaw', sleep: noSleep, confirm: async () => { asked = true; return ''; } });
     assert.equal(asked, false);
+    assert.equal(res.serviceInstalled, true);
+    assert.deepEqual(calls.map((c) => c.args.join(' ')), [
+      'gateway status --json',
+      'gateway install',
+      'gateway status --json',
+      'gateway status --json',
+    ]);
   }
 
-  // 一直没启动：报错并告诉用户怎么做，不出配对码
+  // 自动安装失败：退回请用户在终端启动
   {
-    const { exec: exec4 } = createFakeExec(() => ok('{"service":{"loaded":false}}\n'));
+    const prompts = [];
+    let started = false;
+    const { exec } = createFakeExec((_bin, args) => {
+      const cmd = args.join(' ');
+      if (cmd === 'gateway status --json') {
+        return ok(started ? '{"service":{"loaded":false},"rpc":{"ok":true}}\n' : '{"service":{"loaded":false}}\n');
+      }
+      if (cmd === 'gateway install') return { status: 1, stdout: '', stderr: 'launchctl failed\n', error: null };
+      throw new Error(`Unexpected: ${cmd}`);
+    });
+    const res = await stepRestartGateway({
+      exec,
+      io,
+      bin: 'openclaw',
+      sleep: noSleep,
+      confirm: async (p) => {
+        prompts.push(p);
+        started = true;
+        return '';
+      },
+    });
+    assert.equal(res.restarted, false);
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0], /openclaw gateway run/);
+    assert.ok(logs.some((line) => line.includes('launchctl failed')));
+    assert.ok(logs.some((line) => line.includes('openclaw gateway install')));
+  }
+
+  // 终端里运行着的网关：不装服务、不提示，直接继续
+  {
+    const { calls, exec } = createFakeExec(() => ok('{"service":{"loaded":false},"rpc":{"ok":true}}\n'));
+    let asked = false;
+    await stepRestartGateway({ exec, io, bin: 'openclaw', sleep: noSleep, confirm: async () => { asked = true; return ''; } });
+    assert.equal(asked, false);
+    assert.ok(!calls.some((c) => c.args.join(' ') === 'gateway install'));
+  }
+
+  // 装了也一直没启动：报错并告诉用户怎么做，不出配对码
+  {
+    const { exec } = createFakeExec(() => ok('{"service":{"loaded":false}}\n'));
     await assert.rejects(
-      () => stepRestartGateway({ exec: exec4, io, bin: 'openclaw', confirm: async () => '' }),
+      () => stepRestartGateway({ exec, io, bin: 'openclaw', sleep: noSleep, confirm: async () => '' }),
       (err) => err instanceof SetupStepError && /gateway run/.test(err.hint)
     );
   }
-  void calls;
 });
 
 test('runSetup --dry-run works even without TTY and prints planned commands without executing anything', async () => {
@@ -1249,7 +1274,7 @@ test('stepRunOnboard defaults to ChatGPT, keeps the current model on 0, and open
     assert.match(logs.join('\n'), /没看懂/);
     assert.deepEqual(
       calls.filter((call) => call.args[0] === 'onboard').map((call) => [call.args, call.stdio]),
-      [[['onboard', '--auth-choice', 'openai-device-code', '--skip-ui'], 'inherit']]
+      [[['onboard', '--auth-choice', 'openai-device-code', '--skip-ui', '--skip-channels', '--skip-search', '--skip-skills', '--skip-hooks'], 'inherit']]
     );
     assert.equal(calls.some((call) => call.args[0] === 'models' && call.args[2] === 'login'), false);
   }
@@ -1282,7 +1307,7 @@ test('stepRunOnboard defaults to ChatGPT, keeps the current model on 0, and open
     await stepRunOnboard({ exec, io, confirm: asked.confirm });
     assert.deepEqual(
       calls.filter((call) => call.args[0] === 'onboard').map((call) => [call.args, call.stdio]),
-      [[['onboard', '--classic', '--skip-ui'], 'inherit']]
+      [[['onboard', '--classic', '--skip-ui', '--skip-channels', '--skip-search', '--skip-skills', '--skip-hooks'], 'inherit']]
     );
     assert.match(asked.prompts[0], /4\. Grok 会员（SuperGrok）/);
     assert.match(asked.prompts[0], /5\. 其他（打开 OpenClaw 完整列表）/);
@@ -1295,7 +1320,7 @@ test('stepRunOnboard defaults to ChatGPT, keeps the current model on 0, and open
     await stepRunOnboard({ exec, io, confirm: asked.confirm });
     assert.deepEqual(
       calls.filter((call) => call.args[0] === 'onboard').map((call) => call.args),
-      [['onboard', '--auth-choice', 'xai-oauth', '--skip-ui']]
+      [['onboard', '--auth-choice', 'xai-oauth', '--skip-ui', '--skip-channels', '--skip-search', '--skip-skills', '--skip-hooks']]
     );
     const patch = calls.find((call) => call.args.join(' ') === 'config patch --stdin');
     assert.equal(JSON.parse(patch.input).agents.defaults.model.primary, 'xai/grok-4.7');
@@ -1550,8 +1575,8 @@ test('stepRunOnboard lets the user switch services after a failed login and stop
     assert.deepEqual(
       calls.filter((call) => call.args[0] === 'onboard').map((call) => call.args),
       [
-        ['onboard', '--auth-choice', 'openai-device-code', '--skip-ui'],
-        ['onboard', '--auth-choice', 'kimi-code-api-key', '--skip-ui'],
+        ['onboard', '--auth-choice', 'openai-device-code', '--skip-ui', '--skip-channels', '--skip-search', '--skip-skills', '--skip-hooks'],
+        ['onboard', '--auth-choice', 'kimi-code-api-key', '--skip-ui', '--skip-channels', '--skip-search', '--skip-skills', '--skip-hooks'],
       ]
     );
     assert.equal(asked.prompts.at(-1).includes('2. Kimi 会员'), false);
@@ -1589,7 +1614,7 @@ test('stepRunOnboard installs a missing provider plugin before a backup login, s
       [
         [['config', 'get', 'agents.defaults.model.primary'], 'pipe'],
         [['config', 'get', 'models.providers', '--json'], 'pipe'],
-        [['onboard', '--auth-choice', 'openai-device-code', '--skip-ui'], 'inherit'],
+        [['onboard', '--auth-choice', 'openai-device-code', '--skip-ui', '--skip-channels', '--skip-search', '--skip-skills', '--skip-hooks'], 'inherit'],
         [['config', 'get', 'agents.defaults.model.primary'], 'pipe'],
         [['config', 'get', 'agents', '--json'], 'pipe'],
         [['config', 'patch', '--stdin'], 'pipe'],

@@ -66,8 +66,14 @@ export const MODEL_SERVICES = [
 // 菜单最后一项：打开 OpenClaw 原版的完整列表。
 const OTHER_CHOICE = String(MODEL_SERVICES.length + 1);
 // 新版 onboard 默认先检测电脑上已有的 AI，检测 Codex 出错时会一直停着；经典版直接给完整列表。
-// --skip-ui：登录完不打开 OpenClaw 自己的聊天界面，回到 Vivic 向导接着走。
-const FULL_LIST_ONBOARD_ARGS = ['onboard', '--classic', '--skip-ui'];
+// 第 4 步只借 OpenClaw 原版设置来登录模型，登录完就回到 Vivic 向导：
+// --skip-ui 不打开它自己的聊天界面；聊天频道、搜索、技能、钩子这几段也跳过，
+// 否则登录成功后会接着弹频道设置，用户一取消，原版设置整体算失败，向导就误报“没有登录成功”。
+const ONBOARD_LOGIN_SKIPS = ['--skip-ui', '--skip-channels', '--skip-search', '--skip-skills', '--skip-hooks'];
+const FULL_LIST_ONBOARD_ARGS = ['onboard', '--classic', ...ONBOARD_LOGIN_SKIPS];
+function onboardLoginArgs(service) {
+  return ['onboard', '--auth-choice', service.authChoice, ...ONBOARD_LOGIN_SKIPS];
+}
 export const PLUGIN_DIRS = [
   'plugins/space',
   'plugins/voice',
@@ -625,6 +631,7 @@ function normalizeContext(options = {}) {
   const isStdinTTY = options.isStdinTTY ?? options.isTTY ?? Boolean(process.stdin.isTTY);
   const isStdoutTTY = options.isStdoutTTY ?? options.isTTY ?? Boolean(process.stdout.isTTY);
   const confirm = options.confirm ?? createReadlineConfirm();
+  const sleep = options.sleep ?? ((ms) => new Promise((done) => setTimeout(done, ms)));
   const isWritable = options.isWritable ?? isWritableDir;
   const addToProfilePath = options.addToProfilePath ?? ((binDir) => appendPathToProfile(binDir, homeDir));
   const renderQr = options.renderQr ?? renderTerminalQr;
@@ -666,6 +673,7 @@ function normalizeContext(options = {}) {
     isStdinTTY,
     isStdoutTTY,
     confirm,
+    sleep,
     isWritable,
     addToProfilePath,
     renderQr,
@@ -1502,7 +1510,7 @@ export async function stepRunOnboard(options = {}) {
   if (ctx.dryRun) {
     logDryRun(ctx, ['config', 'get', 'agents.defaults.model.primary'], '读取当前主模型，决定默认选项');
     for (const service of MODEL_SERVICES) {
-      logDryRun(ctx, ['onboard', '--auth-choice', service.authChoice, '--skip-ui'], `若选择 ${service.label}`);
+      logDryRun(ctx, onboardLoginArgs(service), `若选择 ${service.label}`);
     }
     logDryRun(ctx, FULL_LIST_ONBOARD_ARGS, '若选择其他（打开 OpenClaw 完整列表）');
     for (const service of MODEL_SERVICES) {
@@ -1534,7 +1542,7 @@ export async function stepRunOnboard(options = {}) {
     const args =
       choice === OTHER_CHOICE
         ? FULL_LIST_ONBOARD_ARGS
-        : ['onboard', '--auth-choice', MODEL_SERVICES[Number(choice) - 1].authChoice, '--skip-ui'];
+        : onboardLoginArgs(MODEL_SERVICES[Number(choice) - 1]);
     const npmEnv = buildNpmPluginInstallEnv(ctx.env, ctx.systemProxyExceptions);
     const result = await ctx.exec(
       ctx.bin,
@@ -1948,6 +1956,7 @@ export async function stepRestartGateway(options = {}) {
   if (ctx.dryRun) {
     logDryRun(ctx, ['gateway', 'status', '--json']);
     logDryRun(ctx, ['gateway', 'restart', '--wait', '30s'], '若网关已安装为后台服务');
+    logDryRun(ctx, ['gateway', 'install'], '若网关没装成后台服务、也没在终端里运行');
     return { ok: true, dryRun: true };
   }
 
@@ -2006,11 +2015,16 @@ export async function stepRestartGateway(options = {}) {
   }
 
   if (!installed && !options.stoppedGateway) {
+    // 在终端里运行的网关会自动按新设置重启，不另装后台服务，免得两个网关抢端口
+    let running = isGatewayRuntimeRunning(statusData);
+    if (!running && (await installGatewayService(ctx, statusArgs))) {
+      ctx.io.log('已把 OpenClaw 网关装成后台服务并启动，以后开机会自动运行。');
+      return { ok: true, restarted: true, serviceInstalled: true };
+    }
     ctx.io.log(
       `检测到 OpenClaw 网关尚未安装为系统服务，本次先跳过重启。如需开机自动运行，请执行：${ctx.bin} gateway install`
     );
-    // 在终端里运行的网关会自动按新设置重启；没在运行时请用户先启动，确认能连上再出配对码
-    let running = isGatewayRuntimeRunning(statusData);
+    // 自动安装没成功时，请用户先在终端启动，确认能连上再出配对码
     for (let attempt = 0; !running && attempt < GATEWAY_START_ATTEMPTS; attempt++) {
       await ctx.confirm(`网关现在没有运行。请在另一个终端窗口运行 ${ctx.bin} gateway run，看到网关启动后回到这里按回车继续：`);
       const recheck = await ctx.exec(ctx.bin, statusArgs, { stdio: 'pipe' });
@@ -2038,6 +2052,28 @@ export async function stepRestartGateway(options = {}) {
   });
   ctx.io.log('OpenClaw 网关已重启就绪。');
   return { ok: true, restarted: true, serviceInstalled: true };
+}
+
+// 网关还没装成后台服务又没在运行：直接装上并启动（安装命令自带启动），等它能连上。
+// 装不上或一直连不上就返回 false，退回让用户手动启动。
+const GATEWAY_INSTALL_CHECKS = 15;
+async function installGatewayService(ctx, statusArgs) {
+  ctx.io.log('网关还没装成后台服务，正在安装并启动...');
+  const result = await ctx.exec(ctx.bin, ['gateway', 'install'], { stdio: 'pipe' });
+  if (result?.error || result?.status !== 0) {
+    ctx.io.log(`自动安装网关服务没成功：${collectRawOutput(result).trim().slice(0, 300)}`);
+    return false;
+  }
+  for (let check = 0; check < GATEWAY_INSTALL_CHECKS; check++) {
+    const recheck = await ctx.exec(ctx.bin, statusArgs, { stdio: 'pipe' });
+    try {
+      if (isGatewayRuntimeRunning(JSON.parse((recheck?.stdout ?? '').trim()))) return true;
+    } catch {
+      // 还没就绪，接着等
+    }
+    await ctx.sleep(2000);
+  }
+  return false;
 }
 
 export async function stepShowOwnerQr(options = {}) {
