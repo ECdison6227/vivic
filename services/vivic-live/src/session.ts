@@ -86,6 +86,7 @@ interface Run {
   chunkSeq: number;
   chunks: Map<string, number>; // chunk_id -> ms, unacknowledged
   ackedMs: number;
+  stoppedAtMs?: number; // exact client playhead, including a stop received before ASR detects the interruption
   pump?: NodeJS.Timeout;
   drainTimer?: NodeJS.Timeout;
   historyIndex?: number;
@@ -96,8 +97,8 @@ interface Run {
   /** Delegations whose results this run was started to announce. */
   announcing?: string[];
   announceMode?: 'auto' | 'ask' | 'off';
-  /** UTF-16 offsets into the text actually enqueued for TTS, excluding transitions. */
-  resultSpans?: { id: string; start: number; text: string }[];
+  /** Number of TTS segments that must finish playing to deliver each result sentence. */
+  resultSentences?: Map<string, { text: string; endSegment: number }[]>;
   alreadyAnnounced?: boolean;
 }
 
@@ -116,8 +117,8 @@ interface Delegation {
   /** Final result waiting to be told to the user (MOSS-style proactive announcement). */
   announce?: 'pending' | 'done' | 'failed';
   result?: string;
-  announceRun?: string;
-  remaining?: { text: string; mode: Run['announceMode'] };
+  announceRun?: { id: string; failuresAtStart: number };
+  remaining?: { sentences: string[]; mode: Run['announceMode'] };
   announceSeparately?: boolean;
   announceFailures?: number;
 }
@@ -180,6 +181,17 @@ const TRACE = new Set(['input.speech.started', 'input.transcript.done', 'respons
   'response.ended', 'response.function_call_arguments.done', 'session.delegation.created', 'error']);
 const pick = (d: Json) => Object.fromEntries(['text', 'turn', 'name', 'arguments', 'objective', 'status', 'reason', 'error'].filter(k => d[k] !== undefined).map(k => [k, d[k]]));
 const SILENT = '[[SILENT]]';
+const sentenceSegmenter = new Intl.Segmenter('zh', { granularity: 'sentence' });
+// Match the whole utterance: even a short conclusion after an opener is already an answer.
+function isCardPreamble(text: string) {
+  return speakable(text).split(/[，,。.!！？?；;：:\n]/u).every(clause => {
+    const spoken = normalize(clause).replace(/^(?:好嘞|好的?|嗯嗯?)/, '').replace(/[啊呀哈哦]$/, '');
+    if (!spoken || /^(?:请?稍等(?:一下|片刻)?|(?:请|你可以)?看(?:一下)?(?:这张|下方的|屏幕上的)卡片)$/.test(spoken)) return true;
+    const action = spoken.replace(/^(?:让我|我)(?:先|来|这就)?/, '').replace(/^(?:帮你|给你|为你)/, '');
+    return /^(?:(?:整理|梳理|总结|归纳|列|展示|对比|看|查)一下|看一看|查一查|列出来(?:给你看)?)$/.test(action)
+      || /^(?:列|做|整理|生成)(?:了|成)?(?:一?[张个份])?(?:清单|卡片|表格|对比表)(?:给你看)?$/.test(action);
+  });
+}
 /** Short "is it done yet?" questions that should not cancel a pending search answer. */
 function isProgressAsk(text: string) {
   const t = text.replace(/[\s，。！？!?,.~～…]/g, '');
@@ -619,13 +631,17 @@ export class RealtimeSession {
     return parts.filter(Boolean).join('\n');
   }
 
-  private llmTools(): ToolSpec[] {
+  private canShowCard(run: Run) {
+    return this.cards && run.announceMode !== 'ask';
+  }
+
+  private llmTools(run: Run): ToolSpec[] {
     const specs: ToolSpec[] = [...this.tools.values()].map(t => ({
       type: 'function',
       function: { name: t.name, description: t.description + (t.executionMode !== 'sync' ? '（耗时操作，结果稍后返回）' : ''), parameters: t.parameters },
     }));
     specs.push(SEARCH_TOOL);
-    if (this.cards) specs.push(CARD_TOOL);
+    if (this.canShowCard(run)) specs.push(CARD_TOOL);
     if (this.delegation !== 'none') specs.push(DELEGATE_TOOL, CANCEL_TOOL);
     return specs;
   }
@@ -667,7 +683,10 @@ export class RealtimeSession {
     if (announcing?.length) {
       run.announcing = announcing;
       run.announceMode = this.announceMode;
-      for (const id of announcing) this.delegations.get(id)!.announceRun = run.id;
+      for (const id of announcing) {
+        const d = this.delegations.get(id)!;
+        d.announceRun = { id: run.id, failuresAtStart: d.announceFailures ?? 0 };
+      }
     }
     this.current = run;
     try {
@@ -685,7 +704,8 @@ export class RealtimeSession {
     const messages: ChatMessage[] = [{ role: 'system', content: this.systemPrompt() }, ...this.trimmedHistory()];
     const note = this.announceNote(run);
     if (note) messages.push({ role: 'system', content: note });
-    if (speechOnly) messages.push({ role: 'system', content: '现在用一两句话口头回答刚才的问题，直接说结论。不要逐字念卡片或工具回执。' });
+    if (speechOnly && run.announceMode !== 'ask') messages.push({ role: 'system', content: '现在用一两句话口头回答刚才的问题，直接说结论。不要逐字念卡片或工具回执。' });
+    const spokenBefore = speechOnly ? run.spokenText : '';
     const segmentQueue: string[] = [];
     let llmDone = false;
     let wake: (() => void) | null = null;
@@ -720,7 +740,7 @@ export class RealtimeSession {
     let fed = 0; // characters of fullText already given to the chunker
     const chunker = new SentenceChunker();
     try {
-      for await (const ev of chat(this.cfg.llm, messages, speechOnly ? [] : this.llmTools(), run.abort.signal)) {
+      for await (const ev of chat(this.cfg.llm, messages, speechOnly ? [] : this.llmTools(run), run.abort.signal)) {
         if (ev.type === 'text') {
           fullText += ev.delta;
           if (silent) continue;
@@ -759,10 +779,9 @@ export class RealtimeSession {
     } else if (!silent) for (const s of chunker.flush()) { const t = speakable(s); if (t) segmentQueue.push(t); }
     if (silent) { fullText = SILENT; segmentQueue.length = 0; toolCalls = []; } // history keeps only the marker, never prose the model could imitate aloud
     if (run.announcing && silent) run.alreadyAnnounced = true;
-    // A card may accompany streamed speech or be the model's entire message. Only the
-    // latter needs a spoken completion. Mixed batches keep the other tools' normal flow.
+    // A card-only message or a spoken preamble still needs the conclusion in this run.
     const needsCardSpeech = toolCalls.length > 0 && toolCalls.every(c => c.function.name === 'show_card')
-      && !run.segments.length && !segmentQueue.length;
+      && ((!run.segments.length && !segmentQueue.length) || isCardPreamble(fullText));
     if (!callsComplete) toolCalls = []; // truncated stream: never dispatch half-formed calls
     if (!needsCardSpeech && toolCalls.length && !normalize(fullText)) {
       const ack = this.ackFor(toolCalls);
@@ -774,8 +793,8 @@ export class RealtimeSession {
     if (!run.abort.signal.aborted && (toolCalls.length || !needsCardSpeech)) {
       // Record the turn and hand out tool calls now, without waiting for speech synthesis.
       run.historyIndex = this.pushHistory(toolCalls.length
-        ? { role: 'assistant', content: fullText || null, tool_calls: toolCalls }
-        : { role: 'assistant', content: fullText || '（无回应）' });
+        ? { role: 'assistant', content: needsCardSpeech ? null : fullText || null, tool_calls: toolCalls }
+        : { role: 'assistant', content: (spokenBefore + fullText) || '（无回应）' });
       if (toolCalls.length) this.dispatchTools(run, toolCalls);
     }
 
@@ -859,6 +878,7 @@ export class RealtimeSession {
   }
 
   private playedMs(run: Run) {
+    if (run.stoppedAtMs !== undefined) return run.stoppedAtMs;
     if (!run.playBase) return 0;
     return Math.max(run.ackedMs, Math.min(run.sentMs, Date.now() - run.playBase));
   }
@@ -909,15 +929,17 @@ export class RealtimeSession {
     if (run && msg.run_id === run.id && run.phase === 'draining') this.finishRun(run, 'completed');
   }
 
-  /** Client confirms where it stopped after response.audio.stop: refine what the user heard. */
+  /** The phone can stop locally before ASR signals the interruption, or acknowledge our stop afterward. */
   private playbackStopped(msg: Json) {
-    const run = this.lastInterrupted;
-    if (!run || msg.run_id !== run.id) return;
+    const run = [this.current, this.lastInterrupted].find(r => r && r.id === msg.run_id);
+    if (!run || run.stoppedAtMs !== undefined) return;
     const partial = msg.played_audio_ms ?? (run.ackedMs > 0 ? 0 : undefined);
     if (typeof partial !== 'number' || !Number.isFinite(partial)) return;
     const exact = Math.min(run.sentMs, run.ackedMs + Math.max(0, partial));
+    run.stoppedAtMs = exact;
+    if (run === this.current) return; // the phone stopped locally; ASR may still be producing the partial
     const heard = this.heardText(run, exact);
-    this.updateAnnouncementProgress(run, heard);
+    this.updateAnnouncementProgress(run, exact, true);
     if (run.announcing) this.scheduleDrain(300);
     const own = run.historyIndex !== undefined ? this.history[run.historyIndex] : undefined;
     if (own?.role === 'assistant') own.content = (heard || '……') + '（被用户打断）';
@@ -933,8 +955,12 @@ export class RealtimeSession {
 
   private finishRun(run: Run, status: 'completed' | 'aborted' | 'failed') {
     if (run.phase === 'done') return;
+    if (status === 'completed' && run.stoppedAtMs !== undefined && run.stoppedAtMs < run.sentMs) {
+      return this.interrupt(run, 'playback_stopped');
+    }
+    if (status === 'aborted') this.updateAnnouncementProgress(run, 0, true);
     if (status === 'completed' && run.announcing) {
-      this.updateAnnouncementProgress(run, run.spokenText);
+      this.updateAnnouncementProgress(run, run.sentMs);
       for (const id of run.announcing) {
         const d = this.delegations.get(id)!;
         if (run.alreadyAnnounced) d.announce = 'done'; // explicitly silent because answered in the meantime
@@ -952,12 +978,9 @@ export class RealtimeSession {
   private failRun(run: Run) {
     if (run.phase === 'done') return;
     run.abort.abort();
-    const heard = this.heardText(run, this.playedMs(run));
-    this.updateAnnouncementProgress(run, heard);
-    for (const id of run.announcing ?? []) {
-      const d = this.delegations.get(id)!;
-      if (d.announce === 'pending') this.announcementFailed(d);
-    }
+    const played = this.playedMs(run);
+    const heard = this.heardText(run, played);
+    this.updateAnnouncementProgress(run, played, true);
     if (run.audioStarted) {
       this.emit('response.audio.stop', { run_id: run.id, turn_id: run.turnId, reason: 'upstream_error' });
       this.emit('response.interrupted', { run_id: run.id, turn_id: run.turnId, text: heard, reason: 'upstream_error' });
@@ -1004,8 +1027,9 @@ export class RealtimeSession {
       this.stopRun(run, reason);
       return;
     }
-    const heard = this.heardText(run, this.playedMs(run));
-    this.updateAnnouncementProgress(run, heard);
+    const played = this.playedMs(run);
+    const heard = this.heardText(run, played);
+    this.updateAnnouncementProgress(run, played, true);
     run.abort.abort();
     this.emit('response.audio.stop', { run_id: run.id, turn_id: run.turnId, reason });
     this.emit('response.interrupted', { run_id: run.id, turn_id: run.turnId, text: heard, reason });
@@ -1063,8 +1087,8 @@ export class RealtimeSession {
     return [...this.delegations.entries()].filter(([, d]) => d.announce === 'pending' && d.status !== 'running' && d.status !== 'cancelled').map(([id]) => id);
   }
 
-  private announcementFailed(d: Delegation) {
-    d.announceFailures = (d.announceFailures ?? 0) + 1;
+  private announcementFailed(d: Delegation, previous = d.announceFailures ?? 0) {
+    d.announceFailures = previous + 1;
     if (d.announceFailures >= 3) d.announce = 'failed';
   }
 
@@ -1074,38 +1098,53 @@ export class RealtimeSession {
     const parts = announcementParts(draft, tasks.map(d => d.result ?? ''), partialDraft);
     const resuming = tasks.some(d => d.remaining && d.remaining.mode === run.announceMode);
     const segments: string[] = [];
-    run.resultSpans = [];
-    let pos = 0;
+    run.resultSentences = new Map();
     for (const { text, index } of parts) {
       if (index === undefined && resuming) continue; // no need to repeat the lead-in or the closing
       const remaining = index === undefined ? undefined : tasks[index].remaining;
-      const body = remaining && remaining.mode === run.announceMode ? remaining.text : text;
+      // A line wrap or an early TTS cut at a comma can occur inside a single instruction.
+      const body = remaining && remaining.mode === run.announceMode
+        ? remaining.sentences : Array.from(sentenceSegmenter.segment(text.replace(/[\r\n\u2028\u2029]+/g, ' ')), s => s.segment);
       const chunker = new SentenceChunker();
-      const pieces = [...chunker.push(body), ...chunker.flush()].map(speakable).filter(Boolean);
-      const spoken = pieces.join('');
-      if (index !== undefined && spoken) run.resultSpans.push({ id: ids[index], start: pos, text: spoken });
-      segments.push(...pieces);
-      pos += spoken.length;
+      const boundaries = [];
+      for (const sentence of body) {
+        const pieces = [...chunker.push(sentence), ...chunker.flush()].map(speakable).filter(Boolean);
+        if (!pieces.length) continue;
+        segments.push(...pieces);
+        boundaries.push({ text: sentence, endSegment: run.segments.length + segments.length });
+      }
+      if (index !== undefined && boundaries.length) run.resultSentences.set(ids[index], boundaries);
     }
     // If an unmarked batch cannot be attributed, ask for the missing summaries individually.
     for (const [i, d] of tasks.entries()) {
-      d.announceSeparately = ids.length > 1 && !run.resultSpans.some(span => span.id === ids[i]);
+      d.announceSeparately = ids.length > 1 && !run.resultSentences.has(ids[i]);
     }
     return segments;
   }
 
-  private updateAnnouncementProgress(run: Run, heard: string) {
-    for (const span of run.resultSpans ?? []) {
-      const d = this.delegations.get(span.id)!;
-      if (d.announceRun !== run.id) continue; // a newer attempt already owns this result
-      const remaining = span.text.slice(Math.max(0, heard.length - span.start));
-      if (normalize(remaining)) {
-        d.announce = 'pending';
-        d.remaining = { text: remaining, mode: run.announceMode };
-      } else {
-        d.announce = 'done';
-        d.remaining = undefined;
+  private updateAnnouncementProgress(run: Run, playedMs: number, countNoProgress = false) {
+    if (!run.announcing) return;
+    // Compare at PCM sample precision; chunk and segment sums can be fractional milliseconds.
+    const playedSamples = Math.round(playedMs * run.rate / 1000);
+    let endMs = 0;
+    let playedSegments = 0;
+    for (const seg of run.segments) {
+      endMs += seg.audioMs;
+      if (!seg.done || !seg.audioMs || Math.round(endMs * run.rate / 1000) > playedSamples) break;
+      playedSegments++;
+    }
+    for (const id of run.announcing) {
+      const d = this.delegations.get(id)!;
+      if (d.announceRun?.id !== run.id) continue;
+      const body = run.resultSentences?.get(id) ?? [];
+      const remaining = body.filter(s => s.endSegment > playedSegments);
+      if (body.length) {
+        d.announce = remaining.length ? 'pending' : 'done';
+        d.remaining = remaining.length ? { sentences: remaining.map(s => s.text), mode: run.announceMode } : undefined;
       }
+      if (remaining.length < body.length) d.announceFailures = 0;
+      // A later stop receipt revises this attempt, including its failure count.
+      else if (countNoProgress) this.announcementFailed(d, d.announceRun.failuresAtStart);
     }
   }
 
@@ -1137,7 +1176,7 @@ export class RealtimeSession {
       if (!args) { toolReply('参数不是合法的 JSON 对象，未执行。'); continue; }
 
       if (name === 'show_card') {
-        if (!this.cards) { toolReply('本会话已关闭卡片。'); continue; }
+        if (!this.canShowCard(run)) { toolReply(this.cards ? '本轮先询问用户要不要听结果。' : '本会话已关闭卡片。'); continue; }
         let card;
         try { card = readCard(args); }
         catch (err) { toolReply(`卡片未显示：${(err as Error).message}`); continue; }

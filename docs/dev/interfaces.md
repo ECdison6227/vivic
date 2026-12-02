@@ -295,7 +295,7 @@ openclaw migrate apply vivicloud --yes
 
 服务发出的主要动作：`session_attached`、`session.updated`、`voice_changed`、`media.configured`、`media.output.configured`、`client_context.updated`、`input.speech.started`、`input.speech.stopped`、`input.transcript.updated`、`input.transcript.done`、`output.transcript.updated`、`output.transcript.done`、`response.audio.started`、`response.audio.context`、`response.audio.done`、`response.audio.stop`、`response.card`、`response.interrupted`、`response.ended`、`response.function_call_arguments.done`、`response.done`、`session.delegation.*`、`session.files.attached`、`conversation.item.created`、`pong`、`error`。字段以 `session.ts` 里对应的 `emit` 为准。MOSS 原文里有、这里没列出的动作，服务会回 `unsupported_action`。
 
-`response.card` 的 `data` 含 `run_id`、`turn_id`、`card_id` 和 `card`。前两个编号与本轮语音一致，`card_id` 标识这张卡片。客户端可立即展示，无需发送 `response.create`。`card` 含最长 40 字的 `title`、可选图标名 `icon` 和 1 到 4 个 `blocks`，序列化后最多 6144 字节。组件字段沿用 Vivic Space 的 `cardBlockSchema`，支持 `text`、`sentence`、`stats`、`countdown`、`progress`、`stages`、`list`、`table`、`links`。
+`response.card` 的 `data` 含 `run_id`、`turn_id`、`card_id` 和 `card`。前两个编号与本轮语音一致，`card_id` 标识这张卡片。客户端可立即展示，无需发送 `response.create`。`card` 含最长 40 字的 `title`、可选图标名 `icon` 和 1 到 4 个 `blocks`，序列化后最多 6144 字节。组件字段沿用 Vivic Space 的 `cardBlockSchema`，支持 `text`、`sentence`、`stats`、`countdown`、`progress`、`stages`、`list`、`table`、`links`。客户端必须用纯文本渲染所有文字字段（`textContent`），图标按名称查表，链接只放行 `http`/`https`。
 
 ### 环境变量
 
