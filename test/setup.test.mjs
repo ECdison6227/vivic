@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join, resolve } from 'node:path';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+
 
 import {
   REPO_ROOT,
@@ -2117,12 +2118,24 @@ test('configureSystemProxy manages wizard-written proxy.proxyUrl across install,
   }
 });
 
-test('parseRawProxyUrlFromConfigText handles standard JSON and JSON5 comments/trailing commas', () => {
-  assert.equal(parseRawProxyUrlFromConfigText('{"proxy":{"proxyUrl":"http://127.0.0.1:7897"}}'), 'http://127.0.0.1:7897');
+test('parseRawProxyUrlFromConfigText handles standard JSON and JSON5 comments/trailing commas', async () => {
+  assert.equal(await parseRawProxyUrlFromConfigText('{"proxy":{"proxyUrl":"http://127.0.0.1:7897"}}'), 'http://127.0.0.1:7897');
   assert.equal(
-    parseRawProxyUrlFromConfigText('{\n  // user comment\n  "proxy": { "proxyUrl": "http://127.0.0.1:7890", },\n}'),
+    await parseRawProxyUrlFromConfigText('{\n  // user comment\n  "proxy": { "proxyUrl": "http://127.0.0.1:7890", },\n}'),
     'http://127.0.0.1:7890'
   );
-  assert.equal(parseRawProxyUrlFromConfigText('{"proxy":{}}'), null);
-  assert.equal(parseRawProxyUrlFromConfigText('not json'), null);
+  assert.equal(await parseRawProxyUrlFromConfigText('{"proxy":{}}'), null);
+  assert.equal(await parseRawProxyUrlFromConfigText('not json'), null);
+});
+
+// 一键安装的包不带依赖，向导先运行、第 1 步才装依赖：向导脚本顶部只能静态引入 Node 自带模块和本仓库文件，
+// 第三方包（qrcode、json5 等）要在用到时用 await import() 加载
+test('setup wizard scripts only statically import node builtins and local files', () => {
+  const files = ['scripts/setup.mjs', 'scripts/pair.mjs', ...readdirSync(resolve(REPO_ROOT, 'scripts/lib')).filter((f) => f.endsWith('.mjs')).map((f) => `scripts/lib/${f}`)];
+  for (const file of files) {
+    const text = readFileSync(resolve(REPO_ROOT, file), 'utf8');
+    for (const m of text.matchAll(/^\s*import\s[^;]*?from\s+['"]([^'"]+)['"]/gm)) {
+      assert.ok(m[1].startsWith('node:') || m[1].startsWith('.'), `${file} 顶部静态引入了 ${m[1]}：改成用到时 await import('${m[1]}')`);
+    }
+  }
 });

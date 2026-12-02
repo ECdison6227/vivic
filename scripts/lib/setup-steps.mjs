@@ -13,7 +13,6 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
-import JSON5 from 'json5';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -236,9 +235,10 @@ function clearManagedProxyFile(stateDir) {
   rmSync(managedProxyFile(stateDir), { force: true });
 }
 
-// OpenClaw 配置文件是 JSON5；读不懂时返回 null
-export function parseRawConfigText(text) {
+// OpenClaw 配置文件是 JSON5；读不懂时返回 null。json5 要等第 1 步装完依赖才有，所以用到时才加载
+export async function parseRawConfigText(text) {
   if (typeof text !== 'string' || !text.trim()) return null;
+  const { default: JSON5 } = await import('json5');
   try {
     return JSON5.parse(text);
   } catch {
@@ -246,16 +246,16 @@ export function parseRawConfigText(text) {
   }
 }
 
-export function parseRawProxyUrlFromConfigText(text) {
-  const parsed = parseRawConfigText(text);
+export async function parseRawProxyUrlFromConfigText(text) {
+  const parsed = await parseRawConfigText(text);
   return typeof parsed?.proxy?.proxyUrl === 'string' && parsed.proxy.proxyUrl.trim()
     ? parsed.proxy.proxyUrl.trim()
     : null;
 }
 
-function readRawProxyUrlFromFile(configFilePath) {
+async function readRawProxyUrlFromFile(configFilePath) {
   try {
-    return parseRawProxyUrlFromConfigText(readFileSync(configFilePath, 'utf8'));
+    return await parseRawProxyUrlFromConfigText(readFileSync(configFilePath, 'utf8'));
   } catch {
     return null;
   }
@@ -2128,7 +2128,7 @@ function envRefNames(value) {
 }
 
 // 配置文件不存在 → config 为 undefined；存在但读不懂（含 $include 分文件读不到）→ null
-function readServiceEnvSources(configFilePath) {
+async function readServiceEnvSources(configFilePath) {
   let text;
   try {
     text = readFileSync(configFilePath, 'utf8');
@@ -2136,7 +2136,7 @@ function readServiceEnvSources(configFilePath) {
     return { config: error?.code === 'ENOENT' ? undefined : null };
   }
   try {
-    return { config: resolveConfigIncludes(parseRawConfigText(text), dirname(configFilePath), 0) };
+    return { config: await resolveConfigIncludes(await parseRawConfigText(text), dirname(configFilePath), 0) };
   } catch {
     return { config: null };
   }
@@ -2144,13 +2144,13 @@ function readServiceEnvSources(configFilePath) {
 
 // 照 OpenClaw 的规则展开 $include：路径相对所在文件，多个文件依次深合并（数组拼接），同级的其他键覆盖被引入的内容
 const MAX_INCLUDE_DEPTH = 10;
-function resolveConfigIncludes(value, baseDir, depth) {
+async function resolveConfigIncludes(value, baseDir, depth) {
   if (value === null) throw new Error('unreadable config');
-  if (Array.isArray(value)) return value.map((item) => resolveConfigIncludes(item, baseDir, depth));
+  if (Array.isArray(value)) return Promise.all(value.map((item) => resolveConfigIncludes(item, baseDir, depth)));
   if (!value || typeof value !== 'object') return value;
   const rest = {};
   for (const [key, child] of Object.entries(value)) {
-    if (key !== '$include') rest[key] = resolveConfigIncludes(child, baseDir, depth);
+    if (key !== '$include') rest[key] = await resolveConfigIncludes(child, baseDir, depth);
   }
   if (!Object.hasOwn(value, '$include')) return rest;
   if (depth >= MAX_INCLUDE_DEPTH) throw new Error('include too deep');
@@ -2159,7 +2159,7 @@ function resolveConfigIncludes(value, baseDir, depth) {
   for (const item of items) {
     if (typeof item !== 'string') throw new Error('bad include');
     const filePath = resolve(baseDir, item);
-    const child = resolveConfigIncludes(parseRawConfigText(readFileSync(filePath, 'utf8')), dirname(filePath), depth + 1);
+    const child = await resolveConfigIncludes(await parseRawConfigText(readFileSync(filePath, 'utf8')), dirname(filePath), depth + 1);
     included = items.length > 1 ? deepMergeConfig(included, child) : child;
   }
   return deepMergeConfig(included, rest);
