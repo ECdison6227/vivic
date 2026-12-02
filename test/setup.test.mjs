@@ -968,7 +968,7 @@ test('stepRestartGateway installs the gateway service itself only on a fresh com
   const STOPPED_UNIT = '{"service":{"loaded":false,"runtime":{"status":"stopped"}}}\n';
   const READY = '{"service":{"loaded":true,"runtime":{"status":"running"}},"rpc":{"ok":true}}\n';
   const PROCESS_ONLY = '{"service":{"loaded":true,"runtime":{"status":"running"}},"rpc":{"ok":false}}\n';
-  const sources = (config = {}, dotEnvKeys = []) => async () => ({ config, dotEnvKeys });
+  const sources = (config = {}) => async () => ({ config });
   const readServiceEnvSources = sources();
 
   // 全新电脑：自动装成后台服务，等本机真连上才继续，不让用户另开窗口
@@ -1009,26 +1009,9 @@ test('stepRestartGateway installs the gateway service itself only on a fresh com
     assert.ok(calls.some((c) => c.args.join(' ') === 'gateway install'));
   }
 
-  // 配置引用的变量写在配置 env 段或状态目录 .env 里：后台读得到，照样自动装
-  for (const [config, dotEnvKeys] of [
-    [{ env: { vars: { MY_GATEWAY_PASSWORD: 'x' } }, gateway: { auth: { password: '${MY_GATEWAY_PASSWORD}' } } }, []],
-    [{ gateway: { auth: { token: { source: 'env', provider: 'default', id: 'MY_TOKEN' } } } }, ['MY_TOKEN']],
-    [{ gateway: { auth: { password: '${MY_GATEWAY_PASSWORD:-fallback}' } } }, []],
-  ]) {
-    let statusCalls = 0;
-    const { calls, exec } = createFakeExec((_bin, args) => {
-      const cmd = args.join(' ');
-      if (cmd === 'gateway status --json') return ok(++statusCalls === 1 ? FRESH : READY);
-      if (cmd === 'gateway install') return ok('');
-      throw new Error(`Unexpected: ${cmd}`);
-    });
-    const res = await stepRestartGateway({ exec, io, env: {}, bin: 'openclaw', sleep: noSleep, readServiceEnvSources: sources(config, dotEnvKeys), confirm: async () => '' });
-    assert.equal(res.serviceInstalled, true);
-    assert.ok(calls.some((c) => c.args.join(' ') === 'gateway install'));
-  }
-
   // 不自动装：已有停掉的服务定义、网关密码只在终端里、代理只在终端里——退回请用户在终端启动
-  // 网关密码、令牌或代理引用了只在终端里设的变量、配置文件读不懂
+  // 网关密码、令牌或代理引用了环境变量（含带默认值的）、分文件配置、配置文件读不懂
+  const allPrompts = [];
   for (const [status, env, config] of [
     [STOPPED_UNIT, {}, {}],
     [FRESH, { OPENCLAW_GATEWAY_PASSWORD: 'secret' }, {}],
@@ -1037,6 +1020,8 @@ test('stepRestartGateway installs the gateway service itself only on a fresh com
     [FRESH, {}, { gateway: { auth: { token: { source: 'env', provider: 'default', id: 'MY_TOKEN' } } } }],
     [FRESH, {}, { gateway: { auth: { token: '$MY_TOKEN' } } }],
     [FRESH, {}, { proxy: { proxyUrl: 'http://${PROXY_HOST}:3128' } }],
+    [FRESH, {}, { env: { vars: { MY_GATEWAY_PASSWORD: '' } }, gateway: { auth: { password: '${FALLBACK_PW:-x}' } } }],
+    [FRESH, {}, { gateway: { $include: './gateway.json5' } }],
     [FRESH, {}, null],
   ]) {
     const prompts = [];
@@ -1054,6 +1039,7 @@ test('stepRestartGateway installs the gateway service itself only on a fresh com
       sleep: noSleep, readServiceEnvSources: sources(config),
       confirm: async (p) => {
         prompts.push(p);
+        allPrompts.push(p);
         started = true;
         return '';
       },
@@ -1064,10 +1050,13 @@ test('stepRestartGateway installs the gateway service itself only on a fresh com
     assert.ok(!calls.some((c) => c.args.join(' ') === 'gateway install'));
   }
   assert.ok(logs.some((line) => line.includes('OPENCLAW_GATEWAY_PASSWORD')));
-  for (const name of ['MY_GATEWAY_PASSWORD', 'MY_TOKEN', 'PROXY_HOST']) {
+  for (const name of ['MY_GATEWAY_PASSWORD', 'MY_TOKEN', 'PROXY_HOST', 'FALLBACK_PW']) {
     assert.ok(logs.some((line) => line.includes(name) && line.includes('不自动安装')), name);
+    // 启动提示要让用户在新终端先设好同样的变量，并且不再建议装后台服务
+    assert.ok(allPrompts.some((p) => p.includes(name) && p.includes('先按你平时的方式设好')), name);
   }
   assert.ok(logs.some((line) => line.includes('读不懂 OpenClaw 配置文件')));
+  assert.ok(logs.some((line) => line.includes('分成了多个文件')));
 
   // 自动安装失败：退回请用户在终端启动
   {
