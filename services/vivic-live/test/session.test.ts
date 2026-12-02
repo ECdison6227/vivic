@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { announcementParts, announcementSentences } from '../src/announcement.ts';
+import { announcementParts } from '../src/announcement.ts';
 import { harness, llmText, llmTool, sleep } from './helpers.ts';
 
 test('voice-only session pushes a cleaned Space card and speaks the conclusion in the same run', async t => {
@@ -313,12 +313,13 @@ test('delegation_announce=off keeps results silent until asked', async () => {
   h.session.close();
 });
 
-test('announcement restart points use only explicit sentence endings', () => {
-  const split = (text: string) => announcementSentences(text).map(s => s.trim()).filter(Boolean);
-  assert.deepEqual(split('甲。乙！丙？丁；戊\r\n己\n庚! 辛?\t壬!'), ['甲。', '乙！', '丙？', '丁；', '戊', '己', '庚!', '辛?', '壬!']);
-  assert.deepEqual(split('A. B; C!D?E，F：G'), ['A. B; C!D?E，F：G']);
-  const warning = '请不要向 ABC Inc. 转账。';
-  assert.deepEqual(announcementParts(warning, ['转账。'], false).filter(p => p.index === 0), [{ index: 0, text: warning }]);
+test('unmarked results retain their conditions and ambiguous batches are requested separately', () => {
+  const action = '向这家商户转账或发验证码', warning = '核对完成前请勿执行以下操作\n' + action;
+  assert.deepEqual(announcementParts(warning, [action], false), [{ index: 0, text: warning }]);
+  const other = '明天有雨。';
+  assert.deepEqual(announcementParts(warning + other, [action, other], false), []);
+  assert.deepEqual(announcementParts(warning + other, [warning, other], false),
+    [{ index: 0, text: warning }, { index: 1, text: other }]);
 });
 
 for (const scenario of [
@@ -326,14 +327,17 @@ for (const scenario of [
   { name: 'the conclusion played but the closing did not', count: 1, wholeChunks: 2, partialMs: 0, retryIndex: -1 },
   { name: 'only the first of two results played', count: 2, wholeChunks: 2, partialMs: 0, retryIndex: 1 },
   { name: 'the first result and half of the second played', count: 2, wholeChunks: 2, partialMs: 50, retryIndex: 1 },
-  { name: 'stopping just after 别再 replays the whole warning and skips the preceding sentence',
-    count: 1, wholeChunks: 2, partialMs: 25, retryIndex: 0, warning: true },
+  { name: 'stopping just after 别再 also replays the preceding sentence of that result',
+    count: 1, wholeChunks: 2, partialMs: 25, retryIndex: 0, speech: '款项仍在核查。别再给这家店转账。', heardPrefix: '款项仍在核查。别再' },
+  { name: 'stopping at a newline before an action replays its governing condition',
+    count: 1, wholeChunks: 2, partialMs: 0, retryIndex: 0, silentRetry: true,
+    speech: '核对完成前请勿执行以下操作\n向这家商户转账或发验证码', heardPrefix: '核对完成前请勿执行以下操作' },
   { name: 'stopping at the dot in ABC Inc. replays the whole transfer warning',
-    count: 1, wholeChunks: 1, partialMs: 77, retryIndex: 0, dotted: '请不要向 ABC Inc. 转账。' },
+    count: 1, wholeChunks: 1, partialMs: 77, retryIndex: 0, speech: '请不要向 ABC Inc. 转账。', heardPrefix: '请不要向 ABC Inc.' },
   { name: 'stopping at the decimal point in 3.5 元 replays the whole payment warning',
-    count: 1, wholeChunks: 1, partialMs: 67, retryIndex: 0, dotted: '请不要支付 3.5 元。' },
+    count: 1, wholeChunks: 1, partialMs: 67, retryIndex: 0, speech: '请不要支付 3.5 元。', heardPrefix: '请不要支付 3.' },
   { name: 'stopping at the dot in example.com replays the whole domain warning',
-    count: 1, wholeChunks: 1, partialMs: 65, retryIndex: 0, dotted: '请不要向 example.com 转账。' },
+    count: 1, wholeChunks: 1, partialMs: 65, retryIndex: 0, speech: '请不要向 example.com 转账。', heardPrefix: '请不要向 example.' },
   { name: 'the phone reported its stop before ASR detected the interruption',
     count: 1, wholeChunks: 1, partialMs: 0, retryIndex: 0, early: true },
 ]) {
@@ -342,19 +346,20 @@ for (const scenario of [
       { objective: '查天气', result: '凌晨最低气温4°C', speech: '清早出门要穿厚外套。' },
       { objective: '查车次', result: 'G101 始发站为北京西', speech: '动车从西站出发。' },
     ].slice(0, scenario.count);
-    if (scenario.warning) tasks[0] = { objective: '查商家', result: '交易待核查，勿继续汇款。', speech: '款项仍在核查。别再给这家店转账。' };
-    if (scenario.dotted) tasks[0] = { objective: '核对付款信息', result: scenario.dotted, speech: scenario.dotted };
+    if (scenario.speech) tasks[0] = { objective: '核对付款信息', result: scenario.speech, speech: scenario.speech };
     const intro = '你刚才让我查的那件事，';
     const closing = '还想听细节吗？';
     const announcements: string[][] = [];
     const h = harness({
-      ttsChunks: 1, // one 100 ms chunk per sentence, so receipts determine the playhead exactly
+      ttsChunks: 1, // one 100 ms chunk per synthesis segment
       llm: b => {
         const note = b.messages.at(-1).content;
         if (b.messages.at(-1).role === 'system' && note.includes('现在主动')) {
           const pending = tasks.filter(task => note.includes(task.objective));
           announcements.push(pending.map(task => task.objective));
-          return llmText(intro + pending.map((task, i) => `[[${i + 1}]]${task.speech}[[/]]`).join('') + closing);
+          if (announcements.length > 1 && scenario.silentRetry) return llmText('[[SILENT]]');
+          // The model may try to continue from the interruption; replay must use the original full body.
+          return llmText(intro + pending.map((task, i) => `[[${i + 1}]]${announcements.length === 1 ? task.speech : '接着上次说。'}[[/]]`).join('') + closing);
         }
         if (b.messages.filter((m: any) => m.role === 'user').length > 1) return llmText('你说吧。');
         const tool_calls = tasks.map((task, index) => ({ index, id: 'call_' + index,
@@ -372,8 +377,8 @@ for (const scenario of [
     h.send({ action: 'playback.completed', ...ack.data });
     const initial = (await h.waitFor('response.audio.done', 2))[1].data;
     const chunks = h.find('response.audio.context').filter(e => e.data.run_id === initial.run_id);
-    assert.equal(chunks.length, tasks.length + 2 + (scenario.warning ? 1 : 0));
-    assert.equal(h.find('output.transcript.done')[1].data.text, intro + tasks.map(task => task.speech).join('') + closing);
+    assert.ok(chunks.length > scenario.wholeChunks);
+    assert.equal(h.find('output.transcript.done')[1].data.text, intro + tasks.map(task => task.speech.replaceAll('\n', '')).join('') + closing);
 
     // For the lead-in case, let the server clock overestimate playback. For the others,
     // receipts arrive after stop, while the server clock still underestimates playback.
@@ -391,12 +396,8 @@ for (const scenario of [
     h.asr.say('先听我说个别的事情', true);
     const userReply = (await h.waitFor('response.audio.done', 3))[2].data;
     assert.equal(h.find('output.transcript.done')[2].data.text, '你说吧。');
-    if (scenario.warning) {
-      assert.ok(h.requests.at(-1).messages.some((m: any) => m.content === intro + '款项仍在核查。别再（被用户打断）'));
-    }
-    if (scenario.dotted) {
-      const prefix = scenario.dotted.slice(0, scenario.dotted.indexOf('.') + 1);
-      assert.ok(h.requests.at(-1).messages.some((m: any) => m.content === intro + prefix + '（被用户打断）'));
+    if (scenario.heardPrefix) {
+      assert.ok(h.requests.at(-1).messages.some((m: any) => m.content === intro + scenario.heardPrefix + '（被用户打断）'));
     }
     assert.equal(announcements.length, 1);
     h.send({ action: 'playback.completed', ...userReply });
@@ -404,9 +405,8 @@ for (const scenario of [
     if (scenario.retryIndex >= 0) {
       const retry = (await h.waitFor('response.audio.done', 4))[3].data;
       const task = tasks[scenario.retryIndex];
-      const unheard = scenario.warning ? '别再给这家店转账。' : task.speech;
       assert.deepEqual(announcements[1], [task.objective]);
-      assert.equal(h.find('output.transcript.done')[3].data.text, unheard);
+      assert.equal(h.find('output.transcript.done')[3].data.text, task.speech.replaceAll('\n', ''));
       h.send({ action: 'playback.completed', ...retry });
     }
     await sleep(1600); // one quiet gap in which an incorrectly queued result would start again
@@ -414,7 +414,7 @@ for (const scenario of [
   });
 }
 
-test('three consecutive interruptions without a completed sentence stop announcements but retain the result', async t => {
+test('three interruptions without new playback progress stop whole-result retries but retain the result', async t => {
   const first = '请核对账单。', last = '别再给这家店转账。';
   let attempts = 0;
   const h = harness({ ttsChunks: 1, llm: b => {
@@ -437,19 +437,15 @@ test('three consecutive interruptions without a completed sentence stop announce
   h.send({ action: 'playback.completed', ...ack.data });
   for (let i = 0; i < 6; i++) {
     const audio = (await h.waitFor('response.audio.done', i + 2))[i + 1].data;
-    assert.equal(h.find('output.transcript.done')[i + 1].data.text, i <= 2 ? first + last : last);
+    assert.equal(h.find('output.transcript.done')[i + 1].data.text, first + last);
     h.asr.say('停一下', false);
-    if (i === 2) {
-      // The late receipt revises the third interruption: the first sentence was heard.
-      const chunk = h.find('response.audio.context').find(e => e.data.run_id === audio.run_id);
-      h.send({ action: 'playback.chunk.completed', ...chunk.data });
-    }
-    const stopped = { action: 'playback.stopped', ...audio, played_audio_ms: 0 };
+    // Half of the first segment is new progress on the third attempt, but not on the fourth.
+    const stopped = { action: 'playback.stopped', ...audio, played_audio_ms: i === 2 || i === 3 ? 50 : 0 };
     h.send(stopped);
     h.send(stopped);
   }
   await sleep(1700);
-  assert.equal(attempts, 6, 'three fresh no-progress attempts after the first sentence stopped the retries');
+  assert.equal(attempts, 6, 'three attempts without any additional playback stopped the retries');
   h.asr.say('刚才查到什么了', true);
   const replies = await h.waitFor('output.transcript.done', 8);
   assert.equal(replies[7].data.text, last);

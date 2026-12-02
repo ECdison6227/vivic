@@ -39,7 +39,7 @@ export interface Recogniser {
 import { synthesize, warmTts } from './providers/volcTts.ts';
 import { chat, type ChatMessage, type ToolCall, type ToolSpec } from './providers/llm.ts';
 import { SentenceChunker } from './text.ts';
-import { announcementParts, announcementSentences } from './announcement.ts';
+import { announcementParts } from './announcement.ts';
 import { bargeIn, isBackchannel, looksLikeSelfEcho, normalize } from './turn.ts';
 import { createVad, rms } from './audio.ts';
 import { runAgent, type AgentUpdate } from './sandbox/agent.ts';
@@ -97,8 +97,8 @@ interface Run {
   /** Delegations whose results this run was started to announce. */
   announcing?: string[];
   announceMode?: 'auto' | 'ask' | 'off';
-  /** Number of TTS segments that must finish playing to deliver each result sentence. */
-  resultSentences?: Map<string, { text: string; endSegment: number }[]>;
+  /** Half-open range of audio segments for each complete result body, excluding transitions. */
+  resultAudio?: Map<string, { text: string; start: number; end: number; priorPlayedMs: number }>;
   alreadyAnnounced?: boolean;
 }
 
@@ -118,7 +118,8 @@ interface Delegation {
   announce?: 'pending' | 'done' | 'failed';
   result?: string;
   announceRun?: { id: string; failuresAtStart: number };
-  remaining?: { sentences: string[]; mode: Run['announceMode'] };
+  /** Replay the full text. The high-water mark is only for counting attempts with no new playback. */
+  replay?: { text: string; mode: Run['announceMode']; maxPlayedMs: number };
   announceSeparately?: boolean;
   announceFailures?: number;
 }
@@ -764,8 +765,11 @@ export class RealtimeSession {
       if (run.abort.signal.aborted) { await tts; if (run.failed) this.failRun(run); return; }
       throw err;
     }
-    if (run.announcing && !silent) {
-      const parts = this.announcementSegments(run, fullText, textTruncated || toolCalls.length > 0);
+    if (run.announcing) {
+      // A silent draft can suppress fresh announcements, but cannot finish a known partial playback.
+      if (silent) { run.alreadyAnnounced = true; toolCalls = []; }
+      const parts = this.announcementSegments(run, silent ? '' : fullText, silent || textTruncated || toolCalls.length > 0);
+      if (parts.length) silent = false;
       segmentQueue.push(...parts);
       fullText = parts.join('');
     } else if (!silent && fed < fullText.length) for (const s of chunker.push(fullText.slice(fed))) { const t = speakable(s); if (t) { segmentQueue.push(t); emitted += t; } }
@@ -777,7 +781,6 @@ export class RealtimeSession {
       fullText = emitted + (emitted ? '……' : '') + ask;
     } else if (!silent) for (const s of chunker.flush()) { const t = speakable(s); if (t) segmentQueue.push(t); }
     if (silent) { fullText = SILENT; segmentQueue.length = 0; toolCalls = []; } // history keeps only the marker, never prose the model could imitate aloud
-    if (run.announcing && silent) run.alreadyAnnounced = true;
     // A card-only message or a spoken preamble still needs the conclusion in this run.
     const needsCardSpeech = toolCalls.length > 0 && toolCalls.every(c => c.function.name === 'show_card')
       && ((!run.segments.length && !segmentQueue.length) || isCardPreamble(fullText));
@@ -962,7 +965,7 @@ export class RealtimeSession {
       this.updateAnnouncementProgress(run, run.sentMs);
       for (const id of run.announcing) {
         const d = this.delegations.get(id)!;
-        if (run.alreadyAnnounced) d.announce = 'done'; // explicitly silent because answered in the meantime
+        if (run.alreadyAnnounced && !run.resultAudio?.has(id)) d.announce = 'done'; // answered in the meantime
         else if (d.announce === 'pending' && !d.announceSeparately) this.announcementFailed(d);
       }
     }
@@ -1095,27 +1098,30 @@ export class RealtimeSession {
     const ids = run.announcing!;
     const tasks = ids.map(id => this.delegations.get(id)!);
     const parts = announcementParts(draft, tasks.map(d => d.result ?? ''), partialDraft);
-    const resuming = tasks.some(d => d.remaining && d.remaining.mode === run.announceMode);
+    const replays = tasks.map(d => d.replay?.mode === run.announceMode ? d.replay : undefined);
+    const replaying = replays.some(Boolean);
+    // An incomplete result already has a full script, even if the new draft omits its marker.
+    for (const [index, replay] of replays.entries()) {
+      if (replay && !parts.some(p => p.index === index)) parts.push({ index, text: replay.text });
+    }
     const segments: string[] = [];
-    run.resultSentences = new Map();
+    run.resultAudio = new Map();
     for (const { text, index } of parts) {
-      if (index === undefined && resuming) continue; // no need to repeat the lead-in or the closing
-      const remaining = index === undefined ? undefined : tasks[index].remaining;
-      const body = remaining && remaining.mode === run.announceMode
-        ? remaining.sentences : announcementSentences(text);
+      if (index === undefined && replaying) continue;
+      const replay = index === undefined ? undefined : replays[index];
+      const body = replay?.text ?? text;
       const chunker = new SentenceChunker();
-      const boundaries = [];
-      for (const sentence of body) {
-        const pieces = [...chunker.push(sentence), ...chunker.flush()].map(speakable).filter(Boolean);
-        if (!pieces.length) continue;
-        segments.push(...pieces);
-        boundaries.push({ text: sentence, endSegment: run.segments.length + segments.length });
+      const pieces = [...chunker.push(body), ...chunker.flush()].map(speakable).filter(Boolean);
+      if (!pieces.length) continue;
+      const start = run.segments.length + segments.length;
+      segments.push(...pieces);
+      if (index !== undefined) {
+        run.resultAudio.set(ids[index], { text: body, start, end: start + pieces.length, priorPlayedMs: replay?.maxPlayedMs ?? 0 });
       }
-      if (index !== undefined && boundaries.length) run.resultSentences.set(ids[index], boundaries);
     }
     // If an unmarked batch cannot be attributed, ask for the missing summaries individually.
     for (const [i, d] of tasks.entries()) {
-      d.announceSeparately = ids.length > 1 && !run.resultSentences.has(ids[i]);
+      d.announceSeparately = ids.length > 1 && !run.resultAudio.has(ids[i]);
     }
     return segments;
   }
@@ -1124,25 +1130,31 @@ export class RealtimeSession {
     if (!run.announcing) return;
     // Compare at PCM sample precision; chunk and segment sums can be fractional milliseconds.
     const playedSamples = Math.round(playedMs * run.rate / 1000);
+    const boundaries = [0]; // PCM sample offsets at the edges of fully synthesized segments
     let endMs = 0;
-    let playedSegments = 0;
     for (const seg of run.segments) {
+      if (!seg.done || !seg.audioMs) break;
       endMs += seg.audioMs;
-      if (!seg.done || !seg.audioMs || Math.round(endMs * run.rate / 1000) > playedSamples) break;
-      playedSegments++;
+      boundaries.push(Math.round(endMs * run.rate / 1000));
     }
     for (const id of run.announcing) {
       const d = this.delegations.get(id)!;
       if (d.announceRun?.id !== run.id) continue;
-      const body = run.resultSentences?.get(id) ?? [];
-      const remaining = body.filter(s => s.endSegment > playedSegments);
-      if (body.length) {
-        d.announce = remaining.length ? 'pending' : 'done';
-        d.remaining = remaining.length ? { sentences: remaining.map(s => s.text), mode: run.announceMode } : undefined;
+      const body = run.resultAudio?.get(id);
+      if (body) {
+        const end = boundaries[body.end];
+        if (end !== undefined && playedSamples >= end) {
+          d.announce = 'done'; d.replay = undefined; d.announceFailures = 0;
+          continue;
+        }
+        const start = boundaries[body.start];
+        const playedMsInBody = start === undefined ? 0 : Math.max(0, playedSamples - start) * 1000 / run.rate;
+        d.announce = 'pending';
+        d.replay = { text: body.text, mode: run.announceMode, maxPlayedMs: Math.max(body.priorPlayedMs, playedMsInBody) };
+        if (playedMsInBody > body.priorPlayedMs) { d.announceFailures = 0; continue; }
       }
-      if (remaining.length < body.length) d.announceFailures = 0;
       // A later stop receipt revises this attempt, including its failure count.
-      else if (countNoProgress) this.announcementFailed(d, d.announceRun.failuresAtStart);
+      if (countNoProgress) this.announcementFailed(d, d.announceRun.failuresAtStart);
     }
   }
 
@@ -1153,7 +1165,7 @@ export class RealtimeSession {
       const tasks = run.announcing.map((id, i) => `${i + 1}=${describe([id])}（工具调用 ${this.delegations.get(id)!.callId}）`).join('、');
       const what = run.announceMode === 'ask' ? '每项只说哪个任务好了并问要不要听，不透露内容'
         : '每项只说一两句关键结论，成功或失败见对应的工具消息';
-      return `后台任务${tasks}有结果了。现在主动告诉用户，只播报列出的任务。${what}。把每项正文分别包在对应编号的标记内，例如 [[1]]第一项结论。[[/]]。开场过渡和结尾追问放在标记外。只听过开场或半句话的结果仍需补报。如果对话里已经把这些结果全部告诉过用户，只输出 ${SILENT}。`;
+      return `后台任务${tasks}有结果了。现在主动告诉用户，只播报列出的任务。${what}。每项的前提、否定条件和结论放在同一对编号标记内，例如 [[1]]第一项完整正文。[[/]]。开场过渡和结尾追问放在标记外。未完整播出的结果要从该条开头重报。如果对话里已经把这些结果全部告诉过用户，只输出 ${SILENT}。`;
     }
     const waiting = this.pendingAnnouncements();
     if (waiting.length && this.announceMode !== 'off') {
