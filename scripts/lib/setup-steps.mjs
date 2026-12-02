@@ -2062,7 +2062,7 @@ export async function stepRestartGateway(options = {}) {
         step,
         command: formatCommand(ctx.bin, ['gateway', 'run']),
         rawOutput: '网关一直没有运行，没法生成配对码。',
-        hint: `在另一个终端运行 ${ctx.bin} gateway run 后，再重新运行安装命令（${INSTALL_COMMAND}）。`,
+        hint: `${startHint.replace(/^请/, '')}，网关启动后再重新运行安装命令（${INSTALL_COMMAND}）。`,
       });
     }
     return { ok: true, restarted: false, serviceInstalled: false };
@@ -2085,24 +2085,23 @@ async function canAutoInstallGateway(ctx, statusData) {
   if (statusData?.service?.runtime?.missingUnit !== true) return { ok: false, terminalVars: [] };
   const sources = await ctx.readServiceEnvSources();
   if (sources.config === null) {
-    ctx.io.log('读不懂 OpenClaw 配置文件，没法确认后台服务能拿到网关密码和代理，所以不自动安装网关服务。');
+    ctx.io.log('读不懂 OpenClaw 配置文件（含它引用的分文件），没法确认后台服务能拿到网关密码和代理，所以不自动安装网关服务。');
     return { ok: false, terminalVars: [], unsure: true };
   }
   const config = sources.config ?? {};
-  // 分文件的配置（$include）里可能另有密码和代理设置，不逐个展开核对，直接不自动装
-  if (hasInclude(config)) {
-    ctx.io.log('OpenClaw 配置分成了多个文件，没法确认后台服务能拿到网关密码和代理，所以不自动安装网关服务。');
-    return { ok: false, terminalVars: [], unsure: true };
-  }
   const env = ctx.env ?? {};
   const isSet = (name) => Boolean(env[name]?.trim?.() || env[name.toLowerCase()]?.trim?.());
   const terminalVars = TERMINAL_ONLY_AUTH_ENV.filter(isSet);
   const proxyUrl = config.proxy?.enabled !== false ? config.proxy?.proxyUrl : undefined;
   // 配置里已经写了代理（比如第 3 步按系统代理写入的），后台服务照样能联网
   if (!(typeof proxyUrl === 'string' && proxyUrl.trim())) terminalVars.push(...TERMINAL_ONLY_PROXY_ENV.filter(isSet));
-  // 密码、令牌、代理引用了环境变量：后台和终端拿到的值未必一样（变量留空、带默认值），一律不自动装
+  // 密码、令牌、代理引用的环境变量：只有在配置 env 段里写了值、且当前终端没设成别的值，后台和向导才拿到同一个值
+  const configEnv = collectConfigEnv(config);
   for (const name of [config.gateway?.auth?.password, config.gateway?.auth?.token, proxyUrl].flatMap(envRefNames)) {
-    if (!terminalVars.includes(name)) terminalVars.push(name);
+    const saved = configEnv[name.toUpperCase()];
+    const terminal = env[name];
+    const same = Boolean(saved) && (terminal === undefined || terminal === saved);
+    if (!same && !terminalVars.includes(name)) terminalVars.push(name);
   }
   if (terminalVars.length > 0) {
     ctx.io.log(`网关要用环境变量 ${terminalVars.join('、')}，后台服务未必拿得到同样的值，所以不自动安装网关服务。`);
@@ -2111,11 +2110,19 @@ async function canAutoInstallGateway(ctx, statusData) {
   return { ok: true, terminalVars: [] };
 }
 
-function hasInclude(value, seen = new Set()) {
-  if (!value || typeof value !== 'object' || seen.has(value)) return false;
-  seen.add(value);
-  if (!Array.isArray(value) && Object.hasOwn(value, '$include')) return true;
-  return Object.values(value).some((child) => hasInclude(child, seen));
+// 配置 env 段（env.vars 和 env 下的字符串项）会被后台服务带上；只认非空值
+function collectConfigEnv(config) {
+  const envConfig = config?.env;
+  if (!envConfig || typeof envConfig !== 'object') return {};
+  const out = {};
+  const entries = [
+    ...Object.entries(envConfig.vars ?? {}),
+    ...Object.entries(envConfig).filter(([key]) => key !== 'shellEnv' && key !== 'vars'),
+  ];
+  for (const [key, value] of entries) {
+    if (typeof value === 'string' && value.trim()) out[key.toUpperCase()] = value;
+  }
+  return out;
 }
 
 // 配置值引用的环境变量名：{source:"env",id}、整串 $VAR、串里的 ${VAR} 或 ${VAR:-默认值}
@@ -2127,15 +2134,51 @@ function envRefNames(value) {
   return [...value.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}/g)].map((m) => m[1]);
 }
 
-// 配置文件不存在 → config 为 undefined；存在但读不懂 → null
+// 配置文件不存在 → config 为 undefined；存在但读不懂（含 $include 分文件读不到）→ null
 function readServiceEnvSources(configFilePath) {
-  let config;
+  let text;
   try {
-    config = parseRawConfigText(readFileSync(configFilePath, 'utf8'));
+    text = readFileSync(configFilePath, 'utf8');
   } catch (error) {
-    config = error?.code === 'ENOENT' ? undefined : null;
+    return { config: error?.code === 'ENOENT' ? undefined : null };
   }
-  return { config };
+  try {
+    return { config: resolveConfigIncludes(parseRawConfigText(text), dirname(configFilePath), 0) };
+  } catch {
+    return { config: null };
+  }
+}
+
+// 照 OpenClaw 的规则展开 $include：路径相对所在文件，多个文件依次深合并（数组拼接），同级的其他键覆盖被引入的内容
+const MAX_INCLUDE_DEPTH = 10;
+function resolveConfigIncludes(value, baseDir, depth) {
+  if (value === null) throw new Error('unreadable config');
+  if (Array.isArray(value)) return value.map((item) => resolveConfigIncludes(item, baseDir, depth));
+  if (!value || typeof value !== 'object') return value;
+  const rest = {};
+  for (const [key, child] of Object.entries(value)) {
+    if (key !== '$include') rest[key] = resolveConfigIncludes(child, baseDir, depth);
+  }
+  if (!Object.hasOwn(value, '$include')) return rest;
+  if (depth >= MAX_INCLUDE_DEPTH) throw new Error('include too deep');
+  const items = Array.isArray(value.$include) ? value.$include : [value.$include];
+  let included = {};
+  for (const item of items) {
+    if (typeof item !== 'string') throw new Error('bad include');
+    const filePath = resolve(baseDir, item);
+    const child = resolveConfigIncludes(parseRawConfigText(readFileSync(filePath, 'utf8')), dirname(filePath), depth + 1);
+    included = items.length > 1 ? deepMergeConfig(included, child) : child;
+  }
+  return deepMergeConfig(included, rest);
+}
+
+function deepMergeConfig(target, source) {
+  if (Array.isArray(target) && Array.isArray(source)) return [...target, ...source];
+  const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
+  if (!isObj(target) || !isObj(source)) return source;
+  const out = { ...target };
+  for (const [key, value] of Object.entries(source)) out[key] = key in out ? deepMergeConfig(out[key], value) : value;
+  return out;
 }
 
 // 网关还没装成后台服务又没在运行：直接装上并启动（安装命令自带启动），等本机能连上它。

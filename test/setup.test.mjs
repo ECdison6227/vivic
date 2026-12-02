@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 
 import {
   REPO_ROOT,
@@ -1009,6 +1011,42 @@ test('stepRestartGateway installs the gateway service itself only on a fresh com
     assert.ok(calls.some((c) => c.args.join(' ') === 'gateway install'));
   }
 
+  // 引用的变量在配置 env 段里有值、终端没设或设成同样的值：后台和向导拿到同一个值，照样自动装
+  for (const env of [{}, { MY_GATEWAY_PASSWORD: 'saved' }]) {
+    let statusCalls = 0;
+    const { calls, exec } = createFakeExec((_bin, args) => {
+      const cmd = args.join(' ');
+      if (cmd === 'gateway status --json') return ok(++statusCalls === 1 ? FRESH : READY);
+      if (cmd === 'gateway install') return ok('');
+      throw new Error(`Unexpected: ${cmd}`);
+    });
+    const config = { env: { vars: { MY_GATEWAY_PASSWORD: 'saved' } }, gateway: { auth: { password: '${MY_GATEWAY_PASSWORD:-x}' } } };
+    const res = await stepRestartGateway({ exec, io, env, bin: 'openclaw', sleep: noSleep, readServiceEnvSources: sources(config), confirm: async () => '' });
+    assert.equal(res.serviceInstalled, true);
+    assert.ok(calls.some((c) => c.args.join(' ') === 'gateway install'));
+  }
+
+  // 分文件配置：照 OpenClaw 规则展开 $include，子文件里引用的变量也列进启动提示；最后报错的提示同样要求先设好变量
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'vivic-include-'));
+    writeFileSync(join(dir, 'openclaw.json'), '{ "gateway": { "$include": "./parts/gateway.json5" } }');
+    mkdirSync(join(dir, 'parts'));
+    writeFileSync(join(dir, 'parts', 'gateway.json5'), '{ "auth": { "password": "${INCLUDED_PW}" }, // 注释\n}');
+    const prompts = [];
+    const { calls, exec } = createFakeExec((_bin, args) => {
+      const cmd = args.join(' ');
+      if (cmd === 'gateway status --json') return ok(FRESH);
+      throw new Error(`Unexpected: ${cmd}`);
+    });
+    await assert.rejects(
+      () => stepRestartGateway({ exec, io, env: {}, bin: 'openclaw', sleep: noSleep, configPath: join(dir, 'openclaw.json'), confirm: async (p) => { prompts.push(p); return ''; } }),
+      (err) => err instanceof SetupStepError && err.hint.includes('INCLUDED_PW') && /gateway run/.test(err.hint)
+    );
+    assert.ok(prompts.length > 0 && prompts.every((p) => p.includes('INCLUDED_PW')));
+    assert.ok(!calls.some((c) => c.args.join(' ') === 'gateway install'));
+    rmSync(dir, { recursive: true, force: true });
+  }
+
   // 不自动装：已有停掉的服务定义、网关密码只在终端里、代理只在终端里——退回请用户在终端启动
   // 网关密码、令牌或代理引用了环境变量（含带默认值的）、分文件配置、配置文件读不懂
   const allPrompts = [];
@@ -1021,7 +1059,7 @@ test('stepRestartGateway installs the gateway service itself only on a fresh com
     [FRESH, {}, { gateway: { auth: { token: '$MY_TOKEN' } } }],
     [FRESH, {}, { proxy: { proxyUrl: 'http://${PROXY_HOST}:3128' } }],
     [FRESH, {}, { env: { vars: { MY_GATEWAY_PASSWORD: '' } }, gateway: { auth: { password: '${FALLBACK_PW:-x}' } } }],
-    [FRESH, {}, { gateway: { $include: './gateway.json5' } }],
+    [FRESH, { MY_GATEWAY_PASSWORD: 'other' }, { env: { vars: { MY_GATEWAY_PASSWORD: 'saved' } }, gateway: { auth: { password: '${MY_GATEWAY_PASSWORD}' } } }],
     [FRESH, {}, null],
   ]) {
     const prompts = [];
@@ -1056,9 +1094,8 @@ test('stepRestartGateway installs the gateway service itself only on a fresh com
     assert.ok(allPrompts.some((p) => p.includes(name) && p.includes('先按你平时的方式设好')), name);
   }
   assert.ok(logs.some((line) => line.includes('读不懂 OpenClaw 配置文件')));
-  assert.ok(logs.some((line) => line.includes('分成了多个文件')));
-  // 分文件、读不懂：同样提醒先设好变量，且不建议装后台服务
-  assert.equal(allPrompts.filter((p) => p.includes('如果用到环境变量')).length, 2);
+  // 读不懂：同样提醒先设好变量，且不建议装后台服务
+  assert.equal(allPrompts.filter((p) => p.includes('如果用到环境变量')).length, 1);
   assert.equal(logs.filter((line) => line.includes('如需开机自动运行')).length, 1);
 
   // 自动安装失败：退回请用户在终端启动
