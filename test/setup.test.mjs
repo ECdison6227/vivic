@@ -1012,7 +1012,7 @@ test('stepRestartGateway installs the gateway service itself only on a fresh com
   }
 
   // 引用的变量在配置 env 段里有值、终端没设或设成同样的值：后台和向导拿到同一个值，照样自动装
-  for (const env of [{}, { MY_GATEWAY_PASSWORD: 'saved' }]) {
+  for (const env of [{}, { MY_GATEWAY_PASSWORD: 'saved' }, { MY_GATEWAY_PASSWORD: ' ' }]) {
     let statusCalls = 0;
     const { calls, exec } = createFakeExec((_bin, args) => {
       const cmd = args.join(' ');
@@ -1031,7 +1031,7 @@ test('stepRestartGateway installs the gateway service itself only on a fresh com
     const dir = mkdtempSync(join(tmpdir(), 'vivic-include-'));
     writeFileSync(join(dir, 'openclaw.json'), '{ "gateway": { "$include": "./parts/gateway.json5" } }');
     mkdirSync(join(dir, 'parts'));
-    writeFileSync(join(dir, 'parts', 'gateway.json5'), '{ "auth": { "password": "${INCLUDED_PW}" }, // 注释\n}');
+    writeFileSync(join(dir, 'parts', 'gateway.json5'), '{ auth: { password: \'${INCLUDED_PW}\' }, // 注释\n}');
     const prompts = [];
     const { calls, exec } = createFakeExec((_bin, args) => {
       const cmd = args.join(' ');
@@ -1060,6 +1060,7 @@ test('stepRestartGateway installs the gateway service itself only on a fresh com
     [FRESH, {}, { proxy: { proxyUrl: 'http://${PROXY_HOST}:3128' } }],
     [FRESH, {}, { env: { vars: { MY_GATEWAY_PASSWORD: '' } }, gateway: { auth: { password: '${FALLBACK_PW:-x}' } } }],
     [FRESH, { MY_GATEWAY_PASSWORD: 'other' }, { env: { vars: { MY_GATEWAY_PASSWORD: 'saved' } }, gateway: { auth: { password: '${MY_GATEWAY_PASSWORD}' } } }],
+    [FRESH, { MY_GATEWAY_PASSWORD: 'same' }, { env: { vars: { my_gateway_password: 'same' } }, gateway: { auth: { password: '${MY_GATEWAY_PASSWORD}' } } }],
     [FRESH, {}, null],
   ]) {
     const prompts = [];

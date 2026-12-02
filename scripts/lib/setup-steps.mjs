@@ -13,6 +13,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
+import JSON5 from 'json5';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -235,22 +236,13 @@ function clearManagedProxyFile(stateDir) {
   rmSync(managedProxyFile(stateDir), { force: true });
 }
 
-// 本地配置文件允许注释和尾逗号；读不懂时返回 null
+// OpenClaw 配置文件是 JSON5；读不懂时返回 null
 export function parseRawConfigText(text) {
   if (typeof text !== 'string' || !text.trim()) return null;
   try {
-    return JSON.parse(text);
+    return JSON5.parse(text);
   } catch {
-    const cleaned = text
-      .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, (m) =>
-        m.startsWith('"') || m.startsWith("'") ? m : ''
-      )
-      .replace(/,\s*([}\]])/g, '$1');
-    try {
-      return JSON.parse(cleaned);
-    } catch {
-      return null;
-    }
+    return null;
   }
 }
 
@@ -2098,8 +2090,9 @@ async function canAutoInstallGateway(ctx, statusData) {
   // 密码、令牌、代理引用的环境变量：只有在配置 env 段里写了值、且当前终端没设成别的值，后台和向导才拿到同一个值
   const configEnv = collectConfigEnv(config);
   for (const name of [config.gateway?.auth?.password, config.gateway?.auth?.token, proxyUrl].flatMap(envRefNames)) {
-    const saved = configEnv[name.toUpperCase()];
-    const terminal = env[name];
+    // 照 OpenClaw：终端里非空的值优先，留空等于没设；变量名在 Mac 和 Linux 上区分大小写
+    const saved = configEnv[name];
+    const terminal = env[name]?.trim() ? env[name] : undefined;
     const same = Boolean(saved) && (terminal === undefined || terminal === saved);
     if (!same && !terminalVars.includes(name)) terminalVars.push(name);
   }
@@ -2120,7 +2113,7 @@ function collectConfigEnv(config) {
     ...Object.entries(envConfig).filter(([key]) => key !== 'shellEnv' && key !== 'vars'),
   ];
   for (const [key, value] of entries) {
-    if (typeof value === 'string' && value.trim()) out[key.toUpperCase()] = value;
+    if (typeof value === 'string' && value.trim()) out[key] = value;
   }
   return out;
 }
