@@ -28,8 +28,10 @@ const EXPLICIT_PATH_START_RE = /^(?:[A-Za-z]:[/\\]|\\\\[A-Za-z0-9._-]+\\|~[/\\]|
 const FILE_EXT_SUFFIX_RE = /(?:^|[^.\s/\\])\.([A-Za-z0-9]{1,8})$/;
 const PROSE_LEAD_VERB_RE = /^(?:run|use|call|exec|execute|open|edit|see|check|view|read|write|copy|move|pass|set|add|load|test|try|with|from|via|in|on|at|to|for|by|of|as|and|or)$/i;
 const PROSE_DIR_BREAK_WORD_RE = /^(?:into|onto|from|via|then|see|run|use|call|exec|execute|check|open|edit|view)$/i;
+const PROSE_AFTER_EXT_WORD_RE = /^(?:and|or|to|in|on|at|for|with|vs|as|by|from|into|onto|via|then)$/i;
 const BARE_FILENAME_CN_LEAD_RE = /^[含见如将把用按由向往从到对给在请先再][^`/\\]*`/;
 const BARE_FILENAME_CN_JOIN_RE = /`[与和或及至到为成][A-Za-z0-9._-]+\.[A-Za-z0-9]{1,8}$/;
+const UNIT_NUM_SEG_RE = /^\d+(?:\.\d+)?(?:元|块|角|分|万|亿|%|度|吨|千克|克|米|千米|件|次|人|户|笔|份|套|台|个|天|日|周|月|季|年|小时|分钟|秒|[A-Za-z]{1,4})$/;
 
 function escapePlainSegment(segment: string, atLineStart: boolean): string {
   let text = segment
@@ -118,6 +120,68 @@ function closingDelimiterFor(openChar: string): string {
   }
 }
 
+function openingDelimiterFor(closeChar: string): string {
+  switch (closeChar) {
+    case ")": return "(";
+    case "）": return "（";
+    case "]": return "[";
+    case "】": return "【";
+    case ">": return "<";
+    case "」": return "「";
+    case "』": return "『";
+    case "》": return "《";
+    case "”": return "“";
+    case "’": return "‘";
+    default: return "";
+  }
+}
+
+function findEnclosingCloseDelimiter(trimmed: string, index: number): { openChar: string; closeChar: string } {
+  if (index <= 0) return { openChar: "", closeChar: "" };
+  const imm = trimmed[index - 1];
+  if (imm === "\"" || imm === "'") {
+    let count = 0;
+    for (let p = 0; p < index; p++) {
+      if (trimmed[p] === "`") {
+        const hit = matchPairedCodeSpan(trimmed, p);
+        if (hit.span) {
+          p += hit.span.length - 1;
+          continue;
+        }
+      }
+      if (trimmed[p] === imm) count++;
+    }
+    if (count % 2 === 1) return { openChar: imm, closeChar: imm };
+  }
+
+  const stack: { openChar: string; closeChar: string }[] = [];
+  for (let p = 0; p < index; p++) {
+    const ch = trimmed[p];
+    if (ch === "`") {
+      const hit = matchPairedCodeSpan(trimmed, p);
+      if (hit.span) {
+        p += hit.span.length - 1;
+        continue;
+      }
+    }
+    const closeForOpen = closingDelimiterFor(ch);
+    if (closeForOpen && closeForOpen !== ch) {
+      stack.push({ openChar: ch, closeChar: closeForOpen });
+      continue;
+    }
+    const openForClose = openingDelimiterFor(ch);
+    if (openForClose) {
+      for (let s = stack.length - 1; s >= 0; s--) {
+        if (stack[s].closeChar === ch) {
+          stack.length = s;
+          break;
+        }
+      }
+    }
+  }
+  return stack.length > 0 ? stack[stack.length - 1] : { openChar: "", closeChar: "" };
+}
+
 function isPathRightBoundary(str: string, pos: number): boolean {
   return pos >= str.length || PATH_BOUNDARY_AFTER_RE.test(str[pos]);
 }
@@ -134,43 +198,40 @@ function computeFallbackUrlLen(trimmed: string, index: number): number {
   if (!nonSpaceMatch) return 0;
   const rawSpan = nonSpaceMatch[0];
 
-  const prevChar = index > 0 ? trimmed[index - 1] : "";
-  const closePair = closingDelimiterFor(prevChar);
+  const { openChar, closeChar: closePair } = findEnclosingCloseDelimiter(trimmed, index);
   let capLen = rawSpan.length;
-  let bracketDepth = 0;
-  for (let k = 0; k < rawSpan.length; k++) {
-    const ch = rawSpan[k];
-    if (ch === "`") {
-      const hit = matchPairedCodeSpan(rawSpan, k);
-      if (hit.span) {
-        k += hit.span.length - 1;
-        continue;
+  if (closePair) {
+    let depth = 0;
+    for (let k = 0; k < rawSpan.length; k++) {
+      const ch = rawSpan[k];
+      if (ch === "`") {
+        const hit = matchPairedCodeSpan(rawSpan, k);
+        if (hit.span) {
+          k += hit.span.length - 1;
+          continue;
+        }
       }
-    }
-    if (closePair && prevChar === closePair && ch === closePair) {
-      capLen = k;
-      break;
-    }
-    if (/[([（【「『《]/.test(ch)) {
-      bracketDepth++;
-      continue;
-    }
-    if (/[)\]）】」』》]/.test(ch)) {
-      if (bracketDepth === 0) {
-        capLen = k;
-        break;
+      if (openChar === closePair) {
+        if (ch === closePair) {
+          capLen = k;
+          break;
+        }
+      } else if (ch === openChar) {
+        depth++;
+      } else if (ch === closePair) {
+        if (depth === 0) {
+          capLen = k;
+          break;
+        }
+        depth--;
       }
-      bracketDepth--;
-      continue;
-    }
-    if (closePair && ch === closePair && bracketDepth === 0) {
-      capLen = k;
-      break;
     }
   }
 
   const span = rawSpan.slice(0, capLen);
-  let lastClauseSep = -1;
+  let lastAnySep = -1;
+  let lastPreQuerySep = -1;
+  let lastStrongQuerySep = -1;
   let seenQueryOrHash = false;
   for (let k = 0; k < span.length; k++) {
     const ch = span[k];
@@ -179,7 +240,12 @@ function computeFallbackUrlLen(trimmed: string, index: number): number {
       continue;
     }
     if (/[，。；！？、]/.test(ch) || (!seenQueryOrHash && ch === "：")) {
-      lastClauseSep = k;
+      lastAnySep = k;
+      if (!seenQueryOrHash) {
+        lastPreQuerySep = k;
+      } else if (/[。；！]/.test(ch)) {
+        lastStrongQuerySep = k;
+      }
       continue;
     }
     if (ch === "`") {
@@ -187,14 +253,26 @@ function computeFallbackUrlLen(trimmed: string, index: number): number {
       if (codeHit.span) {
         const endInSpan = k + codeHit.span.length;
         const crossesSpan = endInSpan > span.length;
-        const between = lastClauseSep > 0 ? span.slice(lastClauseSep + 1, k) : "";
+        if (crossesSpan) {
+          return Math.max(1, lastAnySep > 0 ? lastAnySep : k);
+        }
+        const activeSep =
+          seenQueryOrHash
+            ? lastStrongQuerySep > 0
+              ? lastStrongQuerySep
+              : lastAnySep > 0 && span.slice(lastAnySep + 1, k).endsWith("：")
+                ? lastAnySep
+                : -1
+            : lastPreQuerySep;
+        const between = activeSep > 0 ? span.slice(activeSep + 1, k) : "";
         const atClauseTail = endInSpan === span.length || /^[，。；！？、)）\]】」』》”’"']/.test(span.slice(endInSpan));
-        const proseAfterClause = lastClauseSep > 0 && between.length > 0 && atClauseTail;
-        if (crossesSpan || proseAfterClause) {
-          return Math.max(1, lastClauseSep > 0 ? lastClauseSep : k);
+        if (activeSep > 0 && between.length > 0 && atClauseTail) {
+          return Math.max(1, activeSep);
         }
         k = endInSpan - 1;
-        lastClauseSep = -1;
+        lastAnySep = -1;
+        lastPreQuerySep = -1;
+        lastStrongQuerySep = -1;
       } else {
         k += codeHit.skip - 1;
       }
@@ -221,17 +299,21 @@ function computeFallbackPathLen(trimmed: string, index: number): number {
     }
   }
 
-  const prevChar = index > 0 ? trimmed[index - 1] : "";
-  const closePair = closingDelimiterFor(prevChar);
+  const { openChar, closeChar: closePair } = findEnclosingCloseDelimiter(trimmed, index);
+  let closeDepth = 0;
   let innerBracketDepth = 0;
   let hasSeenSep = false;
   let totalBackticks = 0;
+  let hasPlainPathPart = false;
+  let firstSegText = "";
+  let segIndex = 0;
   let segStart = index;
   let spacesInSeg = 0;
   let disallowSpaceInSeg = false;
   let sawOpenBracketInSeg = false;
   let wordHasPlain = false;
   let wordHasBacktick = false;
+  let segHasPlain = false;
   let segHasAttachedBacktick = false;
   let lastValidEnd = 0;
 
@@ -265,7 +347,15 @@ function computeFallbackPathLen(trimmed: string, index: number): number {
     }
     if (hasExt) {
       lastValidEnd = pos;
-    } else if (isExplicitPath && spacesInSeg === 0 && !disallowSpaceInSeg && !sawOpenBracketInSeg) {
+      return;
+    }
+    const canEndWithoutExt =
+      spacesInSeg === 0 &&
+      !disallowSpaceInSeg &&
+      !sawOpenBracketInSeg &&
+      (isExplicitPath ||
+        ((hasPlainPathPart || segHasPlain) && !UNIT_NUM_SEG_RE.test(firstSegText)));
+    if (canEndWithoutExt) {
       lastValidEnd = pos;
     }
   };
@@ -274,35 +364,58 @@ function computeFallbackPathLen(trimmed: string, index: number): number {
   if (/^[A-Za-z]:[/\\]/.test(rest)) {
     k += 2;
     wordHasPlain = true;
+    segHasPlain = true;
   }
 
   while (k < trimmed.length) {
     const ch = trimmed[k];
 
-    if (closePair && prevChar === closePair && ch === closePair && innerBracketDepth === 0) {
-      recordCheckpoint(k);
-      break;
+    if (closePair) {
+      if (openChar === closePair) {
+        if (ch === closePair && innerBracketDepth === 0) {
+          recordCheckpoint(k);
+          break;
+        }
+      } else if (ch === openChar) {
+        closeDepth++;
+      } else if (ch === closePair) {
+        if (closeDepth === 0) {
+          recordCheckpoint(k);
+          break;
+        }
+        closeDepth--;
+      }
     }
 
     if (/[([（【「『《]/.test(ch)) {
       recordCheckpoint(k);
-      if (endsWithFileExt(trimmed.slice(segStart, k))) {
-        break;
-      }
       innerBracketDepth++;
       sawOpenBracketInSeg = true;
       wordHasPlain = true;
+      segHasPlain = true;
       k++;
       continue;
     }
 
     if (/[)\]）】」』》]/.test(ch)) {
-      if (innerBracketDepth === 0) {
+      if (innerBracketDepth > 0) {
+        innerBracketDepth--;
+        wordHasPlain = true;
+        segHasPlain = true;
+        k++;
+        if (isPathRightBoundary(trimmed, k)) {
+          recordCheckpoint(k);
+        }
+        continue;
+      }
+      if (/[）】」』》]/.test(ch)) {
         recordCheckpoint(k);
         break;
       }
-      innerBracketDepth--;
+      recordCheckpoint(k);
+      sawOpenBracketInSeg = true;
       wordHasPlain = true;
+      segHasPlain = true;
       k++;
       if (isPathRightBoundary(trimmed, k)) {
         recordCheckpoint(k);
@@ -310,18 +423,21 @@ function computeFallbackPathLen(trimmed: string, index: number): number {
       continue;
     }
 
-    if (closePair && ch === closePair && innerBracketDepth === 0) {
-      recordCheckpoint(k);
-      break;
-    }
-
     if (ch === "/" || ch === "\\") {
       if (innerBracketDepth > 0) {
         wordHasPlain = true;
+        segHasPlain = true;
         k++;
         continue;
       }
+      if (segIndex === 0) {
+        firstSegText = trimmed.slice(segStart, k);
+      }
+      if (segHasPlain) {
+        hasPlainPathPart = true;
+      }
       hasSeenSep = true;
+      segIndex++;
       k++;
       segStart = k;
       spacesInSeg = 0;
@@ -329,6 +445,7 @@ function computeFallbackPathLen(trimmed: string, index: number): number {
       sawOpenBracketInSeg = false;
       wordHasPlain = false;
       wordHasBacktick = false;
+      segHasPlain = false;
       segHasAttachedBacktick = false;
       recordCheckpoint(k);
       continue;
@@ -347,6 +464,7 @@ function computeFallbackPathLen(trimmed: string, index: number): number {
         continue;
       }
       wordHasPlain = true;
+      segHasPlain = true;
       k += codeHit.skip;
       recordCheckpoint(k);
       continue;
@@ -359,6 +477,7 @@ function computeFallbackPathLen(trimmed: string, index: number): number {
       }
       disallowSpaceInSeg = true;
       wordHasPlain = true;
+      segHasPlain = true;
       k++;
       continue;
     }
@@ -372,12 +491,13 @@ function computeFallbackPathLen(trimmed: string, index: number): number {
       if (wordHasPlain && wordHasBacktick) segHasAttachedBacktick = true;
       recordCheckpoint(k);
       const curSeg = trimmed.slice(segStart, k);
+      const alreadyHasExt = endsWithFileExt(curSeg);
       if (
         ch === " " &&
         !disallowSpaceInSeg &&
-        !endsWithFileExt(curSeg) &&
         k + 1 < trimmed.length &&
-        !/[\s，。；！？、:：;；=*|"<>]/.test(trimmed[k + 1])
+        !/[\s，。；！？、:：;；=*|"<>]/.test(trimmed[k + 1]) &&
+        !(alreadyHasExt && trimmed[k + 1] === "/")
       ) {
         const nextSlice = trimmed.slice(k + 1);
         let blockedByProse = false;
@@ -390,7 +510,11 @@ function computeFallbackPathLen(trimmed: string, index: number): number {
               if (afterWord !== "/" && afterWord !== "\\" && afterWord !== "." && afterWord !== "`") {
                 blockedByProse = true;
               }
-            } else if (PROSE_DIR_BREAK_WORD_RE.test(nextWord) && /\s/.test(afterWord)) {
+            } else if (
+              (PROSE_DIR_BREAK_WORD_RE.test(nextWord) ||
+                (alreadyHasExt && PROSE_AFTER_EXT_WORD_RE.test(nextWord))) &&
+              /\s/.test(afterWord)
+            ) {
               blockedByProse = true;
             }
           }
@@ -416,6 +540,7 @@ function computeFallbackPathLen(trimmed: string, index: number): number {
     }
 
     wordHasPlain = true;
+    segHasPlain = true;
     if (wordHasBacktick) segHasAttachedBacktick = true;
     k++;
     if (isPathRightBoundary(trimmed, k)) {

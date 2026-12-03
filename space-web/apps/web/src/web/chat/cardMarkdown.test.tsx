@@ -286,6 +286,11 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
               "外层括号附注路径与查询：（详见 /Users/shared/Receipts/Dec`12` Final.pdf）查询``SELECT `order` FROM invoices``",
               "目录后括号内嵌代码与附件：上传至 /Users/shared/dir（含`README`与a.pdf）",
               "相对目录包裹全名反引号：receipts/`dec12.pdf`",
+              "相对目录含反引号无扩展名：receipts/`2026`/December",
+              "查询参数句尾逗号反引号：https://pay.example.com/receipt?batch=归档，批次`12`",
+              "查询参数单独右括号反引号：https://pay.example.com/receipt?batch=归档)批次`12`",
+              "版本号加括号反引号路径：/Users/shared/Receipts/December.v2(批次`12`).pdf",
+              "版本号加空格反引号路径：/Users/shared/Receipts/December.v2 `12` Final.pdf",
               "裸文件名带空格反引号：Dec`12` Final.pdf",
               "查询SQL``SELECT `order` FROM invoices``",
               "原件：https://example.com/receipt，查询``SELECT `order` FROM invoices``",
@@ -382,6 +387,11 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
     expect(items[0].text).toContain("外层括号附注路径与查询：（详见 /Users/shared/Receipts/Dec`12` Final.pdf）查询SELECT `order` FROM invoices");
     expect(items[0].text).toContain("目录后括号内嵌代码与附件：上传至 /Users/shared/dir（含README与a.pdf）");
     expect(items[0].text).toContain("相对目录包裹全名反引号：receipts/`dec12.pdf`");
+    expect(items[0].text).toContain("相对目录含反引号无扩展名：receipts/`2026`/December");
+    expect(items[0].text).toContain("查询参数句尾逗号反引号：https://pay.example.com/receipt?batch=归档，批次`12`");
+    expect(items[0].text).toContain("查询参数单独右括号反引号：https://pay.example.com/receipt?batch=归档)批次`12`");
+    expect(items[0].text).toContain("版本号加括号反引号路径：/Users/shared/Receipts/December.v2(批次`12`).pdf");
+    expect(items[0].text).toContain("版本号加空格反引号路径：/Users/shared/Receipts/December.v2 `12` Final.pdf");
     expect(items[0].text).toContain("裸文件名带空格反引号：Dec`12` Final.pdf");
     expect(items[0].text).toContain("查询SQLSELECT `order` FROM invoices");
     expect(items[0].text).toContain("原件：https://example.com/receipt，查询SELECT `order` FROM invoices");
