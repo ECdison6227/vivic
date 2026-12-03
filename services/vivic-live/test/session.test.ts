@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { announcementParts } from '../src/announcement.ts';
 import { harness, llmText, llmTool, sleep } from './helpers.ts';
 
 test('voice-only session pushes a cleaned Space card and speaks the conclusion in the same run', async t => {
@@ -265,7 +264,7 @@ test('sync batch waits for all results; delegation commentary dedupes and reject
   h.session.close();
 });
 
-test('finished background results are announced proactively, and re-queued if cut off before being heard', async () => {
+test('finished background results are announced proactively when not interrupted', async t => {
   const announceReq = (b: any) => b.messages.some((m: any) => m.role === 'system' && String(m.content).includes('现在主动'));
   let delegated = false;
   const h = harness({
@@ -274,29 +273,21 @@ test('finished background results are announced proactively, and re-queued if cu
       if (!delegated) { delegated = true; return llmTool('call_w', 'delegate_task', '{"objective":"查上海这周天气"}'); }
       return llmText('好的，你说。');
     },
-    ttsChunks: 10,
+    ttsChunks: 1,
   });
+  t.after(() => h.session.close());
   h.asr.say('帮我查一下上海这周天气', true);
+  const [ack] = await h.waitFor('response.audio.done');
   const [created] = await h.waitFor('session.delegation.created');
-  await h.waitFor('response.ended', 1);
   h.send({ action: 'session.commentary.append', delegation_id: created.data.delegation.id, status: 'completed', content: '这周晴，10-18度', event_id: 'r1' });
-  // The announcement starts; the user starts talking at the same moment.
-  await h.waitFor('response.audio.started', 2, 4000);
-  h.asr.say('等一下我先说个事', false);
-  await h.waitFor('response.interrupted', 1);
-  h.asr.say('等一下我先说个事', true);
-  await sleep(50);
-  const userTurnReq = h.requests.at(-1);
-  assert.ok(!announceReq(userTurnReq), 'the user turn is answered first');
-  assert.ok(userTurnReq.messages.some((m: any) => m.role === 'system' && String(m.content).includes('还没告诉用户')), 'but the model knows a result is waiting');
-  // After the user turn finishes and a quiet gap, the result is announced again and completes.
-  const end = Date.now() + 6000;
-  while (h.requests.filter(announceReq).length < 2 && Date.now() < end) await sleep(20);
-  assert.equal(h.requests.filter(announceReq).length, 2);
-  await h.waitFor('response.ended', 4, 6000);
-  await sleep(1800);
-  assert.equal(h.requests.filter(announceReq).length, 2, 'announced once delivered, never repeated');
-  h.session.close();
+  h.send({ action: 'playback.completed', ...ack.data });
+  const announced = (await h.waitFor('response.audio.done', 2, 4000))[1].data;
+  assert.equal(h.requests.filter(announceReq).length, 1);
+  assert.equal(h.find('output.transcript.done')[1].data.text, '对了，你刚才让我查的天气好了，这周晴。');
+  h.send({ action: 'playback.completed', ...announced });
+  await h.waitFor('response.ended', 2);
+  await sleep(1600);
+  assert.equal(h.requests.filter(announceReq).length, 1, 'announced once when delivered, never repeated');
 });
 
 test('delegation_announce=off keeps results silent until asked', async () => {
@@ -313,309 +304,136 @@ test('delegation_announce=off keeps results silent until asked', async () => {
   h.session.close();
 });
 
-test('unmarked results retain their conditions and ambiguous batches are requested separately', () => {
-  const action = '向这家商户转账或发验证码', warning = '核对完成前请勿执行以下操作\n' + action;
-  assert.deepEqual(announcementParts(warning, [action], false), [{ index: 0, text: warning }]);
-  const other = '明天有雨。';
-  assert.deepEqual(announcementParts(warning + other, [action, other], false), []);
-  assert.deepEqual(announcementParts(warning + other, [warning, other], false),
-    [{ index: 0, text: warning }, { index: 1, text: other }]);
-});
-
-for (const scenario of [
-  { name: 'only the lead-in played', count: 1, wholeChunks: 1, partialMs: 0, retryIndex: 0 },
-  { name: 'the conclusion played but the closing did not', count: 1, wholeChunks: 2, partialMs: 0, retryIndex: -1 },
-  { name: 'only the first of two results played', count: 2, wholeChunks: 2, partialMs: 0, retryIndex: 1 },
-  { name: 'the first result and half of the second played', count: 2, wholeChunks: 2, partialMs: 50, retryIndex: 1 },
-  { name: 'stopping just after 别再 also replays the preceding sentence of that result',
-    count: 1, wholeChunks: 2, partialMs: 25, retryIndex: 0, speech: '款项仍在核查。别再给这家店转账。', heardPrefix: '款项仍在核查。别再' },
-  { name: 'stopping at a newline before an action replays its governing condition',
-    count: 1, wholeChunks: 2, partialMs: 0, retryIndex: 0,
-    speech: '核对完成前请勿执行以下操作\n向这家商户转账或发验证码', heardPrefix: '核对完成前请勿执行以下操作' },
-  { name: 'stopping at the dot in ABC Inc. replays the whole transfer warning',
-    count: 1, wholeChunks: 1, partialMs: 77, retryIndex: 0, speech: '请不要向 ABC Inc. 转账。', heardPrefix: '请不要向 ABC Inc.' },
-  { name: 'stopping at the decimal point in 3.5 元 replays the whole payment warning',
-    count: 1, wholeChunks: 1, partialMs: 67, retryIndex: 0, speech: '请不要支付 3.5 元。', heardPrefix: '请不要支付 3.' },
-  { name: 'stopping at the dot in example.com replays the whole domain warning',
-    count: 1, wholeChunks: 1, partialMs: 65, retryIndex: 0, speech: '请不要向 example.com 转账。', heardPrefix: '请不要向 example.' },
-  { name: 'the phone reported its stop before ASR detected the interruption',
-    count: 1, wholeChunks: 1, partialMs: 0, retryIndex: 0, early: true },
-]) {
-  test(`interrupted announcement: ${scenario.name}`, async t => {
-    const tasks = [
-      { objective: '查天气', result: '凌晨最低气温4°C', speech: '清早出门要穿厚外套。' },
-      { objective: '查车次', result: 'G101 始发站为北京西', speech: '动车从西站出发。' },
-    ].slice(0, scenario.count);
-    if (scenario.speech) tasks[0] = { objective: '核对付款信息', result: scenario.speech, speech: scenario.speech };
-    const intro = '你刚才让我查的那件事，';
-    const closing = '还想听细节吗？';
-    const announcements: string[][] = [];
-    const h = harness({
-      ttsChunks: 1, // one 100 ms chunk per synthesis segment
-      llm: b => {
-        const note = b.messages.at(-1).content;
-        if (b.messages.at(-1).role === 'system' && note.includes('现在主动')) {
-          const pending = tasks.filter(task => note.includes(task.objective));
-          announcements.push(pending.map(task => task.objective));
-          // The model may try to continue from the interruption; replay must use the original full body.
-          return llmText(intro + pending.map((task, i) => `[[${i + 1}]]${announcements.length === 1 ? task.speech : '接着上次说。'}[[/]]`).join('') + closing);
-        }
-        if (b.messages.filter((m: any) => m.role === 'user').length > 1) return llmText('你说吧。');
-        const tool_calls = tasks.map((task, index) => ({ index, id: 'call_' + index,
-          function: { name: 'delegate_task', arguments: JSON.stringify({ objective: task.objective }) } }));
-        return [`data: ${JSON.stringify({ choices: [{ delta: { tool_calls }, finish_reason: 'tool_calls' }] })}\n\n`, 'data: [DONE]\n\n'];
-      },
-    });
-    t.after(() => h.session.close());
-    h.asr.say('帮我查一下出门要用的信息', true);
-    const [ack] = await h.waitFor('response.audio.done');
-    const created = h.find('session.delegation.created');
-    for (const [i, task] of tasks.entries()) {
-      h.send({ action: 'session.commentary.append', delegation_id: created[i].data.delegation.id, status: 'completed', content: task.result });
-    }
-    h.send({ action: 'playback.completed', ...ack.data });
-    const initial = (await h.waitFor('response.audio.done', 2))[1].data;
-    const chunks = h.find('response.audio.context').filter(e => e.data.run_id === initial.run_id);
-    assert.ok(chunks.length > scenario.wholeChunks);
-    assert.equal(h.find('output.transcript.done')[1].data.text, intro + tasks.map(task => task.speech.replaceAll('\n', '')).join('') + closing);
-
-    // For the lead-in case, let the server clock overestimate playback. For the others,
-    // receipts arrive after stop, while the server clock still underestimates playback.
-    const stopped = () => {
-      for (const chunk of chunks.slice(0, scenario.wholeChunks)) h.send({ action: 'playback.chunk.completed', ...chunk.data });
-      h.send({ action: 'playback.stopped', ...initial, played_audio_ms: scenario.partialMs });
-    };
-    if (scenario.early) stopped();
-    if (scenario.wholeChunks === 1) await sleep(250);
-    h.asr.say('停一下', false);
-    const interrupted = h.find('response.interrupted').at(-1).data;
-    assert.equal(interrupted.run_id, initial.run_id);
-    if (scenario.early) assert.equal(interrupted.text, intro);
-    else stopped();
-    h.asr.say('先听我说个别的事情', true);
-    const userReply = (await h.waitFor('response.audio.done', 3))[2].data;
-    assert.equal(h.find('output.transcript.done')[2].data.text, '你说吧。');
-    if (scenario.heardPrefix) {
-      assert.ok(h.requests.at(-1).messages.some((m: any) => m.content === intro + scenario.heardPrefix + '（被用户打断）'));
-    }
-    assert.equal(announcements.length, 1);
-    h.send({ action: 'playback.completed', ...userReply });
-
-    if (scenario.retryIndex >= 0) {
-      const retry = (await h.waitFor('response.audio.done', 4))[3].data;
-      const task = tasks[scenario.retryIndex];
-      assert.deepEqual(announcements[1], [task.objective]);
-      assert.equal(h.find('output.transcript.done')[3].data.text, task.speech.replaceAll('\n', ''));
-      h.send({ action: 'playback.completed', ...retry });
-    }
-    await sleep(1600); // one quiet gap in which an incorrectly queued result would start again
-    assert.equal(announcements.length, scenario.retryIndex < 0 ? 1 : 2);
-  });
-}
-
-test('three interruptions without new playback progress stop whole-result retries but retain the result', async t => {
-  const first = '请核对账单。', last = '别再给这家店转账。';
-  let attempts = 0;
-  const h = harness({ ttsChunks: 1, llm: b => {
-    if (b.messages.at(-1).content.includes('现在主动')) {
-      attempts++;
-      return llmText(`[[1]]${first}${last}[[/]]`);
-    }
-    if (b.messages.at(-1).content === '刚才查到什么了') {
-      const result = b.messages.find((m: any) => m.tool_call_id === 'lookup');
-      assert.ok(result.content.includes(first + last));
-      return llmText(last);
-    }
-    return llmTool('lookup', 'delegate_task', '{"objective":"核对商家"}');
-  } });
-  t.after(() => h.session.close());
-  h.asr.say('请帮我核对商家', true);
-  const [ack] = await h.waitFor('response.audio.done');
-  const id = h.find('session.delegation.created')[0].data.delegation.id;
-  h.send({ action: 'session.commentary.append', delegation_id: id, status: 'completed', content: first + last });
-  h.send({ action: 'playback.completed', ...ack.data });
-  for (let i = 0; i < 6; i++) {
-    const audio = (await h.waitFor('response.audio.done', i + 2))[i + 1].data;
-    assert.equal(h.find('output.transcript.done')[i + 1].data.text, first + last);
-    h.asr.say('停一下', false);
-    // Half of the first segment is new progress on the third attempt, but not on the fourth.
-    const stopped = { action: 'playback.stopped', ...audio, played_audio_ms: i === 2 || i === 3 ? 50 : 0 };
-    h.send(stopped);
-    h.send(stopped);
-  }
-  await sleep(1700);
-  assert.equal(attempts, 6, 'three attempts without any additional playback stopped the retries');
-  h.asr.say('刚才查到什么了', true);
-  const replies = await h.waitFor('output.transcript.done', 8);
-  assert.equal(replies[7].data.text, last);
-});
-
-test('repeatedly interrupting the first result in a batch still announces the second result', async t => {
+test('interrupted merchant-and-train announcement is never replayed and only adds a one-time system note', async t => {
   const tasks = [
-    { objective: '查天气', result: '明天有雨。', speech: '明天上海有雨。' },
-    { objective: '查车次', result: '九点发车。', speech: '动车九点发车。' },
+    { objective: '核查商户', result: '可以给这家商户转账。' },
+    { objective: '查车次', result: 'G101 九点从北京西发车。' },
   ];
-  const announced: string[][] = [];
+  const trainCard = { title: '车次', blocks: [{ type: 'text', text: 'G101 九点从北京西发车。' }] };
+  const announceReq = (b: any) => b.messages.some((m: any) => m.role === 'system' && String(m.content).includes('现在主动'));
   const h = harness({
     ttsChunks: 1,
     llm: b => {
-      const note = b.messages.at(-1).content;
-      if (b.messages.at(-1).role === 'system' && note.includes('现在主动')) {
-        const pending = tasks.filter(task => note.includes(task.objective));
-        announced.push(pending.map(task => task.objective));
-        return llmText(pending.map((task, i) => `[[${i + 1}]]${task.speech}[[/]]`).join(''));
+      if (announceReq(b)) return llmText('核查结果是可以给这家商户转账。车次是 G101 九点发车。');
+      const users = b.messages.filter((m: any) => m.role === 'user');
+      if (users.length === 2) {
+        return llmTool('train_card', 'show_card', JSON.stringify(trainCard), '明白，请勿给这家商户转账，车次信息放在屏幕上了。');
       }
-      const tool_calls = tasks.map((task, index) => ({ index, id: 'call_' + index,
-        function: { name: 'delegate_task', arguments: JSON.stringify({ objective: task.objective }) } }));
+      if (users.length > 2) return llmText('明天晴天。');
+      const tool_calls = tasks.map((task, index) => ({
+        index, id: 'call_' + index,
+        function: { name: 'delegate_task', arguments: JSON.stringify({ objective: task.objective }) },
+      }));
       return [`data: ${JSON.stringify({ choices: [{ delta: { tool_calls }, finish_reason: 'tool_calls' }] })}\n\n`, 'data: [DONE]\n\n'];
     },
   });
   t.after(() => h.session.close());
-  h.asr.say('帮我查天气和车次', true);
+
+  h.asr.say('帮我核查这家商户并查一下车次', true);
   const [ack] = await h.waitFor('response.audio.done');
   const created = h.find('session.delegation.created');
+  assert.equal(created.length, 2);
   for (const [i, task] of tasks.entries()) {
     h.send({ action: 'session.commentary.append', delegation_id: created[i].data.delegation.id, status: 'completed', content: task.result });
   }
   h.send({ action: 'playback.completed', ...ack.data });
 
-  // Attempt 1 makes 50 ms of progress on the first result; attempts 2-4 make none and abandon it.
-  // None of them ever reach the second result.
-  for (let i = 0; i < 4; i++) {
-    const audio = (await h.waitFor('response.audio.done', i + 2))[i + 1].data;
-    assert.deepEqual(announced[i], ['查天气', '查车次']);
-    h.asr.say('停一下', false);
-    h.send({ action: 'playback.stopped', ...audio, played_audio_ms: i === 0 ? 50 : 0 });
-  }
+  const firstAnnounce = (await h.waitFor('response.audio.done', 2, 4000))[1].data;
+  assert.equal(h.requests.filter(announceReq).length, 1);
 
-  const finalAudio = (await h.waitFor('response.audio.done', 6))[5].data;
-  assert.deepEqual(announced[4], ['查车次']);
-  assert.equal(h.find('output.transcript.done')[5].data.text, tasks[1].speech);
-  h.send({ action: 'playback.completed', ...finalAudio });
-  await sleep(1600);
-  assert.equal(announced.length, 5);
-});
-
-test('interrupting an announcement before audio starts does not exhaust retries', async t => {
-  const speech = '明天上海晴。';
-  let announceAttempts = 0;
-  const h = harness({
-    ttsChunks: 1,
-    ttsDelayMs: 250,
-    llm: b => {
-      const note = b.messages.at(-1).content;
-      if (b.messages.at(-1).role === 'system' && note.includes('现在主动')) {
-        announceAttempts++;
-        return llmText(`[[1]]${speech}[[/]]`);
-      }
-      return llmTool('weather', 'delegate_task', '{"objective":"查天气"}');
-    },
-  });
-  t.after(() => h.session.close());
-  h.asr.say('帮我查一下天气', true);
-  const [ack] = await h.waitFor('response.audio.done');
-  const id = h.find('session.delegation.created')[0].data.delegation.id;
-  h.send({ action: 'session.commentary.append', delegation_id: id, status: 'completed', content: speech });
-  h.send({ action: 'playback.completed', ...ack.data });
-
-  // Interrupt 4 times while TTS has not produced any audio yet.
-  for (let i = 0; i < 4; i++) {
-    const deadline = Date.now() + 3000;
-    while (announceAttempts < i + 1 && Date.now() < deadline) await sleep(10);
-    assert.equal(announceAttempts, i + 1);
-    h.asr.say('等一下', false);
-    const ended = await h.waitFor('response.ended', i + 2);
-    assert.equal(ended[i + 1].data.status, 'aborted');
-    assert.equal(h.find('response.audio.started').length, 1);
-  }
-
-  const delivered = (await h.waitFor('response.audio.done', 2))[1].data;
-  assert.equal(announceAttempts, 5);
-  assert.equal(h.find('output.transcript.done')[1].data.text, speech);
-  assert.ok(!h.requests.at(-1).messages.some((m: any) => m.role === 'assistant' && m.content === speech));
-  h.send({ action: 'playback.completed', ...delivered });
-  assert.equal(h.find('response.ended').at(-1).data.status, 'completed');
-});
-
-test('returning [[SILENT]] after a partial announcement suppresses replay permanently', async t => {
-  const oldResult = '可以给这家商户转账。';
-  let announceCalls = 0;
-  let retryNote = '';
-  const h = harness({
-    ttsChunks: 1,
-    llm: b => {
-      const note = b.messages.at(-1).content;
-      if (b.messages.at(-1).role === 'system' && note.includes('现在主动')) {
-        announceCalls++;
-        if (announceCalls === 1) return llmText(`[[1]]${oldResult}[[/]]`);
-        retryNote = note;
-        return llmText('[[SILENT]]');
-      }
-      if (b.messages.filter((m: any) => m.role === 'user').length > 1) return llmText('明白，请勿给这家商户转账。');
-      return llmTool('merchant', 'delegate_task', '{"objective":"核查商户"}');
-    },
-  });
-  t.after(() => h.session.close());
-  h.asr.say('帮我核查这家商户', true);
-  const [ack] = await h.waitFor('response.audio.done');
-  const id = h.find('session.delegation.created')[0].data.delegation.id;
-  h.send({ action: 'session.commentary.append', delegation_id: id, status: 'completed', content: oldResult });
-  h.send({ action: 'playback.completed', ...ack.data });
-
-  const first = (await h.waitFor('response.audio.done', 2))[1].data;
   h.asr.say('停一下', false);
-  h.send({ action: 'playback.stopped', ...first, played_audio_ms: 50 });
+  const [interrupted] = await h.waitFor('response.interrupted');
+  assert.equal(interrupted.data.run_id, firstAnnounce.run_id);
+  h.send({ action: 'playback.stopped', ...firstAnnounce, played_audio_ms: 50 });
+
   h.asr.say('银行确认是诈骗，别播旧结果了', true);
-  const corrected = (await h.waitFor('response.audio.done', 3))[2].data;
-  assert.equal(h.find('output.transcript.done')[2].data.text, '明白，请勿给这家商户转账。');
-  h.send({ action: 'playback.completed', ...corrected });
+  const corrected = (await h.waitFor('response.audio.done', 3, 4000))[2].data;
+  const [cardEvent] = await h.waitFor('response.card');
+  assert.deepEqual(cardEvent.data.card, trainCard);
+  assert.equal(h.find('output.transcript.done')[2].data.text, '明白，请勿给这家商户转账，车次信息放在屏幕上了。');
 
-  // Next proactive turn chooses [[SILENT]]; the old result must not be forced back or retried.
-  const ended = await h.waitFor('response.ended', 3);
-  assert.equal(ended[2].data.status, 'completed');
-  assert.match(retryNote, /只播了一部分|只听到一部分/);
-  assert.match(retryNote, /\[\[SILENT\]\]/);
+  const nextSystemNotes = h.requests[2].messages.filter((m: any) => m.role === 'system').map((m: any) => String(m.content));
+  const interruptedNote = nextSystemNotes.find((c: string) => c.includes('结果播报被用户打断了'));
+  assert.ok(interruptedNote, 'next turn context includes interrupted announcement note');
+  assert.match(interruptedNote, /核查商户/);
+  assert.match(interruptedNote, /查车次/);
+  assert.match(interruptedNote, /没播完/);
+  assert.match(interruptedNote, /用户撤回或更正过的就不要再说/);
+
+  h.send({ action: 'playback.completed', ...corrected });
   await sleep(1600);
-  assert.equal(announceCalls, 2);
-  assert.equal(h.find('response.audio.done').length, 3);
+  assert.equal(h.requests.filter(announceReq).length, 1, 'interrupted announcement never auto-replays');
   assert.equal(h.find('output.transcript.done').length, 3);
+  assert.ok(!h.find('output.transcript.done').slice(2).some(e => e.data.text.includes('可以给这家商户转账')));
+
+  h.asr.say('明天天气怎么样', true);
+  const later = (await h.waitFor('response.audio.done', 4, 4000))[3].data;
+  assert.ok(!h.requests[3].messages.some((m: any) => m.role === 'system' && String(m.content).includes('结果播报被用户打断了')),
+    'interrupted note is only sent on the next response');
+  h.send({ action: 'playback.completed', ...later });
 });
 
-test('normal replay after partial playback still speaks the full result from the start', async t => {
-  const fullResult = '核查未通过，请勿给这家商户转账。';
+test('when another result triggers an announcement after an interruption, it sees the interrupted note and never replays the old result', async t => {
+  const tasks = [
+    { objective: '核查商户', result: '可以给这家商户转账。' },
+    { objective: '查车次', result: 'G101 九点发车。' },
+  ];
+  const trainCard = { title: '车次', blocks: [{ type: 'text', text: 'G101 九点发车。' }] };
   let announceCalls = 0;
+  const announceReq = (b: any) => b.messages.some((m: any) => m.role === 'system' && String(m.content).includes('现在主动'));
   const h = harness({
     ttsChunks: 1,
     llm: b => {
-      const note = b.messages.at(-1).content;
-      if (b.messages.at(-1).role === 'system' && note.includes('现在主动')) {
-        announceCalls++;
-        // Even if the model tries to resume mid-sentence, replay must start from the beginning.
-        return llmText(announceCalls === 1 ? `[[1]]${fullResult}[[/]]` : '[[1]]给这家商户转账。[[/]]');
+      if (b.messages.some((m: any) => m.tool_call_id === 'train_card')) {
+        return llmText('车次信息放在屏幕上了，九点发车。');
       }
-      if (b.messages.filter((m: any) => m.role === 'user').length > 1) return llmText('好的，没事。');
-      return llmTool('merchant', 'delegate_task', '{"objective":"核查商户"}');
+      if (announceReq(b)) {
+        announceCalls++;
+        if (announceCalls === 1) return llmText('核查结果是可以给这家商户转账。');
+        return llmTool('train_card', 'show_card', JSON.stringify(trainCard));
+      }
+      const tool_calls = tasks.map((task, index) => ({
+        index, id: 'call_' + index,
+        function: { name: 'delegate_task', arguments: JSON.stringify({ objective: task.objective }) },
+      }));
+      return [`data: ${JSON.stringify({ choices: [{ delta: { tool_calls }, finish_reason: 'tool_calls' }] })}\n\n`, 'data: [DONE]\n\n'];
     },
   });
   t.after(() => h.session.close());
-  h.asr.say('帮我核查这家商户', true);
+
+  h.asr.say('帮我核查商户并查车次', true);
   const [ack] = await h.waitFor('response.audio.done');
-  const id = h.find('session.delegation.created')[0].data.delegation.id;
-  h.send({ action: 'session.commentary.append', delegation_id: id, status: 'completed', content: fullResult });
+  const created = h.find('session.delegation.created');
+  h.send({ action: 'session.commentary.append', delegation_id: created[0].data.delegation.id, status: 'completed', content: tasks[0].result });
   h.send({ action: 'playback.completed', ...ack.data });
 
-  const first = (await h.waitFor('response.audio.done', 2))[1].data;
+  const firstAnnounce = (await h.waitFor('response.audio.done', 2, 4000))[1].data;
   h.asr.say('停一下', false);
-  h.send({ action: 'playback.stopped', ...first, played_audio_ms: 50 });
-  h.asr.say('刚才外面太吵了', true);
-  const userReply = (await h.waitFor('response.audio.done', 3))[2].data;
-  h.send({ action: 'playback.completed', ...userReply });
+  await h.waitFor('response.interrupted');
+  h.send({ action: 'playback.stopped', ...firstAnnounce, played_audio_ms: 50 });
 
-  const replay = (await h.waitFor('response.audio.done', 4))[3].data;
-  assert.equal(h.find('output.transcript.done')[3].data.text, fullResult);
-  h.send({ action: 'playback.completed', ...replay });
+  // Quiet gap passes without any user turn: the interrupted merchant result must not replay.
   await sleep(1600);
-  assert.equal(announceCalls, 2);
+  assert.equal(h.requests.length, 2);
+
+  // Now the train result finishes and triggers a proactive announcement with a card only.
+  h.send({ action: 'session.commentary.append', delegation_id: created[1].data.delegation.id, status: 'completed', content: tasks[1].result });
+  const trainDone = (await h.waitFor('response.audio.done', 3, 4000))[2].data;
+  const [cardEvent] = await h.waitFor('response.card');
+  assert.deepEqual(cardEvent.data.card, trainCard);
+  assert.equal(h.find('output.transcript.done')[2].data.text, '车次信息放在屏幕上了，九点发车。');
+
+  const trainSystemNotes = h.requests[2].messages.filter((m: any) => m.role === 'system').map((m: any) => String(m.content));
+  const note = trainSystemNotes.find((c: string) => c.includes('现在主动'));
+  assert.ok(note);
+  assert.match(note, /查车次/);
+  assert.match(note, /上一条关于「核查商户」的结果播报被用户打断了/);
+
+  h.send({ action: 'playback.completed', ...trainDone });
+  await sleep(1600);
+  assert.equal(h.requests.length, 4, 'old interrupted merchant result is never replayed');
+  assert.equal(h.find('output.transcript.done').length, 3);
+  assert.ok(!h.find('output.transcript.done').slice(2).some(e => e.data.text.includes('可以给这家商户转账')));
 });
 
 test('ask-mode announcements hide and reject show_card until the user asks for the result', async t => {
@@ -624,7 +442,7 @@ test('ask-mode announcements hide and reject show_card until the user asks for t
   const h = harness({ ttsChunks: 1, llm: b => {
     if (b.messages.at(-1).content.includes('现在主动')) {
       if (++asks === 1) return llmTool('early_card', 'show_card', JSON.stringify(card));
-      return llmText('[[1]]班次查好了，要听吗？[[/]]');
+      return llmText('班次查好了，要听吗？');
     }
     if (b.messages.at(-1).content === '告诉我具体班次') return llmTool('requested_card', 'show_card', JSON.stringify(card), '九点发车。');
     return llmTool('train', 'delegate_task', '{"objective":"查班次"}');
