@@ -26,12 +26,16 @@ const PATH_BOUNDARY_AFTER_RE = /^[\s,，。；！？、:：;；()（）[\]【】
 const SCHEME_OR_WWW_START_RE = /^(?:(?:https?|ftp):\/\/|www\.[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.?|(?:mailto|xmpp):)/i;
 const EXPLICIT_PATH_START_RE = /^(?:[A-Za-z]:[/\\]|\\\\[A-Za-z0-9._-]+\\|~[/\\]|\.\.?[/\\]|\/(?=[A-Za-z0-9._~\u4e00-\u9fff`-]))/;
 const FILE_EXT_SUFFIX_RE = /(?:^|[^.\s/\\])\.([A-Za-z0-9]{1,8})$/;
+const INTERMEDIATE_VERSION_EXT_RE = /^(?:v\d+|rc\d+|alpha\d*|beta\d*)$/i;
 const PROSE_LEAD_VERB_RE = /^(?:run|use|call|exec|execute|open|edit|see|check|view|read|write|copy|move|pass|set|add|load|test|try|with|from|via|in|on|at|to|for|by|of|as|and|or)$/i;
 const PROSE_DIR_BREAK_WORD_RE = /^(?:into|onto|from|via|then|see|run|use|call|exec|execute|check|open|edit|view)$/i;
-const PROSE_AFTER_EXT_WORD_RE = /^(?:and|or|to|in|on|at|for|with|vs|as|by|from|into|onto|via|then)$/i;
 const BARE_FILENAME_CN_LEAD_RE = /^[含见如将把用按由向往从到对给在请先再][^`/\\]*`/;
 const BARE_FILENAME_CN_JOIN_RE = /`[与和或及至到为成][A-Za-z0-9._-]+\.[A-Za-z0-9]{1,8}$/;
 const UNIT_NUM_SEG_RE = /^\d+(?:\.\d+)?(?:元|块|角|分|万|亿|%|度|吨|千克|克|米|千米|件|次|人|户|笔|份|套|台|个|天|日|周|月|季|年|小时|分钟|秒|[A-Za-z]{1,4})$/;
+const CELL_REF_SEG_RE = /^\$?[A-Z]{1,3}\$?[1-9]\d{0,4}$/;
+const YEAR_SEG_RE = /^(?:19|20)\d{2}$/;
+const NUMERIC_DIVISOR_SEG_RE = /^\d+(?:\.\d+)?%?$/;
+const BIN_DIR_PATH_RE = /(?:^|[/\\])s?bin[/\\][^/\\]*$/i;
 
 function escapePlainSegment(segment: string, atLineStart: boolean): string {
   let text = segment
@@ -191,6 +195,40 @@ function endsWithFileExt(seg: string): boolean {
   return Boolean(match && /[A-Za-z]/.test(match[1]));
 }
 
+function endsWithFinalFileExt(seg: string): boolean {
+  const match = FILE_EXT_SUFFIX_RE.exec(seg);
+  if (!match || !/[A-Za-z]/.test(match[1])) return false;
+  return !INTERMEDIATE_VERSION_EXT_RE.test(match[1]);
+}
+
+function looksLikeRelativeDivisionFormula(rawCandidate: string): boolean {
+  if (rawCandidate.includes("\\") || !rawCandidate.includes("/")) return false;
+  const rawSegs = rawCandidate.split("/");
+  if (rawSegs.some(s => !s)) return false;
+  const cleanSegs = rawSegs.map(s => s.replace(/`+/g, "").trim());
+  if (!cleanSegs.some(s => /[A-Za-z]/.test(s))) return true;
+  if (cleanSegs.some(s => /^[A-Za-z]$/.test(s) || UNIT_NUM_SEG_RE.test(s))) return true;
+
+  let cellOrNumCount = 0;
+  for (let idx = 0; idx < cleanSegs.length; idx++) {
+    const seg = cleanSegs[idx];
+    if (CELL_REF_SEG_RE.test(seg)) {
+      if (idx === 0) return true;
+      const isQuarterOrHalf = /^(?:Q[1-4]|H[1-2])$/.test(seg);
+      if (!isQuarterOrHalf) return true;
+      cellOrNumCount++;
+      continue;
+    }
+    if (NUMERIC_DIVISOR_SEG_RE.test(seg)) {
+      if (YEAR_SEG_RE.test(seg)) continue;
+      const prevClean = idx > 0 ? cleanSegs[idx - 1] : "";
+      if (YEAR_SEG_RE.test(prevClean)) continue;
+      return true;
+    }
+  }
+  return cellOrNumCount >= 2;
+}
+
 function computeFallbackUrlLen(trimmed: string, index: number): number {
   const rest = trimmed.slice(index);
   if (!SCHEME_OR_WWW_START_RE.test(rest)) return 0;
@@ -231,20 +269,19 @@ function computeFallbackUrlLen(trimmed: string, index: number): number {
   const span = rawSpan.slice(0, capLen);
   let lastAnySep = -1;
   let lastPreQuerySep = -1;
-  let lastStrongQuerySep = -1;
   let seenQueryOrHash = false;
   for (let k = 0; k < span.length; k++) {
     const ch = span[k];
-    if (ch === "?" || ch === "#") {
-      seenQueryOrHash = true;
+    if (ch === "?" || ch === "#" || ch === "&" || ch === "/") {
+      if (ch === "?" || ch === "#") seenQueryOrHash = true;
+      lastAnySep = -1;
+      lastPreQuerySep = -1;
       continue;
     }
     if (/[，。；！？、]/.test(ch) || (!seenQueryOrHash && ch === "：")) {
       lastAnySep = k;
       if (!seenQueryOrHash) {
         lastPreQuerySep = k;
-      } else if (/[。；！]/.test(ch)) {
-        lastStrongQuerySep = k;
       }
       continue;
     }
@@ -258,11 +295,9 @@ function computeFallbackUrlLen(trimmed: string, index: number): number {
         }
         const activeSep =
           seenQueryOrHash
-            ? lastStrongQuerySep > 0
-              ? lastStrongQuerySep
-              : lastAnySep > 0 && span.slice(lastAnySep + 1, k).endsWith("：")
-                ? lastAnySep
-                : -1
+            ? lastAnySep > 0 && span.slice(lastAnySep + 1, k).endsWith("：")
+              ? lastAnySep
+              : -1
             : lastPreQuerySep;
         const between = activeSep > 0 ? span.slice(activeSep + 1, k) : "";
         const atClauseTail = endInSpan === span.length || /^[，。；！？、)）\]】」』》”’"']/.test(span.slice(endInSpan));
@@ -272,7 +307,6 @@ function computeFallbackUrlLen(trimmed: string, index: number): number {
         k = endInSpan - 1;
         lastAnySep = -1;
         lastPreQuerySep = -1;
-        lastStrongQuerySep = -1;
       } else {
         k += codeHit.skip - 1;
       }
@@ -305,8 +339,6 @@ function computeFallbackPathLen(trimmed: string, index: number): number {
   let hasSeenSep = false;
   let totalBackticks = 0;
   let hasPlainPathPart = false;
-  let firstSegText = "";
-  let segIndex = 0;
   let segStart = index;
   let spacesInSeg = 0;
   let disallowSpaceInSeg = false;
@@ -354,7 +386,8 @@ function computeFallbackPathLen(trimmed: string, index: number): number {
       !disallowSpaceInSeg &&
       !sawOpenBracketInSeg &&
       (isExplicitPath ||
-        ((hasPlainPathPart || segHasPlain) && !UNIT_NUM_SEG_RE.test(firstSegText)));
+        ((hasPlainPathPart || segHasPlain) &&
+          !looksLikeRelativeDivisionFormula(trimmed.slice(index, pos))));
     if (canEndWithoutExt) {
       lastValidEnd = pos;
     }
@@ -430,14 +463,10 @@ function computeFallbackPathLen(trimmed: string, index: number): number {
         k++;
         continue;
       }
-      if (segIndex === 0) {
-        firstSegText = trimmed.slice(segStart, k);
-      }
       if (segHasPlain) {
         hasPlainPathPart = true;
       }
       hasSeenSep = true;
-      segIndex++;
       k++;
       segStart = k;
       spacesInSeg = 0;
@@ -491,17 +520,29 @@ function computeFallbackPathLen(trimmed: string, index: number): number {
       if (wordHasPlain && wordHasBacktick) segHasAttachedBacktick = true;
       recordCheckpoint(k);
       const curSeg = trimmed.slice(segStart, k);
-      const alreadyHasExt = endsWithFileExt(curSeg);
+      const curPathSoFar = trimmed.slice(index, k);
       if (
         ch === " " &&
         !disallowSpaceInSeg &&
+        !endsWithFinalFileExt(curSeg) &&
+        !BIN_DIR_PATH_RE.test(curPathSoFar) &&
         k + 1 < trimmed.length &&
-        !/[\s，。；！？、:：;；=*|"<>]/.test(trimmed[k + 1]) &&
-        !(alreadyHasExt && trimmed[k + 1] === "/")
+        !/[\s，。；！？、:：;；=*|"<>]/.test(trimmed[k + 1])
       ) {
         const nextSlice = trimmed.slice(k + 1);
         let blockedByProse = false;
-        if (nextSlice[0] !== "`") {
+        if (nextSlice[0] === "`") {
+          const nextHit = matchPairedCodeSpan(trimmed, k + 1);
+          if (nextHit.span) {
+            const inner = nextHit.span.slice(nextHit.skip, -nextHit.skip);
+            if (/^-[A-Za-z0-9-]/.test(inner) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(inner)) {
+              blockedByProse = true;
+            }
+          }
+        } else {
+          if (/^-[A-Za-z0-9-]/.test(nextSlice) && /^-[A-Za-z0-9-]+\s/.test(nextSlice)) {
+            blockedByProse = true;
+          }
           const wordMatch = /^[^\s/\\`.,，。；！？、:：;；()（）[\]【】]+/.exec(nextSlice);
           if (wordMatch) {
             const nextWord = wordMatch[0];
@@ -510,11 +551,7 @@ function computeFallbackPathLen(trimmed: string, index: number): number {
               if (afterWord !== "/" && afterWord !== "\\" && afterWord !== "." && afterWord !== "`") {
                 blockedByProse = true;
               }
-            } else if (
-              (PROSE_DIR_BREAK_WORD_RE.test(nextWord) ||
-                (alreadyHasExt && PROSE_AFTER_EXT_WORD_RE.test(nextWord))) &&
-              /\s/.test(afterWord)
-            ) {
+            } else if (PROSE_DIR_BREAK_WORD_RE.test(nextWord) && /\s/.test(afterWord)) {
               blockedByProse = true;
             }
           }

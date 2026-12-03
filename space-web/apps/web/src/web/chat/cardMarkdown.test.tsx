@@ -288,13 +288,18 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
               "相对目录包裹全名反引号：receipts/`dec12.pdf`",
               "相对目录含反引号无扩展名：receipts/`2026`/December",
               "查询参数句尾逗号反引号：https://pay.example.com/receipt?batch=归档，批次`12`",
+              "跨查询参数分号反引号：https://pay.example.com/receipt?memo=已审核；待归档&batch=归档，`12`",
               "查询参数单独右括号反引号：https://pay.example.com/receipt?batch=归档)批次`12`",
               "版本号加括号反引号路径：/Users/shared/Receipts/December.v2(批次`12`).pdf",
               "版本号加空格反引号路径：/Users/shared/Receipts/December.v2 `12` Final.pdf",
+              "脚本加命令选项与文件：/usr/local/bin/check-receipt.sh `--dry-run` receipt.pdf",
+              "无后缀命令加选项与文件：/usr/local/bin/check-receipt `--dry-run` receipt.pdf",
               "裸文件名带空格反引号：Dec`12` Final.pdf",
               "查询SQL``SELECT `order` FROM invoices``",
               "原件：https://example.com/receipt，查询``SELECT `order` FROM invoices``",
               "比例核算：A/B=`净额`/`税率`",
+              "月人均金额：B2/`C2`/12",
+              "月均分摊：total/`headcount`/12",
               "请在财务系统核对本月物业电费和办公室租金的付款记录再把电子回单上传到共享文件夹",
             ],
           },
@@ -389,13 +394,20 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
     expect(items[0].text).toContain("相对目录包裹全名反引号：receipts/`dec12.pdf`");
     expect(items[0].text).toContain("相对目录含反引号无扩展名：receipts/`2026`/December");
     expect(items[0].text).toContain("查询参数句尾逗号反引号：https://pay.example.com/receipt?batch=归档，批次`12`");
+    expect(items[0].text).toContain("跨查询参数分号反引号：https://pay.example.com/receipt?memo=已审核；待归档&batch=归档，`12`");
     expect(items[0].text).toContain("查询参数单独右括号反引号：https://pay.example.com/receipt?batch=归档)批次`12`");
     expect(items[0].text).toContain("版本号加括号反引号路径：/Users/shared/Receipts/December.v2(批次`12`).pdf");
     expect(items[0].text).toContain("版本号加空格反引号路径：/Users/shared/Receipts/December.v2 `12` Final.pdf");
+    expect(items[0].text).toContain("脚本加命令选项与文件：/usr/local/bin/check-receipt.sh --dry-run receipt.pdf");
+    expect(items[0].text).toContain("无后缀命令加选项与文件：/usr/local/bin/check-receipt --dry-run receipt.pdf");
     expect(items[0].text).toContain("裸文件名带空格反引号：Dec`12` Final.pdf");
     expect(items[0].text).toContain("查询SQLSELECT `order` FROM invoices");
     expect(items[0].text).toContain("原件：https://example.com/receipt，查询SELECT `order` FROM invoices");
     expect(items[0].text).toContain("比例核算：A/B=净额/税率");
+    expect(items[0].text).toContain("月人均金额：B2/C2/12");
+    expect(items[0].text).toContain("月均分摊：total/headcount/12");
+    expect(md).toContain("`--dry-run`");
+    expect(md).toContain("B2/`C2`/12");
     expect(items[0].text).toContain("请在财务系统核对本月物业电费和办公室租金的付款记录再把电子回单上传到共享文件夹");
     expect(md).toContain("A/B=`净额`/`税率`");
     expect(items[1].done).toBe(false);
