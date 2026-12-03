@@ -19,15 +19,38 @@ function mindLines(node: MindNode, depth = 0): string[] {
   return [`${indent}- ${node.label}`, ...(node.children?.flatMap(child => mindLines(child, depth + 1)) ?? [])];
 }
 
-function escapeListLine(raw: string): string {
-  let text = raw.trimStart();
-  text = text.replace(/\\/g, "\\\\");
-  text = text.replace(/[[\]|`]/g, "\\$&");
+function escapePlainSegment(segment: string, atLineStart: boolean): string {
+  let text = segment;
+  text = text.replace(/\|/g, "\\|");
   text = text.replace(/<(?=[!/?A-Za-z])/g, "\\<");
-  text = text.replace(/&(?=[#A-Za-z0-9]+;)/g, "\\&");
-  text = text.replace(/^([-*+#>=_~])/, "\\$1");
-  text = text.replace(/^(\d+)([.)])/, "$1\\$2");
+  if (atLineStart) {
+    text = text.replace(/^(\\*)\[([ xX])\](?=\s|$)/, (_, slashes: string, mark: string) => `${slashes.repeat(2)}\\[${mark}]`);
+    text = text.replace(/^(\\*)\[([^\]]+)\]:/, (_, slashes: string, label: string) => `${slashes.repeat(2)}\\[${label}]:`);
+    text = text.replace(/^(\\*)\[([^\]]*)$/, (_, slashes: string, rest: string) => `${slashes.repeat(2)}\\[${rest}`);
+    text = text.replace(/^([-*+#>=_~`])/, "\\$1");
+    text = text.replace(/^(\d+)([.)])/, "$1\\$2");
+  }
   return text;
+}
+
+function escapeListLine(raw: string): string {
+  const trimmed = raw.trimStart();
+  const tokenPattern = /(`+)(?:[^`]|(?!\1)`)+?\1|https?:\/\/[^\s<>]+/g;
+  let result = "";
+  let cursor = 0;
+  for (const match of trimmed.matchAll(tokenPattern)) {
+    const start = match.index ?? 0;
+    if (start > cursor) {
+      result += escapePlainSegment(trimmed.slice(cursor, start), cursor === 0);
+    }
+    // If a paired backtick span starts at column 0 with 3+ backticks, indent/escape? Note inline ```foo``` on one line is a codespan in CommonMark, not a fence!
+    result += match[0];
+    cursor = start + match[0].length;
+  }
+  if (cursor < trimmed.length) {
+    result += escapePlainSegment(trimmed.slice(cursor), cursor === 0);
+  }
+  return result;
 }
 
 function escapeLinkLabel(raw: string): string {

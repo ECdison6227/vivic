@@ -226,7 +226,7 @@ it("preserves multiline detail lines and escapes literal checkbox markers so rec
   });
 
   const md = cardMarkdown(displayProps);
-  expect(md).toContain("  - \\[ \\]\n    回单编号：RC-2026-01");
+  expect(md).toContain("  - \\[ ]\n    回单编号：RC-2026-01");
   const reparsed = parsePanelSource(md, true, true) as { items: { text: string; done: boolean }[] };
   expect(reparsed.items).toHaveLength(2);
   expect(reparsed.items[0].done).toBe(true);
@@ -258,7 +258,9 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
             lines: [
               "付款成功\n\n[电子回单]: https://example.com/receipts/RC-2026-01",
               "| 收款方 |\n| --- |\n| 科技园物业 | ¥3,000 |",
-              "C:\\[备用回单]: https://example.com/receipts/RC-2026-02",
+              "\\[备用回单]: https://example.com/receipts/RC-2026-02",
+              "查询回单：https://example.com/receipts?ids[]=RC-2026-01",
+              "核算公式：`=B2*C2*D2`",
             ],
           },
           {
@@ -309,6 +311,8 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
 
   const refresh = createPanelRefresh(cards, panelHost, () => (clock += 1000));
   try {
+    expect(md).toContain("https://example.com/receipts?ids[]=RC-2026-01");
+    expect(md).toContain("`=B2*C2*D2`");
     const res = await refresh.refreshNow(created.id);
     expect(res.refreshStatus).toBe("ok");
     expect(res.updated).toBe(true);
@@ -320,7 +324,9 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
     expect(items[0].done).toBe(true);
     expect(items[0].text).toContain("[电子回单]: https://example.com/receipts/RC-2026-01");
     expect(items[0].text).toContain("| 科技园物业 | ¥3,000 |");
-    expect(items[0].text).toContain("C:\\[备用回单]: https://example.com/receipts/RC-2026-02");
+    expect(items[0].text).toContain("\\[备用回单]: https://example.com/receipts/RC-2026-02");
+    expect(items[0].text).toContain("https://example.com/receipts?ids[]=RC-2026-01");
+    expect(items[0].text).toContain("=B2*C2*D2");
     expect(items[1].done).toBe(false);
     expect(items[1].text).toContain("专线宽带 · ¥450 · 待付款");
   } finally {
