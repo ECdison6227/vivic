@@ -262,7 +262,8 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
     "附件：=SUM(B2)/`12`/Archive", "附件：=B2/`12`/12Archive", "附件：receipts/`Archive(2026)`",
     "附件：dir=(B2/`12`).pdf", "附件：=ROUND(B2*`12`,2).pdf",
     "运行：python check.py dir=v2/`12`/Archive", "运行：python check.py --dir=rc1/`12`.pdf",
-    "附件：=XFE1048576/`12`", "附件：XFD1048577/`12`", "附件：ZZZ1/`12`", "附件：A0/`12`",
+    "附件：XFD1048577/`12`", "附件：ZZZ1/`12`", "附件：A0/`12`",
+    "附件：=rc1/Receipts/`December`/Archive",
     "附件：amount/`SUM(C100000:XFE1048576)`",
   ]) {
     cases.push({ source, markdown: source.replace(/[\\`*]/g, "\\$&"), text: source });
@@ -284,7 +285,9 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
     ["。", "分摊按`=B2/C2`计算，另存a.pdf", "分摊按=B2/C2计算，另存a.pdf"],
     ["。", "分摊按`=B2/C2`参照`a/b.pdf`核对", "分摊按=B2/C2参照a/b.pdf核对"],
     ["。", "分摊按`=B2/C2`计算 另存a.pdf", "分摊按=B2/C2计算 另存a.pdf"],
-    ["。", "分摊按`=B2/C2`计算.abcdefghi", "分摊按=B2/C2计算.abcdefghi"],
+    ["。", "分摊按`=B2/C2`（元/人）", "分摊按=B2/C2（元/人）"],
+    ["。", "分摊按`=B2/C2` (USD/person) 核对", "分摊按=B2/C2 (USD/person) 核对"],
+    ["。", "分摊按`=B2/C2`（以 USD/人计）见明细.xlsx", "分摊按=B2/C2（以 USD/人计）见明细.xlsx"],
   ]) {
     const head = "id=123" + separator;
     cases.push({ source: receipt + head + clause, markdown: escapedReceipt + head + clause, text: receipt + head + plain });
@@ -295,9 +298,13 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
     "file=2026。批次`12`.ofx", "file=2026；分摊按`=B2/C2`&key=1",
     "file=2026，字段：`code`.qif",
     ...["月.pdf&download=1", "月.pdf", "月&download=1", "月?key=1", "月/原件", "月#原件",
-      "月`第。1版`.pdf"].map(tail => "file=已付款。批次`12`" + tail),
+      "月`第。1版`.pdf", "（最终版）.pdf", "（最终版）&download=1"].map(tail => "file=已付款。批次`12`" + tail),
   ]) {
     cases.push({ source: receipt + query, markdown: escapedReceipt + query.replaceAll("`", "\\`"), text: receipt + query });
+  }
+  const configUrl = "https://docs.example.com/download?file=生产。配置`12`.properties";
+  for (const source of [configUrl, configUrl + "&download=1"]) {
+    cases.push({ source, markdown: source.replace("https:", "https\\:").replaceAll("`", "\\`"), text: source });
   }
   cases.push({
     source: "（" + url + "。分摊按`=B2/C2`计算）另存a.pdf",
@@ -311,6 +318,8 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
     "`SUM(B2:B10)`/`COUNT(C2:C10)`", "B2/`AVERAGE(C2:C6)`", "b2/`average(c2:c6)`", "(B2+D2)/`COUNT(C2:C6)`",
     "= -ROUND((B2+D2)/`AVERAGE(C2:C6)`, 2)", "B2/`(C2+D2)`", "=ROUND((B2*D2)/`IF(C2=0,1,C2)`, 2)", "=IF(B2,`)`,ROUND(C2/`D2`,2))",
     "=B100000/`C2`", "B100000/`C2`", "=XFD1048576/`C2`", "XFD1048576/`C2`",
+    "=b100000/`C2`", "=$b$100000/`C2`", "=YTD1/`C2`", "=XFE1048576/`12`",
+    "=Revenue.YTD/`C2`/b100000", "=B2*Revenue.YTD/`C2`",
     "=B2/`$XFD$1048576`", "B2/`$XFD$1048576`", "amount/`SUM(C100000:XFD1048576)`",
   ]) {
     const source = "每人应付：" + formula;
@@ -355,13 +364,24 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
     cases.push({ source: file, markdown: file.replaceAll("`", "\\`"), text: file });
     const command = "运行：" + quote + "./bin/check-receipt `--dry-run` receipt.pdf" + quote;
     cases.push({ source: command, markdown: command, text: command.replaceAll("`", "") });
+    for (const shell of ["bash -c ", "sh -lc ", "fish --command ", ""]) {
+      const run = "运行：" + shell + quote + "/opt/vivic/check-receipt `--dry-run` receipt.pdf" + quote;
+      cases.push({ source: run, markdown: run, text: run.replaceAll("`", "") });
+      const args = "运行：" + shell + quote + "python reconcile.py /Users/shared/ledger `--output` ledger.csv" + quote;
+      cases.push({ source: args, markdown: args, text: args.replaceAll("`", "") });
+    }
   }
+  const quotedInput = "运行：sh -lc 'python reconcile.py \"/Users/shared/Receipts/December `--draft` Final.pdf\"'";
+  cases.push({ source: quotedInput, markdown: quotedInput.replaceAll("`", "\\`"), text: quotedInput });
   for (const dir of ["bin", "libexec"]) {
-    for (const option of ["-I/opt/homebrew/include", "-L/usr/local/lib", "-DDEBUG=1", "-Wl,-rpath,/opt/lib", "-o/tmp/out"]) {
+    for (const option of ["-I/opt/homebrew/include", "-L/usr/local/lib", "-DDEBUG=1", "-Wl,-rpath,/opt/lib", "-o/tmp/out",
+      "-DVERSION='\"beta\"'", '--sysroot="/opt/sdk"']) {
       const command = "编译：/usr/" + dir + "/clang `" + option + "` main.c";
       cases.push({ source: command, markdown: command, text: command.replaceAll("`", "") });
     }
   }
+  const script = "运行：Rscript /Users/shared/reconcile.R `December` invoices.csv";
+  cases.push({ source: script, markdown: script, text: script.replaceAll("`", "") });
   const bareOption = "编译：/usr/bin/clang -I/opt/homebrew/include `main` main.c";
   cases.push({ source: bareOption, markdown: bareOption, text: bareOption.replaceAll("`", "") });
 

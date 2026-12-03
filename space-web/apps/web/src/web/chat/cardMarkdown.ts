@@ -24,12 +24,12 @@ const PATH_BOUNDARY_BEFORE_RE = /[\s:：,，。;；!！?？、()（）[\]【】�
 const PATH_BOUNDARY_AFTER_RE = /^[\s,，。；！？、:：;；()（）[\]【】「」『』《》"'“”‘’<>·|`]/;
 const SCHEME_OR_WWW_START_RE = /^(?:(?:https?|ftp):\/\/|www\.[A-Za-z0-9-]|(?:mailto|xmpp):)/i;
 const EXPLICIT_PATH_START_RE = /^(?:[A-Za-z]:[/\\]|\\\\[A-Za-z0-9._-]+\\|~[/\\]|\.\.?[/\\]|\/(?=[A-Za-z0-9._~\u4e00-\u9fff`-]))/;
-const REVISION_SUFFIX_RE = /^(?:v|ver|rev|rc|r|part|pt|vol|no|nr|num|id|ref|ch|sec|fig|ed|co|inc|ltd|corp|st|mr|dr)\d*$/i;
-const CLI_OPTION_RE = /^(?:--[A-Za-z0-9][\w.-]*(?=[=\s，。；！？、;]|$)|-[A-Za-z0-9][\w.,:=+@/~\\-]*(?=[\s，。；！？、;]|$)|[A-Za-z_]\w*=)/;
+const REVISION_SUFFIX_RE = /^(?:(?:v|r|rc)\d+|(?:ver|rev|part|pt|vol|no|nr|num|id|ref|ch|sec|fig|ed|co|inc|ltd|corp|st|mr|dr)\d*)$/i;
+const CLI_OPTION_RE = /^(?:(?:--[A-Za-z0-9][\w.-]*(?:=[^\s，。；！？、;`]*)?|-[A-Za-z0-9][^\s，。；！？、;`]*)(?=[\s，。；！？、;]|$)|[A-Za-z_]\w*=)/;
 const EXECUTABLE_DIR_RE = /^(?:s?bin|libexec|scripts|tools)$/i;
 const CLAUSE_LEAD_RE = /[:：]|请|^(?:查询|运行|执行|使用|核对|然后)|(?:按|参照|参考|采用)$/;
 const INLINE_CODE_RE = /^(?:=|--?[A-Za-z]|(?:SELECT|WITH|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP)\b)/i;
-const URL_CONTINUATION_RE = /^(?:[&?][\w.%~-]+=|\.[A-Za-z][A-Za-z0-9]{0,7}(?=[&?#])|[/#])/;
+const URL_CONTINUATION_RE = /^(?:[&?][\w.%~-]+=|\.[A-Za-z][A-Za-z0-9]*(?=[&?#])|[/#])/;
 const PROSE_LEAD_VERB_RE = /^(?:run|use|call|exec|execute|open|edit|see|check|view|read|write|copy|move|pass|set|add|load|test|try|with|from|via|in|on|at|to|for|by|of|as|and|or)$/i;
 const PROSE_DIR_BREAK_WORD_RE = /^(?:into|onto|from|via|then|see|run|use|call|exec|execute|check|open|edit|view)$/i;
 const UNIT_NUM_SEG_RE = /^\d+(?:\.\d+)?(?:元|块|角|分|万|亿|%|度|吨|千克|克|米|千米|件|次|人|户|笔|份|套|台|个|天|日|周|月|季|年|小时|分钟|秒|[A-Za-z]{1,4})$/;
@@ -39,6 +39,15 @@ const CELL_RANGE_RE = /(?:^|[^A-Za-z0-9_])(\$?[A-Z]{1,3}\$?[1-9]\d{0,6}):(\$?[A-
 const FORMULA_BOUNDARY_BEFORE_RE = /[\s:：,，。;；!！?？、(（\[【「『《"'“‘<·|]/;
 const PATH_CONTINUATION_RE = /^(?:[/\\]|\.[A-Za-z0-9])/;
 const NUMERIC_OPERAND_SEG_RE = /^\d+(?:\.\d+)?%?$/;
+
+function followsCommandOption(text: string, quote: number): boolean {
+  let end = quote;
+  while (end > 0 && /\s/.test(text[end - 1])) end--;
+  if (end === quote) return false;
+  let start = end;
+  while (start > 0 && !/[\s，。；！？、:：;|]/.test(text[start - 1])) start--;
+  return /^(?:-[A-Za-z]*c|--command)$/.test(text.slice(start, end));
+}
 
 function escapePlainSegment(segment: string, atLineStart: boolean): string {
   let text = segment
@@ -96,6 +105,8 @@ function indexLine(text: string) {
   const stack: number[] = [];
   const openCounts = new Map<string, number>();
   const quotes = new Set<string>();
+  const commandQuotes = new Set<number>();
+  let commandQuote = "";
   const commandArgs = new Uint8Array(text.length);
   let commandWordStart = -1;
   let hasCommand = false;
@@ -104,11 +115,11 @@ function indexLine(text: string) {
     const ch = text[i];
     const prev = text[i - 1];
     enclosing[i] = quotes.has(prev) ? i : (stack[stack.length - 1] ?? -1) + 1;
-    commandArgs[i] = Number(hasCommand);
-    if (/[，。；！？、:：;|]/.test(ch)) {
+    commandArgs[i] = Number(hasCommand || !!commandQuote);
+    if (!commandQuote && /[，。；！？、:：;|]/.test(ch)) {
       commandWordStart = -1;
       checkedCommand = hasCommand = false;
-    } else if (!checkedCommand) {
+    } else if (!commandQuote && !checkedCommand) {
       if (/\s/.test(ch)) {
         if (commandWordStart >= 0) {
           const head = text.slice(commandWordStart, i);
@@ -129,8 +140,15 @@ function indexLine(text: string) {
     if (/[。；！？:：;=*|"<>]/.test(ch)) lastPathBreak = i;
     const close = closingDelimiterFor(ch);
     if (close === ch) {
-      if (quotes.has(ch)) quotes.delete(ch);
-      else quotes.add(ch);
+      if (quotes.delete(ch)) {
+        if (ch === commandQuote) commandQuote = "";
+      } else {
+        quotes.add(ch);
+        if (!commandQuote && (commandWordStart === i || followsCommandOption(text, i))) {
+          commandQuote = ch;
+          commandQuotes.add(i);
+        }
+      }
     } else if (close) {
       stack.push(i);
       openCounts.set(close, (openCounts.get(close) ?? 0) + 1);
@@ -148,7 +166,7 @@ function indexLine(text: string) {
     const openChar = text[enclosing[pos] - 1] ?? "";
     return { openChar, closePair: closingDelimiterFor(openChar) };
   }
-  return { codeAt, enclosingAt, groups, commandArgs, scannedBareStarts: new Uint8Array(text.length), triedOperands: new Set<number>() };
+  return { codeAt, enclosingAt, groups, commandArgs, commandQuotes, scannedBareStarts: new Uint8Array(text.length), triedOperands: new Set<number>() };
 }
 
 type LineIndex = ReturnType<typeof indexLine>;
@@ -248,17 +266,19 @@ function isDivisionOperandSegment(clean: string): boolean {
   );
 }
 
-function formulaOperandEnd(text: string, start: number, line: LineIndex): number {
+function formulaOperandEnd(text: string, start: number, line: LineIndex, equals: boolean, allowName = equals): number {
+  if (!equals && text[start] === "\\") return start;
   if (text[start] === "`") {
     const hit = line.codeAt(start);
     return hit.span ? start + hit.span.length : start;
   }
-  const atom = /^(?:\$?[A-Za-z_][\w.$]*|\d+(?:\.\d+)?%?)/.exec(text.slice(start))?.[0] ?? "";
+  const atom = /^(?:\$?[A-Za-z_\\][\w.$]*|\d+(?:\.\d+)?%?)/.exec(text.slice(start))?.[0] ?? "";
   const end = start + atom.length;
   if (text[end] === "(") return line.groups.get(end)?.end ?? start;
   // A number must consume the whole operand, including in names such as "12Archive".
   if (/[A-Za-z_$]/.test(text[end] ?? "")) return start;
-  return isCellReference(atom) || NUMERIC_OPERAND_SEG_RE.test(atom) ? end : start;
+  if (allowName) return end; // An explicit formula can use a workbook name as an operand.
+  return isCellReference(equals ? atom.toUpperCase() : atom) || NUMERIC_OPERAND_SEG_RE.test(atom) ? end : start;
 }
 
 function spreadsheetFormulaEnd(text: string, start: number, line: LineIndex): number {
@@ -267,10 +287,11 @@ function spreadsheetFormulaEnd(text: string, start: number, line: LineIndex): nu
     return start;
   }
   let pos = equals ? start + /^=\s*[+-]?\s*/.exec(text.slice(start))![0].length : start;
-  let end = formulaOperandEnd(text, pos, line);
+  let end = formulaOperandEnd(text, pos, line, equals);
   if (end === pos) return start;
   // Without "=", leave filenames and simple division to the path classifier.
   if (!equals && (text[end - 1] !== ")" || text[end] !== "/")) return start;
+  const revisionHead = equals && /^(?:v|ver|rev|r|rc|part)\d+$/i.test(text.slice(pos, end));
   while (end < text.length) {
     const op = /^\s*[+*/^&-]\s*/.exec(text.slice(end));
     if (!op) break;
@@ -279,7 +300,9 @@ function spreadsheetFormulaEnd(text: string, start: number, line: LineIndex): nu
       const hit = line.codeAt(pos);
       if (!hit.span || !isDivisionOperandSegment(hit.span.slice(hit.skip, -hit.skip))) return start;
     }
-    const next = formulaOperandEnd(text, pos, line);
+    // A bare word after an attached slash can continue a path such as v2/`12`/Archive.
+    const pathSegment = op[0] === "/" && (revisionHead || text[end - 1] === "`");
+    const next = formulaOperandEnd(text, pos, line, equals, equals && !pathSegment);
     if (next === pos) break;
     // If a trailing filename invalidates this chain, its operand starts have
     // already been tried. Don't scan the same chain again after each space.
@@ -295,10 +318,12 @@ function computeFallbackUrlLen(trimmed: string, index: number, line: LineIndex):
   if (!SCHEME_OR_WWW_START_RE.test(trimmed.slice(index))) return 0;
   const { openChar, closePair } = line.enclosingAt(index);
   let depth = 0;
+  let checkedGroupEnd = index;
   // Only probe when a span could start prose. Stop at the next clause or space
   // (also inside a later code span), so successive probes do not rescan a long URL.
   function hasContinuationAfter(start: number): boolean {
     let nested = depth;
+    let suffixStart = start;
     let p = start;
     for (; p < trimmed.length && !/[\s，。；！？、]/.test(trimmed[p]); p++) {
       const ch = trimmed[p];
@@ -309,13 +334,21 @@ function computeFallbackUrlLen(trimmed: string, index: number, line: LineIndex):
       } else if (ch === closePair) {
         if (nested === 0) break;
         nested--;
+      } else if (/[([（【「『《]/.test(ch)) {
+        const group = line.groups.get(p);
+        if (!group) break;
+        // A parenthetical note can contain whitespace that already ended the bare URL.
+        if (group.end > checkedGroupEnd && /\s/.test(trimmed.slice(Math.max(p, checkedGroupEnd), group.end))) return false;
+        checkedGroupEnd = Math.max(checkedGroupEnd, group.end);
+        suffixStart = group.end;
+        p = group.end - 1;
       } else if (ch === openChar) {
         nested++;
       } else if (URL_CONTINUATION_RE.test(trimmed.slice(p))) {
         return true;
       }
     }
-    return /\.[A-Za-z][A-Za-z0-9]{0,7}$/.test(trimmed.slice(Math.max(start, p - 9), p));
+    return /\.[A-Za-z][A-Za-z0-9]*$/.test(trimmed.slice(suffixStart, p));
   }
   let seenQuery = false;
   let seenEquals = false;
@@ -392,7 +425,7 @@ function computeFallbackPathLen(trimmed: string, index: number, line: LineIndex)
   }
 
   const { openChar, closePair } = line.enclosingAt(index);
-  const quotedPath = Boolean(openChar) && openChar === closePair;
+  const quotedPath = Boolean(openChar) && openChar === closePair && !line.commandQuotes.has(index - 1);
   let hasSeenSep = false;
   let totalBackticks = 0;
   let hasPlainPathPart = false;
