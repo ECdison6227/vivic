@@ -20,6 +20,8 @@ function resolveConfig(cfg, raw = {}) {
     model: trimmed(raw.model) ?? trimmed(defaults.model) ?? fields.model.default,
     url: trimmed(raw.url) ?? trimmed(defaults.url) ?? trimmed(process.env.VIVIC_VOICE_URL) ?? fields.url.default,
     voice: trimmed(raw.speakerVoice) ?? trimmed(raw.voice) ?? trimmed(defaults.voice),
+    speaker: trimmed(raw.speakerId ?? raw.speaker ?? defaults.speaker),
+    cards: typeof raw.cards === 'boolean' ? raw.cards : defaults.cards === true,
   };
 }
 

@@ -198,11 +198,19 @@
 | `apiKey` | 无 | 字符串，或 `{ source, provider, id }`。都没有时用环境变量 `VIVIC_VOICE_KEY` |
 | `model` | `duplex-live-1` | 写进连接地址的 `model` |
 | `url` | `wss://edsionc.top/duplex/v1/realtime` | 也可用环境变量 `VIVIC_VOICE_URL`。必须是 `wss`，本机回环才允许 `ws` |
-| `voice` | 无 | 不传给合成器的音色编号。插件把它拼进角色提示：「声音偏好：…」（`src/bridge.js`） |
+| `voice` | 无 | 语气偏好，例如「轻声」，写入角色提示 |
+| `speaker` | 无 | 默认合成音色标识，例如 `zh_female_vv_uranus_bigtts`。仅主人可通过网关配置修改。解析顺序为 `raw.speakerId ?? raw.speaker ?? defaults.speaker` |
+| `cards` | `false` | 是否在实时语音会话中启用推卡片。通话配置的布尔值优先于插件配置 |
 
-连接时请求头 `Authorization: Bearer <apiKey>`，查询参数 `model` 和 `user=vivic-core`。握手后发送 `{ action:"attach_session", delegation:{ type:"client" } }`，收到 `session_attached` 再发 `session.update`（人设名写死为 `Vivic`，并带上本轮工具）。上行音频被转成 16 kHz、16 位、单声道，每帧 640 字节（20 毫秒）。下行二进制帧交给 OpenClaw 播放。
+连接时请求头 `Authorization: Bearer <apiKey>`，查询参数 `model` 和 `user=vivic-core`。握手后发送 `{ action:"attach_session", delegation:{ type:"client" } }`。收到 `session_attached` 后，若配置了非空 `speaker`，先发送 `{ action:"change_voice", voice_name: speaker }`，随后发送 `session.update`，显式传入 `session.cards`、人设名 `Vivic` 和本轮工具。上行音频被转成 16 kHz、16 位、单声道，每帧 640 字节（20 毫秒）。下行二进制帧交给 OpenClaw 播放。
 
 插件认识的服务端动作包括：`session_attached`、`session.updated`、`pong`、`input.speech.started`、`input.speech.stopped`、`input.transcript.updated`、`input.transcript.done`、`input.transcript.revised`、`output.transcript.updated`、`output.transcript.done`，以及工具和音频相关事件（`src/bridge.js` 的 `receive`）。`input.transcript.revised` 插件会处理；当前语音服务的 `session.ts` 没有发出这个动作。
+
+收到 `input.speech.started` 时，插件重置用户的临时转写并通知宿主。用户附和后，同一轮音频可以继续播放。服务端通过 `response.audio.stop` 或 `response.interrupted` 确认打断，宿主也可通过 `handleBargeIn()` 主动打断。
+
+合法的 `response.card` 仅触发本次通话的 `onEvent` 诊断回调，只携带事件方向、类型，以及有值的 `responseId`（来自 `run_id`）和 `itemId`（来自 `card_id`）。`voice_changed` 同样只触发本地诊断，音色名 `data.name` 为非空字符串时记录在 `detail`。
+
+口头换声仅在当前连接生效。下一通电话重新使用主人的网关配置。若服务端对握手时的 `change_voice` 返回 `invalid_public_request`，插件继续握手，本次通话使用服务端默认音色。
 
 ## vivic-migrate
 
@@ -275,8 +283,8 @@ openclaw migrate apply vivicloud --yes
 | action | 作用 |
 | --- | --- |
 | `attach_session` | 进入会话。`delegation.type` 为 `none`、`server` 或 `client`。体验会话忽略委派和文件 |
-| `session.update` | 人设、指令、工具。过长指令会失败。`session.cards` 控制内置推卡工具 `show_card`，普通会话和官网语音体验都默认开启。传 `false` 关闭，传 `true` 重新开启，省略则保留当前设置 |
-| `change_voice` | `voice_name`，最长 128。这是合成音色，不是插件配置里的「声音偏好」 |
+| `session.update` | 人设、指令、工具。过长指令会失败。`session.cards` 控制内置推卡工具 `show_card`。服务端初始为开启，省略则保留当前设置。OpenClaw 语音插件默认显式传 `false`，配置 `cards: true` 时传 `true` |
+| `change_voice` | `voice_name` 为合成音色标识，最长 128。插件在握手时使用网关配置的 `speaker` 设置音色 |
 | `media.mode` | `binary_protocol: "tagged-v1"` 时，二进制帧第一字节为 0 才当作音频。视频帧被丢掉 |
 | `media.configure` | 输出采样率只允许 48000、24000、16000 |
 | `media.output.configure` | 音量、语速 |

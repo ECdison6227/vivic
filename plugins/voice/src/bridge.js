@@ -9,6 +9,7 @@ import { VivicTools } from './tools.js';
 
 const FRAME_BYTES = 640; // 20 ms of mono 16 kHz PCM16
 const connectionError = () => new Error('语音服务连接失败');
+const nonEmptyString = value => typeof value === 'string' && value.trim().length > 0;
 
 // The voice service sends snapshots; the SDK sends partial deltas and replaces them with
 // the full final transcript. A non-prefix rewrite must wait for that final.
@@ -29,6 +30,7 @@ export class VivicVoiceBridge {
     this.request = request;
     this.config = config;
     this.Socket = Socket;
+    this.awaitingSpeakerChange = false;
     this.format = request.audioFormat ?? REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ;
     this.input = createStreamingPcmResampler(this.format.sampleRateHz, 16_000);
     this.remainder = Buffer.alloc(0);
@@ -123,17 +125,26 @@ export class VivicVoiceBridge {
   }
 
   receive({ action, data = {} }) {
-    if (action === 'error' || (action === 'session.updated' && data.error)) {
-      this.finish(new Error(/limit|capacity/i.test(data.error?.code ?? data.code ?? '') ?
+    if (action === 'error' || (action === 'session.updated' && data?.error)) {
+      const code = data?.error?.code ?? data?.code ?? '';
+      if (action === 'error' && this.awaitingSpeakerChange && code === 'invalid_public_request') {
+        this.awaitingSpeakerChange = false;
+        return;
+      }
+      this.finish(new Error(/limit|capacity/i.test(code) ?
         '语音服务请求过于频繁' : '语音服务出错'));
       return;
     }
     if (action === 'session_attached' && this.state === 'attaching') {
       this.state = 'configuring';
+      if (nonEmptyString(this.config.speaker)) {
+        this.awaitingSpeakerChange = true;
+        this.send({ action: 'change_voice', voice_name: this.config.speaker });
+      }
       const prompt = [this.request.instructions, this.config.voice && ('声音偏好：' + this.config.voice)]
         .filter(Boolean).join('\n');
       this.send({ action: 'session.update', session: {
-        persona: { name: 'Vivic', prompt }, tools: this.tools.definitions,
+        persona: { name: 'Vivic', prompt }, tools: this.tools.definitions, cards: Boolean(this.config.cards),
       } });
       return;
     }
@@ -152,6 +163,15 @@ export class VivicVoiceBridge {
       this.request.onReady?.();
       return;
     }
+    // The configured speaker can be acknowledged before session.updated.
+    if (action === 'voice_changed' && (this.awaitingSpeakerChange || this.isConnected())) {
+      this.awaitingSpeakerChange = false;
+      if (typeof data?.name !== 'string') return;
+      this.request.onEvent?.({
+        direction: 'server', type: 'voice_changed', ...(nonEmptyString(data.name) && { detail: data.name }),
+      });
+      return;
+    }
     if (!this.isConnected()) return;
     switch (action) {
       case 'pong': {
@@ -161,7 +181,6 @@ export class VivicVoiceBridge {
       }
       case 'input.speech.started':
         this.userTranscript.partialText = '';
-        this.output.interrupt();
         this.request.onEvent?.({ direction: 'server', type: 'input_audio_buffer.speech_started' });
         break;
       case 'input.speech.stopped':
@@ -196,6 +215,17 @@ export class VivicVoiceBridge {
       case 'response.audio.stop':
         this.output.interrupt(data.run_id);
         break;
+      case 'response.card': {
+        const card = data?.card;
+        if (!card || typeof card !== 'object' || Array.isArray(card) || typeof card.title !== 'string' ||
+            !Array.isArray(card.blocks) || card.blocks.length === 0) break;
+        this.request.onEvent?.({
+          direction: 'server', type: 'response.card',
+          ...(nonEmptyString(data.run_id) && { responseId: data.run_id }),
+          ...(nonEmptyString(data.card_id) && { itemId: data.card_id }),
+        });
+        break;
+      }
       case 'response.interrupted':
       case 'response.ended': {
         const interrupted = action === 'response.interrupted';

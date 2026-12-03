@@ -26,7 +26,9 @@
       },
       "model": { "type": "string", "minLength": 1, "default": "duplex-live-1" },
       "url": { "type": "string", "minLength": 1, "default": "wss://edsionc.top/duplex/v1/realtime" },
-      "voice": { "type": "string", "minLength": 1, "description": "通过角色提示传递的声音偏好" }
+      "voice": { "type": "string", "minLength": 1, "description": "通过角色提示传递的声音偏好" },
+      "speaker": { "type": "string", "minLength": 1, "description": "默认音色标识，如 zh_female_vv_uranus_bigtts；仅主人可通过网关配置修改" },
+      "cards": { "type": "boolean", "default": false, "description": "是否在实时语音会话中启用推卡片" }
     }
   }
 }

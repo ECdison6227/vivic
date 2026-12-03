@@ -4,14 +4,17 @@ import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import '../scripts/local-sdk.mjs';
 const { default: plugin } = await import('../index.js');
-const { VivicVoiceBridge } = await import('../src/bridge.js');
 const { createRealtimeVoiceBridgeSession, REALTIME_VOICE_AGENT_CONSULT_TOOL: consult } =
   await import('openclaw/plugin-sdk/realtime-voice');
 const { REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ: pcm, REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ: ulaw } =
   await import('openclaw/plugin-sdk/realtime-voice-provider');
 
 let provider;
-plugin.register({ registerRealtimeVoiceProvider(value) { provider = value; } });
+const openedStores = [];
+plugin.register({
+  runtime: { state: { openKeyedStoreV2(options) { openedStores.push(options); } } },
+  registerRealtimeVoiceProvider(value) { provider = value; },
+});
 
 class FakeSocket extends EventEmitter {
   constructor(url, options) {
@@ -31,13 +34,14 @@ const config = provider.resolveConfig({ rawConfig: { apiKey: 'fixture-key' } });
 
 function fixture(t, extra = {}) {
   const observed = {};
-  const request = { audioFormat: pcm, tools: [consult], instructions: '请简短回答', ...extra };
+  const request = { providerConfig: config, audioFormat: pcm, tools: [consult], instructions: '请简短回答', ...extra };
   for (const callback of ['onAudio', 'onEvent', 'onReady', 'onClose', 'onError', 'onToolCall', 'onTranscript',
     'onClearAudio', 'onResponseDone', 'onMark']) {
     observed[callback] = [];
     request[callback] ??= (...args) => observed[callback].push(args);
   }
-  const bridge = new VivicVoiceBridge(request, config, FakeSocket);
+  const bridge = provider.createBridge(request);
+  bridge.Socket = FakeSocket;
   t.after(() => bridge.close());
   const connecting = bridge.connect();
   const socket = bridge.socket;
@@ -46,6 +50,7 @@ function fixture(t, extra = {}) {
     socket.event('session_attached');
     socket.event('session.updated');
     await connecting;
+    return socket;
   }
   return { bridge, socket, connecting, observed, ready };
 }
@@ -74,7 +79,7 @@ test('清单、SDK 注册和 Talk 密钥优先级一致', t => {
   const cfg = { plugins: { entries: { 'vivic-voice': { config: { apiKey: 'plugin', model: 'plugin-model', voice: '轻声' } } } } };
   assert.equal(provider.resolveConfig({ cfg, rawConfig: {} }).apiKey, 'plugin');
   const resolved = provider.resolveConfig({ cfg, rawConfig: { model: 'talk-model', apiKey: 'talk' } });
-  assert.deepEqual(resolved, { model: 'talk-model', voice: '轻声', url: defaults.url, apiKey: 'talk' });
+  assert.deepEqual(resolved, { model: 'talk-model', voice: '轻声', speaker: undefined, url: defaults.url, apiKey: 'talk', cards: false });
   assert.equal(provider.isConfigured({ providerConfig: {} }), false);
   assert.throws(() => provider.createBridge({ providerConfig: {} }), /密钥/);
   process.env.VIVIC_VOICE_KEY = '  environment  ';
@@ -97,6 +102,7 @@ test('握手、鉴权、配置确认和握手前音频缓冲', async t => {
   assert.equal(socket.events[1].action, 'session.update');
   assert.equal(socket.events[1].session.persona.prompt, '请简短回答');
   assert.equal(socket.events[1].session.tools[0].name, consult.name);
+  assert.equal(socket.events[1].session.cards, false);
   assert.equal(socket.frames.length, 0);
   socket.event('session.updated');
   await connecting;
@@ -106,6 +112,20 @@ test('握手、鉴权、配置确认和握手前音频缓冲', async t => {
   bridge.close();
   assert.deepEqual(observed.onClose, [['completed']]);
   assert.equal(bridge.isConnected(), false);
+});
+
+test('推卡片接受布尔配置，通话设置优先于插件设置', async t => {
+  assert.ok(plugin.configSchema.safeParse({ cards: true }).success);
+  assert.equal(plugin.configSchema.safeParse({ cards: 'true' }).success, false);
+  const cfg = { plugins: { entries: { 'vivic-voice': { config: { cards: true } } } } };
+  for (const [pluginConfig, raw, expected] of [
+    [undefined, { cards: true }, true], [cfg, {}, true], [cfg, { cards: false }, false],
+    [undefined, { cards: 'true' }, false],
+  ]) {
+    const { ready } = fixture(t, { cfg: pluginConfig, providerConfig: { apiKey: 'fixture-key', ...raw } });
+    const socket = await ready();
+    assert.equal(socket.events[1].session.cards, expected);
+  }
 });
 
 for (const format of [pcm, ulaw]) {
@@ -138,6 +158,36 @@ for (const format of [pcm, ulaw]) {
   });
 }
 
+test('附和后同一轮音频继续播放并收到完整播放回执', async t => {
+  const { socket, ready, observed } = fixture(t);
+  await ready();
+  const run = { run_id: 'r', turn_id: 't' };
+  socket.event('response.audio.started', run);
+  socket.event('response.audio.context', { ...run, chunk_id: 'before' });
+  socket.audio(Buffer.alloc(96));
+  socket.event('input.speech.started');
+  socket.event('input.transcript.updated', { text: '嗯' });
+  socket.event('input.speech.stopped');
+  socket.event('input.transcript.done', { text: '嗯' });
+  socket.event('response.audio.context', { ...run, chunk_id: 'after' });
+  socket.audio(Buffer.alloc(96));
+  socket.event('response.audio.done', run);
+  socket.event('response.ended', run);
+  for (const [, acknowledge] of observed.onMark) acknowledge();
+  assert.deepEqual(observed.onClearAudio, []);
+  assert.deepEqual(observed.onAudio.map(([, metadata]) => metadata.itemId), ['r', 'r']);
+  assert.deepEqual(observed.onEvent.flat().filter(event => event.type.startsWith('input_audio_buffer.')), [
+    { direction: 'server', type: 'input_audio_buffer.speech_started' },
+    { direction: 'server', type: 'input_audio_buffer.speech_stopped' },
+  ]);
+  assert.deepEqual(socket.events.filter(event => event.action.startsWith('playback.')), [
+    { action: 'playback.chunk.completed', ...run, chunk_id: 'before' },
+    { action: 'playback.chunk.completed', ...run, chunk_id: 'after' },
+    { action: 'playback.completed', ...run },
+  ]);
+  assert.deepEqual(observed.onResponseDone, [[{ responseId: 'r', status: 'completed' }]]);
+});
+
 test('转写映射、插话截断、晚到的音频和回执不进入下一轮', async t => {
   const { socket, ready, observed } = fixture(t);
   await ready();
@@ -151,7 +201,11 @@ test('转写映射、插话截断、晚到的音频和回执不进入下一轮',
   socket.event('response.audio.context', { ...run, chunk_id: 'c' });
   socket.audio(Buffer.alloc(96));
   socket.event('input.speech.started');
+  assert.deepEqual(observed.onClearAudio, []);
+  assert.ok(!socket.events.some(event => event.action === 'playback.stopped'));
   socket.event('response.audio.stop', run);
+  assert.deepEqual(observed.onClearAudio, [['barge-in']]);
+  assert.deepEqual(socket.events.at(-1), { action: 'playback.stopped', ...run });
   socket.audio(Buffer.alloc(96));
   socket.event('response.interrupted', { ...run, text: '您好' });
   socket.event('response.ended', run);
@@ -170,6 +224,90 @@ test('转写映射、插话截断、晚到的音频和回执不进入下一轮',
   socket.event('response.audio.stop', run);
   socket.audio(Buffer.alloc(96));
   assert.equal(observed.onAudio[1][1].itemId, 'new');
+});
+
+test('卡片与换音色只产生本地诊断，省略空字段和卡片正文', async t => {
+  const { bridge, socket, ready, observed } = fixture(t);
+  await ready();
+  for (const data of [null, {}, { card: [] }, { card: null }, { card: { title: 1, blocks: [{}] } },
+    { card: { title: '提醒', blocks: {} } }, { card: { title: '提醒', blocks: [] } }]) {
+    socket.event('response.card', data);
+  }
+  socket.event('voice_changed', { name: 123 });
+  assert.deepEqual(observed.onEvent, []);
+  assert.ok(bridge.isConnected());
+
+  const card = { title: '提醒', blocks: [{ type: 'text', text: '喝水' }] };
+  const data = { run_id: 'r', turn_id: 't', card_id: 'c', card };
+  const voice = { name: 'speaker-1', label: '音色一', source: 'assistant' };
+  socket.event('response.card', data);
+  socket.event('voice_changed', voice);
+  const cardEvent = { direction: 'server', type: 'response.card', responseId: 'r', itemId: 'c' };
+  const voiceEvent = { direction: 'server', type: 'voice_changed', detail: voice.name };
+  assert.deepEqual(observed.onEvent, [[cardEvent], [voiceEvent]]);
+  socket.event('response.card', { card });
+  socket.event('response.card', { card, run_id: '', card_id: 123 });
+  socket.event('response.card', { card, run_id: 1, card_id: ' ' });
+  socket.event('voice_changed', { name: '' });
+  assert.deepEqual(observed.onEvent.slice(2).flat(), [
+    { direction: 'server', type: 'response.card' }, { direction: 'server', type: 'response.card' },
+    { direction: 'server', type: 'response.card' }, { direction: 'server', type: 'voice_changed' },
+  ]);
+});
+
+test('默认音色按配置优先级发送，语气偏好只进入提示词', async t => {
+  assert.ok(plugin.configSchema.safeParse({ speaker: 'zh_female_vv_uranus_bigtts' }).success);
+  assert.equal(plugin.configSchema.safeParse({ speaker: 1 }).success, false);
+  const cfg = { plugins: { entries: { 'vivic-voice': { config: { speaker: 'plugin-speaker', voice: '轻声' } } } } };
+  for (const [raw, expected] of [
+    [{}, 'plugin-speaker'], [{ speaker: 'talk-speaker' }, 'talk-speaker'],
+    [{ speakerId: ' speaker-id ', speaker: 'talk-speaker' }, 'speaker-id'], [{ speaker: '   ' }, undefined],
+  ]) {
+    const { socket, ready } = fixture(t, { cfg, providerConfig: { apiKey: 'fixture-key', ...raw } });
+    await ready();
+    assert.deepEqual(socket.events.slice(1, -1), expected ? [{ action: 'change_voice', voice_name: expected }] : []);
+    assert.equal(socket.events.at(-1).action, 'session.update');
+    assert.equal(socket.events.at(-1).session.persona.prompt, '请简短回答\n声音偏好：轻声');
+  }
+});
+
+test('共用同一助手时口头换声仅影响当次通话', async t => {
+  for (const speaker of [undefined, 'owner-speaker']) {
+    const request = { agentId: 'shared', providerConfig: { ...config, speaker, voice: '轻声' } };
+    const first = fixture(t, request);
+    await first.ready();
+    first.socket.event('voice_changed', { source: 'assistant', name: 'family-speaker' });
+    assert.deepEqual(first.observed.onEvent.at(-1), [{ direction: 'server', type: 'voice_changed', detail: 'family-speaker' }]);
+    first.bridge.close();
+    const next = await fixture(t, request).ready();
+    assert.deepEqual(next.events.filter(event => event.action === 'change_voice'),
+      speaker ? [{ action: 'change_voice', voice_name: speaker }] : []);
+  }
+  assert.deepEqual(openedStores, []);
+});
+
+test('配置音色被拒绝后继续通话，只有等待音色回执时才忽略该错误', async t => {
+  const request = { providerConfig: { ...config, speaker: 'cloud-speaker' } };
+  const { bridge, socket, connecting, observed } = fixture(t, request);
+  socket.event('session_attached');
+  assert.deepEqual(socket.events[1], { action: 'change_voice', voice_name: 'cloud-speaker' });
+  socket.event('error', { error: { code: 'invalid_public_request' } });
+  socket.event('session.updated');
+  await connecting;
+  bridge.sendAudio(Buffer.alloc(2304));
+  assert.equal(socket.frames.length, 2);
+  assert.deepEqual(observed.onError, []);
+  assert.deepEqual(observed.onClose, []);
+  socket.event('error', { code: 'invalid_public_request' });
+  assert.deepEqual(observed.onClose, [['error']]);
+
+  const next = fixture(t, request);
+  next.socket.event('session_attached');
+  assert.deepEqual(next.socket.events[1], { action: 'change_voice', voice_name: 'cloud-speaker' });
+  next.socket.event('voice_changed', { source: 'client', name: 'cloud-speaker' });
+  assert.deepEqual(next.observed.onEvent, [[{ direction: 'server', type: 'voice_changed', detail: 'cloud-speaker' }]]);
+  next.socket.event('error', { code: 'invalid_public_request' });
+  await assert.rejects(next.connecting, /语音服务出错/);
 });
 
 test('函数调用只执行一次，等结果确认和当前口播结束后继续', async t => {
