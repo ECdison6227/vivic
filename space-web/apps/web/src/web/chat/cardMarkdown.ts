@@ -19,7 +19,7 @@ function mindLines(node: MindNode, depth = 0): string[] {
   return [`${indent}- ${node.label}`, ...(node.children?.flatMap(child => mindLines(child, depth + 1)) ?? [])];
 }
 
-const MARKED_URL_RE = /^(?:mailto:[A-Za-z0-9._+-]+@[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+(?![\w-])|xmpp:[A-Za-z0-9._+-]+@[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+(?![\w-])(?:\/[A-Za-z0-9@.]+)?)|^((?:https?|ftp):\/\/|www\.)(?:[a-zA-Z0-9-]+\.?)+[^\s<]*|^[A-Za-z0-9._+-]+(@)[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+(?![\w-])/i;
+const SCHEME_URL_RE = /^(?:https?|ftp):\/\/(?:[a-zA-Z0-9-]+\.?)+[^\s<]*/i;
 const URL_BACKPEDAL_RE = /(?:[^?!.,:;*_'"~()&]+|\([^)]*\)|&(?![a-zA-Z0-9]+;$)|[?!.,:;*_'"~)]+(?!$))+/;
 
 function escapePlainSegment(segment: string, atLineStart: boolean): string {
@@ -27,14 +27,10 @@ function escapePlainSegment(segment: string, atLineStart: boolean): string {
     .replace(/\\/g, "\\\\")
     .replace(/\[/g, "\\[")
     .replace(/`/g, "\\`")
-    .replace(/[*_~|]/g, "\\$&")
-    .replace(/</g, "\\<")
+    .replace(/[*_~|@<]/g, "\\$&")
     .replace(/&(?=#?[A-Za-z0-9]+;)/g, "\\&")
-    .replace(/((?:https?|ftp|mailto|xmpp)):|(www)\.|@/gi, (_, scheme?: string, www?: string) => {
-      if (scheme) return `${scheme}\\:`;
-      if (www) return `${www}\\.`;
-      return "\\@";
-    });
+    .replace(/((?:https?|ftp|mailto|xmpp)):/gi, "$1\\:")
+    .replace(/(www)\./gi, "$1\\.");
   if (atLineStart) {
     text = text.replace(/^([-+#>=])/, "\\$1");
     text = text.replace(/^(\d+)([.)])/, "$1\\$2");
@@ -69,24 +65,11 @@ function matchPairedCodeSpan(str: string, index: number): { span: string | null;
   return { span: null, skip: openLen };
 }
 
-function canStartMarkedUrl(str: string, index: number): boolean {
-  const rest = str.slice(index);
-  if (/^(?:https?|ftp):\/\/|^www\./i.test(rest)) return true;
-  if (/^(?:mailto|xmpp):/i.test(rest)) return index === 0 || !/[a-zA-Z0-9]/.test(str[index - 1]);
-  if (/^[A-Za-z0-9._+-]+@/.test(rest)) return index === 0 || !/[a-zA-Z0-9.!#$%&'*+/=?_`{|}~-]/.test(str[index - 1]);
-  return false;
-}
-
 function matchAutolinkSpan(str: string, index: number): { out: string; rawLen: number } | null {
-  if (!canStartMarkedUrl(str, index)) return null;
-  const match = MARKED_URL_RE.exec(str.slice(index));
+  const match = SCHEME_URL_RE.exec(str.slice(index));
   if (!match) return null;
   const raw = match[0];
   const nextChar = str[index + raw.length] ?? "";
-  if (match[2] === "@" || /^(?:mailto|xmpp):/i.test(raw)) {
-    if (nextChar === "<" || /&#?[A-Za-z0-9]+;/.test(raw)) return null;
-    return { out: raw, rawLen: raw.length };
-  }
   let url = raw;
   let prev: string;
   do {
@@ -98,8 +81,8 @@ function matchAutolinkSpan(str: string, index: number): { out: string; rawLen: n
   const unsafeAsBareAutolink =
     nextChar === "<" ||
     /&#?[A-Za-z0-9]+;/.test(raw) ||
-    /[`[\\|]/.test(stripped) ||
-    /(\*\*|__|~~|\*|_|~).*\1/.test(stripped) ||
+    /[`\\]/.test(raw) ||
+    /[*_~[|@]/.test(stripped) ||
     /\]\(/.test(raw);
   if (unsafeAsBareAutolink) return null;
   return { out: raw, rawLen: raw.length };
@@ -125,15 +108,17 @@ function escapeListLine(raw: string): string {
       }
       continue;
     }
-    const urlHit = matchAutolinkSpan(trimmed, i);
-    if (urlHit) {
-      if (i > plainStart) {
-        result += escapePlainSegment(trimmed.slice(plainStart, i), plainStart === 0);
+    if (/^(?:https?|ftp):\/\//i.test(trimmed.slice(i))) {
+      const urlHit = matchAutolinkSpan(trimmed, i);
+      if (urlHit) {
+        if (i > plainStart) {
+          result += escapePlainSegment(trimmed.slice(plainStart, i), plainStart === 0);
+        }
+        result += urlHit.out;
+        i += urlHit.rawLen;
+        plainStart = i;
+        continue;
       }
-      result += urlHit.out;
-      i += urlHit.rawLen;
-      plainStart = i;
-      continue;
     }
     i++;
   }
