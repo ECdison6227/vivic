@@ -23,8 +23,9 @@ const SCHEME_URL_RE = /^(?:https?|ftp):\/\/(?:[a-zA-Z0-9-]+\.?)+[^\s<]*/i;
 const URL_BACKPEDAL_RE = /(?:[^?!.,:;*_'"~()&]+|\([^)]*\)|&(?![a-zA-Z0-9]+;$)|[?!.,:;*_'"~)]+(?!$))+/;
 const PATH_BOUNDARY_BEFORE_RE = /[\s:：,，;；!！?？、()（）[\]【】「」『』《》"'<>·=|]/;
 const SCHEME_OR_WWW_START_RE = /^(?:(?:https?|ftp):\/\/|www\.(?:[a-zA-Z0-9-]+\.?)+|(?:mailto|xmpp):)/i;
-const FILE_PATH_START_RE = /^(?:[A-Za-z]:[/\\]|\\\\[A-Za-z0-9._-]+\\|~[/\\]|\.\.?[/\\]|\/(?=[A-Za-z0-9._~\u4e00-\u9fff-])|(?!`)(?:[^\s`*|<>:：，。；！？、()（）[\]【】]|`[^`\s]+`)+[/\\][^\s:：，。；！？、()（）[\]【】]|(?!`)(?:[^\s/\\`*|<>:：，。；！？、()（）[\]【】]|`[^`\s]+`)+`[^`\s]+`[^\s:：，。；！？、()（）[\]【】]*\.[A-Za-z0-9]{1,8}(?=$|[\s,，。；！？、)）\]】·]))/;
-const LEADING_BACKTICK_PATH_TAIL_RE = /^(?:[/\\][^\s`:：，。；！？、()（）[\]【】][^\s]*|[^\s/`\\:：，。；！？、()（）[\]【】]*\.[A-Za-z0-9]{1,8}(?=$|[\s,，。；！？、)）\]】·]))/;
+const EXPLICIT_PATH_START_RE = /^(?:[A-Za-z]:[/\\]|\\\\[A-Za-z0-9._-]+\\|~[/\\]|\.\.?[/\\]|\/(?=[A-Za-z0-9._~\u4e00-\u9fff`-]))/;
+const RELATIVE_PATH_START_RE = /^(?!`)(?:[A-Za-z0-9._-]+[/\\][^\s,，。；！？、：=*]+(?=$|[\s/\\.,，。；！？、)）\]】·`])|(?:[A-Za-z0-9._~\u4e00-\u9fff-]+|`[^`]+`)+(?:[/\\](?:[^\s,，。；！？、=*`]|`[^`]+`)+)*`[^`]+`[^\s/\\,，。；！？、：=*]*\.[A-Za-z0-9]{1,8}(?=$|[\s,，。；！？、)）\]】·])|[A-Za-z0-9._~\u4e00-\u9fff-]+(?:[/\\](?:[^\s,，。；！？、=*`]|`[^`]+`)+)+\.[A-Za-z0-9]{1,8}(?=$|[\s,，。；！？、)）\]】·]))/;
+const LEADING_BACKTICK_FILENAME_TAIL_RE = /^[^\s/`\\,，。；！？、：=*]*\.[A-Za-z0-9]{1,8}(?=$|[\s,，。；！？、)）\]】·])/;
 
 function escapePlainSegment(segment: string, atLineStart: boolean): string {
   let text = segment
@@ -93,28 +94,37 @@ function matchAutolinkSpan(str: string, index: number): { out: string; rawLen: n
   return { out: raw, rawLen: raw.length };
 }
 
-function computeFallbackUrlOrPathLen(trimmed: string, index: number): number {
-  const rest = trimmed.slice(index);
-  const isUrlLike = SCHEME_OR_WWW_START_RE.test(rest);
-  const canStartPath = index === 0 || PATH_BOUNDARY_BEFORE_RE.test(trimmed[index - 1]);
-  if (!isUrlLike && !(canStartPath && FILE_PATH_START_RE.test(rest))) {
-    return 0;
+function closingDelimiterFor(openChar: string): string {
+  switch (openChar) {
+    case "(": return ")";
+    case "（": return "）";
+    case "[": return "]";
+    case "【": return "】";
+    case "<": return ">";
+    default: return "";
   }
+}
+
+function computeFallbackUrlLen(trimmed: string, index: number): number {
+  const rest = trimmed.slice(index);
+  if (!SCHEME_OR_WWW_START_RE.test(rest)) return 0;
   const nonSpaceMatch = /^[^\s]+/.exec(rest);
   if (!nonSpaceMatch) return 0;
   const rawSpan = nonSpaceMatch[0];
 
   const prevChar = index > 0 ? trimmed[index - 1] : "";
-  const closePair =
-    prevChar === "(" ? ")" :
-    prevChar === "（" ? "）" :
-    prevChar === "[" ? "]" :
-    prevChar === "【" ? "】" :
-    prevChar === "<" ? ">" : "";
+  const closePair = closingDelimiterFor(prevChar);
   let capLen = rawSpan.length;
   if (closePair) {
     let depth = 0;
     for (let k = 0; k < rawSpan.length; k++) {
+      if (rawSpan[k] === "`") {
+        const hit = matchPairedCodeSpan(rawSpan, k);
+        if (hit.span) {
+          k += hit.span.length - 1;
+          continue;
+        }
+      }
       if (rawSpan[k] === prevChar) depth++;
       else if (rawSpan[k] === closePair) {
         if (depth === 0) {
@@ -130,9 +140,6 @@ function computeFallbackUrlOrPathLen(trimmed: string, index: number): number {
   let lastClauseSep = -1;
   for (let k = 0; k < span.length; k++) {
     const ch = span[k];
-    if (ch === "：" && span.slice(k + 1).includes("`")) {
-      return Math.max(1, k);
-    }
     if (/[，。；！？、]/.test(ch)) {
       lastClauseSep = k;
       continue;
@@ -143,13 +150,14 @@ function computeFallbackUrlOrPathLen(trimmed: string, index: number): number {
         const endInSpan = k + codeHit.span.length;
         const inner = codeHit.span.slice(codeHit.skip, -codeHit.skip);
         const crossesSpan = endInSpan > span.length;
-        const multiWrapBacktick = codeHit.skip >= 2 && inner.includes("`");
-        const proseClauseCode =
+        const between = lastClauseSep > 0 ? span.slice(lastClauseSep + 1, k) : "";
+        const atClauseTail = endInSpan === span.length || /^[，。；！？、)）\]】]/.test(span.slice(endInSpan));
+        const proseAfterClause =
           lastClauseSep > 0 &&
-          isUrlLike &&
-          !/[?#]/.test(span.slice(0, lastClauseSep)) &&
-          (endInSpan === span.length || /^[，。；！？、)）\]】]/.test(span.slice(endInSpan)));
-        if (crossesSpan || multiWrapBacktick || proseClauseCode) {
+          between.length > 0 &&
+          atClauseTail &&
+          (between.endsWith("：") || (codeHit.skip >= 2 && inner.includes("`")));
+        if (crossesSpan || proseAfterClause) {
           return Math.max(1, lastClauseSep > 0 ? lastClauseSep : k);
         }
         k = endInSpan - 1;
@@ -162,31 +170,67 @@ function computeFallbackUrlOrPathLen(trimmed: string, index: number): number {
   return Math.max(1, span.length);
 }
 
-function computeLeadingPathTailLen(trimmed: string, tailIndex: number, rawTail: string): number {
-  let lastClauseSep = -1;
-  for (let k = 0; k < rawTail.length; k++) {
-    const ch = rawTail[k];
-    if (ch === "：" && rawTail.slice(k + 1).includes("`")) return k;
-    if (/[，。；！？、]/.test(ch)) {
-      lastClauseSep = k;
+const PATH_EXT_TAIL_RE = /^[^\s/\\,，。；！？、：=*]*\.[A-Za-z0-9]{1,8}(?=$|[\s,，。；！？、)）\]】·])/;
+const PATH_COMMA_CONT_RE = /^(?:[^\s，。；！？、：=*`]|`[^`]+`)*\.[A-Za-z0-9]{1,8}(?=$|[\s,，。；！？、)）\]】·])/;
+const PATH_SPACE_CONT_RE = /^(?:[^\s，。；！？、：=*`]|`[^`]+`)+(?:[/\\]|\.[A-Za-z0-9]{1,8}(?=$|[\s,，。；！？、)）\]】·]))/;
+
+function computeFallbackPathLen(trimmed: string, index: number): number {
+  const canStartPath = index === 0 || PATH_BOUNDARY_BEFORE_RE.test(trimmed[index - 1]);
+  if (!canStartPath) return 0;
+  const rest = trimmed.slice(index);
+  const isExplicitPath = EXPLICIT_PATH_START_RE.test(rest);
+  if (!isExplicitPath && !RELATIVE_PATH_START_RE.test(rest)) return 0;
+
+  const prevChar = index > 0 ? trimmed[index - 1] : "";
+  const closePair = closingDelimiterFor(prevChar);
+  let depth = 0;
+  let hasSeenSep = isExplicitPath;
+  let k = index;
+  while (k < trimmed.length) {
+    const ch = trimmed[k];
+    if (ch === "/" || ch === "\\") hasSeenSep = true;
+    if (ch === "`") {
+      const codeHit = matchPairedCodeSpan(trimmed, k);
+      if (codeHit.span) {
+        const spanEnd = k + codeHit.span.length;
+        const after = trimmed.slice(spanEnd);
+        const continuesPath =
+          /^[/\\]/.test(after) ||
+          PATH_EXT_TAIL_RE.test(after) ||
+          (k > index && /[/\\]/.test(trimmed[k - 1]) && (after === "" || /^[\s,，。；！？、)）\]】·]/.test(after)));
+        if (continuesPath) {
+          k = spanEnd;
+          continue;
+        }
+        break;
+      }
+      k += codeHit.skip;
       continue;
     }
-    if (ch === "`") {
-      const codeHit = matchPairedCodeSpan(trimmed, tailIndex + k);
-      if (codeHit.span) {
-        const endInTail = k + codeHit.span.length;
-        const inner = codeHit.span.slice(codeHit.skip, -codeHit.skip);
-        if (endInTail > rawTail.length || (codeHit.skip >= 2 && inner.includes("`"))) {
-          return lastClauseSep > 0 ? lastClauseSep : k;
-        }
-        k = endInTail - 1;
-        lastClauseSep = -1;
-      } else {
-        k += codeHit.skip - 1;
+    if (closePair) {
+      if (ch === prevChar) depth++;
+      else if (ch === closePair) {
+        if (depth === 0) break;
+        depth--;
       }
     }
+    if (/[，。；！？、]/.test(ch)) {
+      if (PATH_COMMA_CONT_RE.test(trimmed.slice(k + 1))) {
+        k++;
+        continue;
+      }
+      break;
+    }
+    if (/\s/.test(ch)) {
+      if (hasSeenSep && ch === " " && PATH_SPACE_CONT_RE.test(trimmed.slice(k + 1))) {
+        k++;
+        continue;
+      }
+      break;
+    }
+    k++;
   }
-  return rawTail.length;
+  return Math.max(0, k - index);
 }
 
 function escapeListLine(raw: string): string {
@@ -201,11 +245,11 @@ function escapeListLine(raw: string): string {
         const canStartPath = i === 0 || PATH_BOUNDARY_BEFORE_RE.test(trimmed[i - 1]);
         const tailAfterSpan = trimmed.slice(i + span.length);
         const tailMatch =
-          canStartPath && skip === 1 && !/\s/.test(span)
-            ? LEADING_BACKTICK_PATH_TAIL_RE.exec(tailAfterSpan)
+          canStartPath && !/\s/.test(span)
+            ? LEADING_BACKTICK_FILENAME_TAIL_RE.exec(tailAfterSpan)
             : null;
         if (tailMatch) {
-          i += span.length + computeLeadingPathTailLen(trimmed, i + span.length, tailMatch[0]);
+          i += span.length + tailMatch[0].length;
           continue;
         }
         if (i > plainStart) {
@@ -232,7 +276,7 @@ function escapeListLine(raw: string): string {
         continue;
       }
     }
-    const fallbackLen = computeFallbackUrlOrPathLen(trimmed, i);
+    const fallbackLen = computeFallbackUrlLen(trimmed, i) || computeFallbackPathLen(trimmed, i);
     if (fallbackLen > 0) {
       i += fallbackLen;
       continue;

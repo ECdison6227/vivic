@@ -273,6 +273,8 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
               "门户反引号回单：www.pay.example.com/receipt?file=dec`12`.pdf",
               "本地反引号文件：C:\\_archive\\dec`12`.pdf",
               "相对路径反引号回单：receipts/dec`12`.pdf",
+              "全角冒号参数回单：https://pay.example.com/receipt?file=归档：`12`月.pdf&download=1",
+              "带空格路径回单：/Users/shared/Receipts/Dec`12 final`.pdf",
               "查询SQL``SELECT `order` FROM invoices``",
               "原件：https://example.com/receipt，查询``SELECT `order` FROM invoices``",
             ],
@@ -353,6 +355,8 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
     expect(items[0].text).toContain("门户反引号回单：www.pay.example.com/receipt?file=dec`12`.pdf");
     expect(items[0].text).toContain("本地反引号文件：C:\\_archive\\dec`12`.pdf");
     expect(items[0].text).toContain("相对路径反引号回单：receipts/dec`12`.pdf");
+    expect(items[0].text).toContain("全角冒号参数回单：https://pay.example.com/receipt?file=归档：`12`月.pdf&download=1");
+    expect(items[0].text).toContain("带空格路径回单：/Users/shared/Receipts/Dec`12 final`.pdf");
     expect(items[0].text).toContain("查询SQLSELECT `order` FROM invoices");
     expect(items[0].text).toContain("原件：https://example.com/receipt，查询SELECT `order` FROM invoices");
     expect(items[1].done).toBe(false);
