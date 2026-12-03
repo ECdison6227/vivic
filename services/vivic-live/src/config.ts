@@ -1,4 +1,6 @@
 /** Runtime configuration. Secrets come from the environment only and are never logged. */
+import { DEFAULT_VOICE } from './tools/voice.ts';
+
 export interface Config {
   port: number;
   host: string;
@@ -84,7 +86,7 @@ export function loadConfig(env = process.env): Config {
       apiKey: env.VOLC_TTS_API_KEY || volcKey,
       resourceId: env.VOLC_TTS_RESOURCE_ID || 'seed-tts-2.0',
       url: env.VOLC_TTS_URL || 'https://openspeech.bytedance.com/api/v3/tts/unidirectional/sse',
-      defaultSpeaker: env.LIVE_TTS_SPEAKER || (ttsProvider === 'deepseek' ? 'stella' : ttsProvider === 'local' ? '0' : 'zh_female_vv_uranus_bigtts'),
+      defaultSpeaker: env.LIVE_TTS_SPEAKER || (ttsProvider === 'deepseek' ? 'stella' : ttsProvider === 'local' ? '0' : DEFAULT_VOICE.id),
     },
     deepseek: { apiKey: dsKey, baseUrl: (env.DEEPSEEK_TOOLS_BASE_URL || 'https://api.deepseek.com').replace(/\/+$/, '') },
     llm: {
