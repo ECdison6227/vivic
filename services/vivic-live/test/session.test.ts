@@ -1,6 +1,133 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { harness, llmText, llmTool, sleep } from './helpers.ts';
+import { resolveVoice } from '../src/tools/voice.ts';
+
+const vivi = 'zh_female_vv_uranus_bigtts';
+const xiaohe = 'zh_female_xiaohe_uranus_bigtts';
+const yunzhou = 'zh_male_m191_uranus_bigtts';
+
+test('spoken voice requests switch before the very first synthesis, without a filler or follow-up', async t => {
+  for (const [voiceOnly, question, target, id, label, preamble] of [
+    [true, '换个男生声音', '男声', yunzhou, '云舟', '稍等，我看一下。'],
+    [false, '换成小河的声音', '小河', xiaohe, '小何', ''],
+  ] as const) {
+    await t.test(question, async t => {
+      const reply = '换好了，你听听。';
+      const h = harness({ llm: () => llmTool('switch', 'change_voice', JSON.stringify({ target, spoken_reply: reply }), preamble) }, { voiceOnly });
+      t.after(() => h.session.close());
+      h.asr.say(question, true);
+      const [audio] = await h.waitFor('response.audio.done');
+      assert.deepEqual(h.find('voice_changed').map(e => e.data), [{ name: id, label, source: 'assistant' }]);
+      assert.ok(h.actions().indexOf('voice_changed') < h.actions().indexOf('response.audio.started'));
+      assert.deepEqual(h.ttsRequests.map(({ text, speaker }) => ({ text, speaker })), [{ text: reply, speaker: id }]);
+      assert.deepEqual(h.find('output.transcript.done').map(e => e.data.text), [reply]);
+      assert.equal(h.find('response.function_call_arguments.done').length, 0);
+      assert.ok(h.binaries > 0);
+      h.send({ action: 'playback.completed', ...audio.data });
+      assert.equal(h.find('response.ended')[0].data.status, 'completed');
+      assert.equal(h.requests.length, 1);
+      const tool = h.requests[0].tools.find((tool: any) => tool.function.name === 'change_voice');
+      assert.deepEqual(tool.function.parameters.required, ['target']);
+    });
+  }
+});
+
+test('unchanged and unsupported voice requests explain why and preserve the previous voice', async t => {
+  const requests = [
+    ['换回刚才那个', 'previous', /还没有上一个/, vivi],
+    ['试一下温柔的声音', '温柔', /小何/, xiaohe],
+    ['用小禾来讲', '小禾', /已经是小何/, xiaohe],
+    ['模仿周杰伦', '周杰伦的男声', /名人/, xiaohe],
+    ['试试这个特别音色', 'premium_external_voice', /只支持/, xiaohe],
+    ['回到刚才那个声音', 'previous', /vivi/, vivi],
+    ['再切换回去', 'previous', /小何/, xiaohe],
+  ] as const;
+  let turn = 0;
+  const h = harness({ llm: () => llmTool('voice_' + turn, 'change_voice',
+    JSON.stringify({ target: requests[turn++][1] })) });
+  t.after(() => h.session.close());
+  for (const [index, [utterance, , reason, speaker]] of requests.entries()) {
+    h.asr.say(utterance, true);
+    const audio = (await h.waitFor('response.audio.done', index + 1))[index].data;
+    assert.match(h.ttsRequests[index].text, reason);
+    assert.equal(h.ttsRequests[index].speaker, speaker);
+    h.send({ action: 'playback.completed', ...audio });
+  }
+  assert.equal(h.ttsRequests.length, requests.length);
+  assert.deepEqual(h.find('voice_changed').map(e => e.data.name), [xiaohe, vivi, xiaohe]);
+  const history = h.requests.at(-1).messages;
+  assert.match(history.find((m: any) => m.tool_call_id === 'voice_2').content, /已经是小何/);
+  assert.match(history.find((m: any) => m.tool_call_id === 'voice_3').content, /名人/);
+});
+
+test('a truncated switch never takes effect and a subsequent completed switch persists into ordinary speech', async t => {
+  const turns = [
+    llmTool('cut', 'change_voice', '{"target":"小何"}', '已经换好了。', 'length'),
+    llmTool('done', 'change_voice', '{"target":"云州","spoken_reply":"稍等，我看一下。"}'),
+    llmText('今天是晴天。'),
+  ];
+  const h = harness({ llm: () => turns.shift()! });
+  t.after(() => h.session.close());
+  h.asr.say('换温柔点的', true);
+  await h.waitFor('response.ended');
+  assert.equal(h.find('voice_changed').length, 0);
+  assert.equal(h.ttsRequests.length, 0);
+  h.asr.say('用云舟吧', true);
+  const [changed] = await h.waitFor('response.audio.done');
+  h.send({ action: 'playback.completed', ...changed.data });
+  h.asr.say('天气怎么样', true);
+  await h.waitFor('response.audio.done', 2);
+  assert.deepEqual(h.ttsRequests.map(({ speaker, text }) => [speaker, text]), [
+    [yunzhou, '已换成云舟的声音。'], [yunzhou, '今天是晴天。'],
+  ]);
+});
+
+test('client voice changes enforce exact trial IDs and share switch history with the assistant', async t => {
+  for (const voiceOnly of [true, false]) {
+    await t.test(voiceOnly ? 'website trial' : 'ordinary tenant', async t => {
+      const h = harness({ llm: () => llmTool('restore', 'change_voice', '{"target":"previous"}') }, { voiceOnly });
+      t.after(() => h.session.close());
+      const change = (voice_name: string) => h.send({ action: 'change_voice', voice_name });
+      change(xiaohe);
+      change(xiaohe); // an idempotent client acknowledgment must not replace the previous voice
+      change('premium_external_voice');
+      if (voiceOnly) {
+        change('小河');
+        assert.deepEqual(h.find('error').map(e => e.data.error.code), ['invalid_public_request', 'invalid_public_request']);
+      }
+      const expected = [{ name: xiaohe, label: '小何', source: 'client' }, { name: xiaohe, label: '小何', source: 'client' }];
+      if (!voiceOnly) expected.push({ name: 'premium_external_voice', label: 'premium_external_voice', source: 'client' });
+      assert.deepEqual(h.find('voice_changed').map(e => e.data), expected);
+      h.send({ action: 'session.update', session: { tools: [{ name: 'change_voice', description: '同名工具' }] } });
+      assert.match(h.find('session.updated')[0].data.error, /change_voice/);
+      h.asr.say('用之前那个声音吧', true);
+      await h.waitFor('response.audio.done');
+      assert.deepEqual(h.find('voice_changed').at(-1).data, {
+        name: voiceOnly ? vivi : xiaohe, label: voiceOnly ? 'vivi' : '小何', source: 'assistant',
+      });
+    });
+  }
+});
+
+test('voice selectors match IDs, aliases, styles and gender across the six website voices', () => {
+  const voices = [
+    [vivi, 'vivi', '自然亲切女声', 'female'],
+    [xiaohe, '小何', '小河', '小禾', '换温柔点的'],
+    ['zh_female_shuangkuaisisi_uranus_bigtts', '思思', '丝丝', '活泼'],
+    [yunzhou, '云舟', '云州', '沉稳', 'male', '换个男生声音', 'other_gender'],
+    ['zh_male_wennuanahu_uranus_bigtts', '阿虎', '温暖', '醇厚男声'],
+    ['zh_male_shaonianzixin_uranus_bigtts', '梓辛', '子欣', '清爽少年男声'],
+  ];
+  for (const [id, ...selectors] of voices) {
+    for (const target of [id, ...selectors]) {
+      const result = resolveVoice(target, id === vivi ? yunzhou : vivi);
+      assert.ok('voice' in result && result.voice.id === id, target);
+    }
+  }
+  assert.deepEqual(resolveVoice('other_gender', yunzhou), resolveVoice(vivi, yunzhou));
+  assert.ok('reason' in resolveVoice('previous', vivi, 'premium_external_voice'));
+});
 
 test('voice-only session pushes a cleaned Space card and speaks the conclusion in the same run', async t => {
   const title = '🌤'.repeat(40);

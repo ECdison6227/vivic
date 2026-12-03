@@ -39,6 +39,7 @@ export const llmTool = (id: string, name: string, args: string, text = '', finis
 
 export function mockFetch(script: Script) {
   const requests: any[] = [];
+  const ttsRequests: { speaker: string; text: string }[] = [];
   globalThis.fetch = (async (url: string, init: any) => {
     if (init?.method === 'HEAD') return new Response(null, { status: 200 });
     const body = JSON.parse(init.body);
@@ -46,6 +47,7 @@ export function mockFetch(script: Script) {
       requests.push(body);
       return new Response(sse(script.llm(body)), { status: 200 });
     }
+    ttsRequests.push(body.req_params);
     if (script.ttsFail) return new Response('boom', { status: 500 });
     // 100 ms of 48 kHz PCM per chunk
     const pcm = Buffer.alloc(9600, 1).toString('base64');
@@ -53,11 +55,11 @@ export function mockFetch(script: Script) {
     const lines = [...Array(n)].map(() => `data: ${JSON.stringify({ code: 0, data: pcm })}\n\n`).concat(`data: ${JSON.stringify({ code: 20000000 })}\n\n`);
     return new Response(sse(lines, script.ttsDelayMs ?? 0), { status: 200 });
   }) as typeof fetch;
-  return requests;
+  return { requests, ttsRequests };
 }
 
 export function harness(script: Script, options: { voiceOnly?: boolean } = {}) {
-  const requests = mockFetch(script);
+  const { requests, ttsRequests } = mockFetch(script);
   const events: any[] = [];
   let binaries = 0;
   const asr = new FakeAsr();
@@ -69,7 +71,7 @@ export function harness(script: Script, options: { voiceOnly?: boolean } = {}) {
   }, { ...options, createAsr: () => asr as any });
   session.onText(JSON.stringify({ action: 'attach_session', delegation: { type: 'client' } }));
   return {
-    session, asr, events, requests,
+    session, asr, events, requests, ttsRequests,
     get binaries() { return binaries; },
     send: (o: any) => session.onText(JSON.stringify(o)),
     actions: () => events.map(e => e.action),
