@@ -2,6 +2,150 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { harness, llmText, llmTool, sleep } from './helpers.ts';
 
+test('voice-only session pushes a cleaned Space card and speaks the conclusion in the same run', async t => {
+  const title = '🌤'.repeat(40);
+  const card = {
+    title, icon: 'sun', blocks: [
+      { type: 'stats', items: [{ label: '气温', value: '24', unit: '℃', suffix: '当前' }] },
+      { type: 'sentence', runs: [{ text: '带伞 ' }, { text: '以防阵雨', secondary: true }], aside: '午后出门' },
+      { type: 'countdown', items: [{ label: '出发', date: '2028-02-29 12:00' }] },
+      { type: 'list', id: 'packing', ordered: true, items: [{ title: '雨伞', done: false, day: '2028-02-29', lines: ['折叠伞'] }] },
+    ],
+  };
+  const args = { ...card, title: title + '超出', debug: true, blocks: [
+    { type: 'stats', text: '忽略', items: [{ ...card.blocks[0].items![0], debug: true }] }, ...card.blocks.slice(1),
+  ] };
+  const answer = '午后可能有雨，出门带把伞。';
+  const h = harness({ llm: b => b.messages.some((m: any) => m.role === 'tool')
+    ? llmText(answer) : llmTool('weather_card', 'show_card', JSON.stringify(args)) }, { voiceOnly: true });
+  t.after(() => h.session.close());
+  h.asr.say('午后出门要准备什么', true);
+  const [pushed] = await h.waitFor('response.card');
+  assert.deepEqual(pushed.data.card, card);
+  const { run_id, turn_id, card_id } = pushed.data;
+  assert.ok(run_id && turn_id && typeof card_id === 'string' && card_id.length > 0);
+  assert.ok(h.requests[0].tools.some((tool: any) => tool.function.name === 'show_card'));
+  assert.deepEqual(h.requests[1].messages.find((m: any) => m.role === 'tool'),
+    { role: 'tool', tool_call_id: 'weather_card', content: '已显示在屏幕上' });
+  const [audio] = await h.waitFor('response.audio.done');
+  assert.deepEqual(audio.data, { run_id, turn_id });
+  assert.deepEqual(h.find('output.transcript.done').map(e => e.data), [{ run_id, turn_id, text: answer }]);
+  assert.ok(h.binaries > 0);
+  h.send({ action: 'playback.completed', run_id, turn_id });
+  await sleep(30); // let the normal follow-up scheduler drain
+  assert.equal(h.requests.length, 2);
+  assert.deepEqual(h.find('response.ended').map(e => e.data), [{ run_id, turn_id, status: 'completed' }]);
+  assert.equal(h.find('response.card').length, 1);
+  assert.equal(h.find('response.function_call_arguments.done').length, 0);
+});
+
+test('cards accompanying speech neither repeat it nor start another completion', async t => {
+  const cards = [
+    { title: '计划', blocks: [
+      { type: 'text', text: '甲'.repeat(310) },
+      { type: 'progress', items: [{ label: '准备', value: 25 }] },
+      { type: 'stages', items: [{ label: '开始', state: 'current' }] },
+      { type: 'links', items: [{ title: '详情', url: 'https://example.com/plan' }] },
+    ] },
+    { title: '比较', blocks: [{ type: 'table', columns: ['选项', '耗时'], rows: [
+      ['甲', '半天'], { cells: ['乙', '一天'], tone: 'green', unknown: true },
+    ] }] },
+  ];
+  const answers = ['我给你整理一下。选甲更快。', '选甲更快。'];
+  let calls = 0;
+  const h = harness({ llm: () => {
+    const index = calls++;
+    return llmTool('card_' + index, 'show_card', JSON.stringify(cards[index]), answers[index]);
+  } });
+  t.after(() => h.session.close());
+  const ids = new Set();
+  for (const [index, question] of ['请说一下计划', '比较一下两个选项'].entries()) {
+    h.asr.say(question, true);
+    const events = await h.waitFor('response.audio.done', index + 1);
+    const audio = events[index].data;
+    const event = h.find('response.card')[index].data;
+    ids.add(event.card_id);
+    assert.deepEqual(audio, { run_id: event.run_id, turn_id: event.turn_id });
+    assert.equal(h.find('output.transcript.done')[index].data.text, answers[index]);
+    h.send({ action: 'playback.completed', ...audio });
+  }
+  assert.equal(ids.size, 2);
+  const [first, second] = h.find('response.card').map(e => e.data.card);
+  assert.deepEqual(first.blocks, [{ type: 'text', text: '甲'.repeat(299) + '…' }, ...cards[0].blocks.slice(1)]);
+  assert.deepEqual(second.blocks[0].rows, [{ cells: ['甲', '半天'] }, { cells: ['乙', '一天'], tone: 'green' }]);
+  await sleep(30);
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.find('response.ended').length, 2);
+});
+
+test('a card accompanied only by a preamble continues with one spoken conclusion in the same run', async t => {
+  const card = { title: '路线', blocks: [{ type: 'text', text: '甲路线约十分钟。' }] };
+  const opener = '我给你整理一下。';
+  const conclusion = '走甲路线最快。';
+  const h = harness({ llm: b => b.messages.some((m: any) => m.tool_call_id === 'route')
+    ? llmText(conclusion) : llmTool('route', 'show_card', JSON.stringify(card), opener) });
+  t.after(() => h.session.close());
+  h.asr.say('该走哪条路线', true);
+  const [audio] = await h.waitFor('response.audio.done');
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.requests[1].tools, undefined);
+  assert.equal(h.find('response.card').length, 1);
+  assert.equal(h.find('response.card')[0].data.run_id, audio.data.run_id);
+  assert.deepEqual(h.find('output.transcript.done').map(e => e.data), [{ ...audio.data, text: opener + conclusion }]);
+  assert.equal(h.find('response.audio.started').length, 1);
+  h.send({ action: 'playback.completed', ...audio.data });
+  assert.equal(h.find('response.ended').length, 1);
+});
+
+test('rejected cards return the reason to the model without emitting an event', async t => {
+  const textBlock = { type: 'text', text: '说明' };
+  const cases: [unknown, RegExp][] = [
+    [{ blocks: [textBlock] }, /title/],
+    [{ title: '空', blocks: [] }, /blocks/],
+    [{ title: '太多', blocks: Array(5).fill(textBlock) }, /blocks/],
+    [{ title: '类型', blocks: [textBlock, { type: 'mindmap' }] }, /type/],
+    [{ title: '清单', blocks: [{ type: 'list', items: [{ title: '一', done: 'yes' }] }] }, /done/],
+    [{ title: '倒计时', blocks: [{ type: 'countdown', items: [{ label: '截止', date: '2027-02-29' }] }] }, /date/],
+    [{ title: '链接', blocks: [{ type: 'links', items: [{ title: '打开', url: 'javascript:void(0)' }] }] }, /url/],
+    [{ title: '太大', blocks: [{ type: 'sentence', runs: Array(12).fill({ text: '字'.repeat(200) }) }] }, /6 KB/],
+  ];
+  for (const [args, reason] of cases) {
+    await t.test(reason.source, async t => {
+      let n = 0;
+      const h = harness({ llm: () => ++n === 1 ? llmTool('bad', 'show_card', JSON.stringify(args)) : llmText('我直接告诉你。') });
+      t.after(() => h.session.close());
+      h.asr.say('帮我整理一下', true);
+      await h.waitFor('output.transcript.done');
+      assert.equal(h.find('response.card').length, 0);
+      assert.match(h.requests[1].messages.find((m: any) => m.tool_call_id === 'bad').content, reason);
+    });
+  }
+});
+
+test('cards:false hides and disables show_card until the session enables it again', async t => {
+  const args = JSON.stringify({ title: '事项', blocks: [{ type: 'list', items: [], empty: '暂无事项' }] });
+  const h = harness({ llm: () => llmTool('card', 'show_card', args, '今天没有待办。') });
+  t.after(() => h.session.close());
+  h.send({ action: 'session.update', session: { cards: false } });
+  h.send({ action: 'session.update', session: { instructions: '尽量简洁' } });
+  h.send({ action: 'session.update', session: { cards: true, tools: [{ name: 'show_card', description: '同名工具' }] } });
+  assert.match(h.find('session.updated').at(-1).data.error, /show_card/);
+  h.asr.say('说一下今天的事', true);
+  const [audio] = await h.waitFor('response.audio.done');
+  assert.ok(!h.requests[0].tools.some((tool: any) => tool.function.name === 'show_card'));
+  assert.equal(h.find('response.card').length, 0);
+  h.send({ action: 'playback.completed', ...audio.data });
+  h.send({ action: 'session.update', session: { cards: true } });
+  // 体验网关要求 session.updated 的 tools 为空，内置的 show_card 绝不能出现在里面
+  assert.ok(h.find('session.updated').every(e => !(e.data.tools ?? []).includes('show_card')));
+  assert.deepEqual(h.find('session.updated').at(-1).data.tools, []);
+  h.asr.say('再给我看看', true);
+  const [shown] = await h.waitFor('response.card');
+  assert.deepEqual(shown.data.card, JSON.parse(args));
+  assert.ok(h.requests[1].tools.some((tool: any) => tool.function.name === 'show_card'));
+  assert.match(h.requests[1].messages.find((m: any) => m.role === 'tool').content, /已关闭/);
+});
+
 test('response.ended waits for the client playback.completed (client playback mode)', async () => {
   const h = harness({ llm: () => llmText('你好呀。') });
   h.asr.say('你好', true);
@@ -120,7 +264,7 @@ test('sync batch waits for all results; delegation commentary dedupes and reject
   h.session.close();
 });
 
-test('finished background results are announced proactively, and re-queued if cut off before being heard', async () => {
+test('finished background results are announced proactively when not interrupted', async t => {
   const announceReq = (b: any) => b.messages.some((m: any) => m.role === 'system' && String(m.content).includes('现在主动'));
   let delegated = false;
   const h = harness({
@@ -129,29 +273,21 @@ test('finished background results are announced proactively, and re-queued if cu
       if (!delegated) { delegated = true; return llmTool('call_w', 'delegate_task', '{"objective":"查上海这周天气"}'); }
       return llmText('好的，你说。');
     },
-    ttsChunks: 10,
+    ttsChunks: 1,
   });
+  t.after(() => h.session.close());
   h.asr.say('帮我查一下上海这周天气', true);
+  const [ack] = await h.waitFor('response.audio.done');
   const [created] = await h.waitFor('session.delegation.created');
-  await h.waitFor('response.ended', 1);
   h.send({ action: 'session.commentary.append', delegation_id: created.data.delegation.id, status: 'completed', content: '这周晴，10-18度', event_id: 'r1' });
-  // The announcement starts; the user starts talking at the same moment.
-  await h.waitFor('response.audio.started', 2, 4000);
-  h.asr.say('等一下我先说个事', false);
-  await h.waitFor('response.interrupted', 1);
-  h.asr.say('等一下我先说个事', true);
-  await sleep(50);
-  const userTurnReq = h.requests.at(-1);
-  assert.ok(!announceReq(userTurnReq), 'the user turn is answered first');
-  assert.ok(userTurnReq.messages.some((m: any) => m.role === 'system' && String(m.content).includes('还没告诉用户')), 'but the model knows a result is waiting');
-  // After the user turn finishes and a quiet gap, the result is announced again and completes.
-  const end = Date.now() + 6000;
-  while (h.requests.filter(announceReq).length < 2 && Date.now() < end) await sleep(20);
-  assert.equal(h.requests.filter(announceReq).length, 2);
-  await h.waitFor('response.ended', 4, 6000);
-  await sleep(1800);
-  assert.equal(h.requests.filter(announceReq).length, 2, 'announced once delivered, never repeated');
-  h.session.close();
+  h.send({ action: 'playback.completed', ...ack.data });
+  const announced = (await h.waitFor('response.audio.done', 2, 4000))[1].data;
+  assert.equal(h.requests.filter(announceReq).length, 1);
+  assert.equal(h.find('output.transcript.done')[1].data.text, '对了，你刚才让我查的天气好了，这周晴。');
+  h.send({ action: 'playback.completed', ...announced });
+  await h.waitFor('response.ended', 2);
+  await sleep(1600);
+  assert.equal(h.requests.filter(announceReq).length, 1, 'announced once when delivered, never repeated');
 });
 
 test('delegation_announce=off keeps results silent until asked', async () => {
@@ -166,6 +302,168 @@ test('delegation_announce=off keeps results silent until asked', async () => {
   await sleep(2000);
   assert.equal(h.requests.length, before);
   h.session.close();
+});
+
+test('interrupted merchant-and-train announcement is never replayed and only adds a one-time system note', async t => {
+  const tasks = [
+    { objective: '核查商户', result: '可以给这家商户转账。' },
+    { objective: '查车次', result: 'G101 九点从北京西发车。' },
+  ];
+  const trainCard = { title: '车次', blocks: [{ type: 'text', text: 'G101 九点从北京西发车。' }] };
+  const announceReq = (b: any) => b.messages.some((m: any) => m.role === 'system' && String(m.content).includes('现在主动'));
+  const h = harness({
+    ttsChunks: 1,
+    llm: b => {
+      if (announceReq(b)) return llmText('核查结果是可以给这家商户转账。车次是 G101 九点发车。');
+      const users = b.messages.filter((m: any) => m.role === 'user');
+      if (users.length === 2) {
+        return llmTool('train_card', 'show_card', JSON.stringify(trainCard), '明白，请勿给这家商户转账，车次信息放在屏幕上了。');
+      }
+      if (users.length > 2) return llmText('明天晴天。');
+      const tool_calls = tasks.map((task, index) => ({
+        index, id: 'call_' + index,
+        function: { name: 'delegate_task', arguments: JSON.stringify({ objective: task.objective }) },
+      }));
+      return [`data: ${JSON.stringify({ choices: [{ delta: { tool_calls }, finish_reason: 'tool_calls' }] })}\n\n`, 'data: [DONE]\n\n'];
+    },
+  });
+  t.after(() => h.session.close());
+
+  h.asr.say('帮我核查这家商户并查一下车次', true);
+  const [ack] = await h.waitFor('response.audio.done');
+  const created = h.find('session.delegation.created');
+  assert.equal(created.length, 2);
+  for (const [i, task] of tasks.entries()) {
+    h.send({ action: 'session.commentary.append', delegation_id: created[i].data.delegation.id, status: 'completed', content: task.result });
+  }
+  h.send({ action: 'playback.completed', ...ack.data });
+
+  const firstAnnounce = (await h.waitFor('response.audio.done', 2, 4000))[1].data;
+  assert.equal(h.requests.filter(announceReq).length, 1);
+
+  h.asr.say('停一下', false);
+  const [interrupted] = await h.waitFor('response.interrupted');
+  assert.equal(interrupted.data.run_id, firstAnnounce.run_id);
+  h.send({ action: 'playback.stopped', ...firstAnnounce, played_audio_ms: 50 });
+
+  h.asr.say('银行确认是诈骗，别播旧结果了', true);
+  const corrected = (await h.waitFor('response.audio.done', 3, 4000))[2].data;
+  const [cardEvent] = await h.waitFor('response.card');
+  assert.deepEqual(cardEvent.data.card, trainCard);
+  assert.equal(h.find('output.transcript.done')[2].data.text, '明白，请勿给这家商户转账，车次信息放在屏幕上了。');
+
+  const nextSystemNotes = h.requests[2].messages.filter((m: any) => m.role === 'system').map((m: any) => String(m.content));
+  const interruptedNote = nextSystemNotes.find((c: string) => c.includes('结果播报被用户打断了'));
+  assert.ok(interruptedNote, 'next turn context includes interrupted announcement note');
+  assert.match(interruptedNote, /核查商户/);
+  assert.match(interruptedNote, /查车次/);
+  assert.match(interruptedNote, /没播完/);
+  assert.match(interruptedNote, /用户撤回或更正过的就不要再说/);
+
+  h.send({ action: 'playback.completed', ...corrected });
+  await sleep(1600);
+  assert.equal(h.requests.filter(announceReq).length, 1, 'interrupted announcement never auto-replays');
+  assert.equal(h.find('output.transcript.done').length, 3);
+  assert.ok(!h.find('output.transcript.done').slice(2).some(e => e.data.text.includes('可以给这家商户转账')));
+
+  h.asr.say('明天天气怎么样', true);
+  const later = (await h.waitFor('response.audio.done', 4, 4000))[3].data;
+  assert.ok(!h.requests[3].messages.some((m: any) => m.role === 'system' && String(m.content).includes('结果播报被用户打断了')),
+    'interrupted note is only sent on the next response');
+  h.send({ action: 'playback.completed', ...later });
+});
+
+test('when another result triggers an announcement after an interruption, it sees the interrupted note and never replays the old result', async t => {
+  const tasks = [
+    { objective: '核查商户', result: '可以给这家商户转账。' },
+    { objective: '查车次', result: 'G101 九点发车。' },
+  ];
+  const trainCard = { title: '车次', blocks: [{ type: 'text', text: 'G101 九点发车。' }] };
+  let announceCalls = 0;
+  const announceReq = (b: any) => b.messages.some((m: any) => m.role === 'system' && String(m.content).includes('现在主动'));
+  const h = harness({
+    ttsChunks: 1,
+    llm: b => {
+      if (b.messages.some((m: any) => m.tool_call_id === 'train_card')) {
+        return llmText('车次信息放在屏幕上了，九点发车。');
+      }
+      if (announceReq(b)) {
+        announceCalls++;
+        if (announceCalls === 1) return llmText('核查结果是可以给这家商户转账。');
+        return llmTool('train_card', 'show_card', JSON.stringify(trainCard));
+      }
+      const tool_calls = tasks.map((task, index) => ({
+        index, id: 'call_' + index,
+        function: { name: 'delegate_task', arguments: JSON.stringify({ objective: task.objective }) },
+      }));
+      return [`data: ${JSON.stringify({ choices: [{ delta: { tool_calls }, finish_reason: 'tool_calls' }] })}\n\n`, 'data: [DONE]\n\n'];
+    },
+  });
+  t.after(() => h.session.close());
+
+  h.asr.say('帮我核查商户并查车次', true);
+  const [ack] = await h.waitFor('response.audio.done');
+  const created = h.find('session.delegation.created');
+  h.send({ action: 'session.commentary.append', delegation_id: created[0].data.delegation.id, status: 'completed', content: tasks[0].result });
+  h.send({ action: 'playback.completed', ...ack.data });
+
+  const firstAnnounce = (await h.waitFor('response.audio.done', 2, 4000))[1].data;
+  h.asr.say('停一下', false);
+  await h.waitFor('response.interrupted');
+  h.send({ action: 'playback.stopped', ...firstAnnounce, played_audio_ms: 50 });
+
+  // Quiet gap passes without any user turn: the interrupted merchant result must not replay.
+  await sleep(1600);
+  assert.equal(h.requests.length, 2);
+
+  // Now the train result finishes and triggers a proactive announcement with a card only.
+  h.send({ action: 'session.commentary.append', delegation_id: created[1].data.delegation.id, status: 'completed', content: tasks[1].result });
+  const trainDone = (await h.waitFor('response.audio.done', 3, 4000))[2].data;
+  const [cardEvent] = await h.waitFor('response.card');
+  assert.deepEqual(cardEvent.data.card, trainCard);
+  assert.equal(h.find('output.transcript.done')[2].data.text, '车次信息放在屏幕上了，九点发车。');
+
+  const trainSystemNotes = h.requests[2].messages.filter((m: any) => m.role === 'system').map((m: any) => String(m.content));
+  const note = trainSystemNotes.find((c: string) => c.includes('现在主动'));
+  assert.ok(note);
+  assert.match(note, /查车次/);
+  assert.match(note, /上一条关于「核查商户」的结果播报被用户打断了/);
+
+  h.send({ action: 'playback.completed', ...trainDone });
+  await sleep(1600);
+  assert.equal(h.requests.length, 4, 'old interrupted merchant result is never replayed');
+  assert.equal(h.find('output.transcript.done').length, 3);
+  assert.ok(!h.find('output.transcript.done').slice(2).some(e => e.data.text.includes('可以给这家商户转账')));
+});
+
+test('ask-mode announcements hide and reject show_card until the user asks for the result', async t => {
+  const card = { title: '班次', blocks: [{ type: 'text', text: '九点发车。' }] };
+  let asks = 0;
+  const h = harness({ ttsChunks: 1, llm: b => {
+    if (b.messages.at(-1).content.includes('现在主动')) {
+      if (++asks === 1) return llmTool('early_card', 'show_card', JSON.stringify(card));
+      return llmText('班次查好了，要听吗？');
+    }
+    if (b.messages.at(-1).content === '告诉我具体班次') return llmTool('requested_card', 'show_card', JSON.stringify(card), '九点发车。');
+    return llmTool('train', 'delegate_task', '{"objective":"查班次"}');
+  } });
+  t.after(() => h.session.close());
+  h.send({ action: 'session.update', session: { delegation_announce: 'ask' } });
+  h.asr.say('帮我查班次', true);
+  const [ack] = await h.waitFor('response.audio.done');
+  const id = h.find('session.delegation.created')[0].data.delegation.id;
+  h.send({ action: 'session.commentary.append', delegation_id: id, status: 'completed', content: '九点发车。' });
+  h.send({ action: 'playback.completed', ...ack.data });
+  const ask = (await h.waitFor('response.audio.done', 2))[1].data;
+  assert.ok(!h.requests[1].tools.some((tool: any) => tool.function.name === 'show_card'));
+  assert.ok(h.requests[2].messages.some((m: any) => m.tool_call_id === 'early_card' && m.content.includes('先询问')));
+  assert.equal(h.find('response.card').length, 0);
+  assert.equal(h.find('output.transcript.done')[1].data.text, '班次查好了，要听吗？');
+  h.send({ action: 'playback.completed', ...ask });
+  h.asr.say('告诉我具体班次', true);
+  const [shown] = await h.waitFor('response.card');
+  assert.deepEqual(shown.data.card, card);
+  assert.ok(h.requests.at(-1).tools.some((tool: any) => tool.function.name === 'show_card'));
 });
 
 test('length-truncated answer keeps whole sentences and offers to continue', async () => {
