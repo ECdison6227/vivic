@@ -194,3 +194,46 @@ it("indents ordered checklist detail lines by marker width so items 10–12 roun
     expect(entry.text).toContain(`回单编号：RC-2026-${no}`);
   });
 });
+
+it("preserves multiline detail lines and escapes literal checkbox markers so receipts never split into extra todos", async () => {
+  const { parsePanelSource } = await import("../../../../../../plugins/space/lib/todo-markdown.js");
+  const displayProps = CoreCardSchema.shape.displayProps.parse({
+    title: "行政付款对账",
+    kind: "pinned",
+    blocks: [
+      {
+        type: "list",
+        items: [
+          {
+            id: "rent",
+            title: "工位租金",
+            value: "¥3,000",
+            tag: "已付款",
+            done: true,
+            lines: ["[ ]\n回单编号：RC-2026-01", "[x] 财务已复核\n- 归档柜：A-03"],
+          },
+          {
+            id: "net",
+            title: "专线宽带",
+            value: "¥450",
+            tag: "待付款",
+            done: false,
+            lines: ["\n[ ]\n回单编号：待回传"],
+          },
+        ],
+      },
+    ],
+  });
+
+  const md = cardMarkdown(displayProps);
+  expect(md).toContain("  - \\[ ]\n    回单编号：RC-2026-01");
+  const reparsed = parsePanelSource(md, true, true) as { items: { text: string; done: boolean }[] };
+  expect(reparsed.items).toHaveLength(2);
+  expect(reparsed.items[0].done).toBe(true);
+  expect(reparsed.items[0].text).toContain("工位租金 · ¥3,000 · 已付款");
+  expect(reparsed.items[0].text).toContain("[ ]\n回单编号：RC-2026-01");
+  expect(reparsed.items[0].text).toContain("[x] 财务已复核\n- 归档柜：A-03");
+  expect(reparsed.items[1].done).toBe(false);
+  expect(reparsed.items[1].text).toContain("专线宽带 · ¥450 · 待付款");
+  expect(reparsed.items[1].text).toContain("[ ]\n回单编号：待回传");
+});

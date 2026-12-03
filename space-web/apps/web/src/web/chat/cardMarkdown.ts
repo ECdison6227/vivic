@@ -19,6 +19,27 @@ function mindLines(node: MindNode, depth = 0): string[] {
   return [`${indent}- ${node.label}`, ...(node.children?.flatMap(child => mindLines(child, depth + 1)) ?? [])];
 }
 
+function escapeListLine(raw: string): string {
+  let text = raw.trimStart();
+  text = text.replace(/^\[([ xX])\](?=\s|$)/, "\\[$1]");
+  text = text.replace(/^([-*+]|#{1,6}|>)/, "\\$1");
+  text = text.replace(/^(\d+)([.)])/, "$1\\$2");
+  text = text.replace(/^([=-]{2,}\s*)$/, "\\$1");
+  text = text.replace(/^([`~]{3,})/, "\\$1");
+  return text;
+}
+
+function formatIndentedLines(text: string, firstPrefix: string, contIndent: string): string {
+  const cleaned = text
+    .replace(/\r\n?/g, "\n")
+    .replace(/^(?:[ \t]*\n)+|(?:\n[ \t]*)+$/g, "")
+    .replace(/\n(?:[ \t]*\n)+/g, "\n\n");
+  return cleaned.split("\n").map((part, idx) => {
+    if (!part.trim() && idx > 0) return "";
+    return (idx === 0 ? firstPrefix : contIndent) + escapeListLine(part);
+  }).join("\n");
+}
+
 export function cardMarkdown({ title, blocks }: CoreCard["displayProps"]) {
   const cell = (value: string) => value.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
   const line = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(" · ");
@@ -43,11 +64,15 @@ export function cardMarkdown({ title, blocks }: CoreCard["displayProps"]) {
         return [heading + block.items.map((item, index) => {
           const prefix = block.ordered ? `${index + 1}. ` : "- ";
           const check = typeof item.done === "boolean" ? (item.done ? "[x] " : "[ ] ") : "";
-          const head = item.url ? `[${item.title.replace(/([[\]])/g, "\\$1")}](<${item.url}>)` : item.title;
-          const main = prefix + check + line(head, item.value, item.day, item.tag, item.note, formatDeadline(item.date));
-          if (!item.lines?.length) return main;
           const subIndent = " ".repeat(prefix.length);
-          return [main, ...item.lines.map(sub => `${subIndent}- ${sub.replace(/\r?\n/g, " ")}`)].join("\n");
+          const head = item.url ? `[${item.title.replace(/([[\]])/g, "\\$1")}](<${item.url}>)` : item.title;
+          const mainBody = line(head, item.value, item.day, item.tag, item.note, formatDeadline(item.date));
+          const main = formatIndentedLines(mainBody, prefix + check, subIndent);
+          if (!item.lines?.length) return main;
+          return [
+            main,
+            ...item.lines.map(sub => formatIndentedLines(sub, `${subIndent}- `, subIndent + "  ")),
+          ].join("\n");
         }).join("\n")];
       }
       case "stages":
