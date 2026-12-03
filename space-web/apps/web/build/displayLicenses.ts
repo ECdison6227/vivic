@@ -8,7 +8,11 @@ function packageDirectory(id: string) {
   return id.replaceAll("\\", "/").match(/^(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)(?:\/|$)/)?.[1];
 }
 
-export function displayLicenses(root: string): Plugin[] {
+export function displayLicenses(
+  root: string,
+  options: { entryHtml?: string; legacyEntry?: boolean } = {},
+): Plugin[] {
+  const { entryHtml = "display.html", legacyEntry = true } = options;
   const require = createRequire(join(root, "package.json"));
   const legacy = createRequire(require.resolve("@vitejs/plugin-legacy"));
   const vite = createRequire(require.resolve("vite"));
@@ -69,7 +73,7 @@ export function displayLicenses(root: string): Plugin[] {
             else if (id.startsWith("\0")) throw new Error(`Unknown virtual module in ${chunk.fileName}: ${id}`);
             else add(id);
           }
-          if (chunk.isEntry) add(legacy.resolve("@vitejs/plugin-legacy"));
+          if (legacyEntry && chunk.isEntry) add(legacy.resolve("@vitejs/plugin-legacy"));
           if (chunk.name === "polyfills") {
             if (!chunk.map?.sources.length) throw new Error(`Missing polyfill source map for ${chunk.fileName}`);
             // plugin-legacy builds in its own package, using Vite's default inner outDir ("dist").
@@ -80,10 +84,15 @@ export function displayLicenses(root: string): Plugin[] {
           }
           chunks.set(chunk.fileName, [...packages].sort());
         }
+        for (const item of Object.values(bundle)) {
+          if (item.type === "asset" && item.fileName.endsWith(".js") && !chunks.has(item.fileName)) {
+            chunks.set(item.fileName, []);
+          }
+        }
         // The maps are build inputs to the inventory. Only the notices ship with the display.
         for (const name of Object.keys(bundle)) if (name.endsWith(".map")) delete bundle[name];
         // Only the modern output contains the entry HTML, after the legacy pass has finished.
-        if (!bundle["display.html"]) return;
+        if (!bundle[entryHtml]) return;
         const assets = readFileSync(join(root, "public/LICENSES.txt"), "utf8").trimEnd();
         const index = [...chunks.keys()].sort().map(file => `${file}\t${chunks.get(file)!.join(", ")}`);
         const texts = [...notices.keys()].sort().map(id => `Package: ${id}\n\n${notices.get(id)}`);

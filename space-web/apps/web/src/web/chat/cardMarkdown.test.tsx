@@ -1,0 +1,155 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { CoreCardSchema } from "@vivic/contracts";
+import { expect, it, vi } from "vitest";
+import { toDisplayCard } from "@/display/core/board";
+import { CoreApi } from "../coreApi";
+import { CardReader } from "./CardReader";
+import { cardMarkdown } from "./cardMarkdown";
+
+it("exports paid and unpaid checklist items with amounts, dates, detail lines, URLs, and sibling block fields", () => {
+  const displayProps = CoreCardSchema.shape.displayProps.parse({
+    title: "十二月费用结算",
+    kind: "reply",
+    blocks: [
+      {
+        type: "stats",
+        items: [
+          { label: "已付合计", value: "3,000", unit: "元", suffix: "环比持平", note: "含物业" },
+        ],
+      },
+      {
+        type: "list",
+        title: "付款清单",
+        items: [
+          {
+            id: "rent",
+            title: "工位租金",
+            value: "¥3,000",
+            day: "2026-12-01",
+            tag: "已付款",
+            done: true,
+            note: "对公转账",
+            lines: ["收款方：科技园物业", "回单号：20261201-09"],
+            url: "https://example.com/receipts/rent",
+          },
+          {
+            id: "cloud",
+            title: "云主机续费",
+            value: "¥860",
+            date: "2026-12-10 18:00",
+            tag: "待付款",
+            done: false,
+            note: "到期前三天提醒",
+          },
+        ],
+      },
+      {
+        type: "list",
+        title: "异常账单",
+        empty: "本月暂无异常账单",
+        items: [],
+      },
+      {
+        type: "stages",
+        title: "报销进度",
+        items: [
+          { label: "提交单据", state: "done", date: "2026-12-01" },
+          { label: "财务复核", state: "current", note: "预计今日完成" },
+        ],
+      },
+    ],
+  });
+
+  const md = cardMarkdown(displayProps);
+  expect(md).toContain("# 十二月费用结算");
+  expect(md).toContain("- 已付合计 · 3,000元 环比持平 · 含物业");
+  expect(md).toContain("- [x] [工位租金](<https://example.com/receipts/rent>) · ¥3,000 · 2026-12-01 · 已付款 · 对公转账");
+  expect(md).toContain("  - 收款方：科技园物业");
+  expect(md).toContain("  - 回单号：20261201-09");
+  expect(md).toContain("- [ ] 云主机续费 · ¥860 · 待付款 · 到期前三天提醒 · 2026-12-10 18:00");
+  expect(md).toContain("## 异常账单\n\n本月暂无异常账单");
+  expect(md).toContain("- 提交单据 · 已完成 · 2026-12-01");
+  expect(md).toContain("- 财务复核 · 进行中 · 预计今日完成");
+});
+
+it("downloads complete payment checklist markdown through CardReader", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.setAttribute("open", ""); };
+  HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) { this.removeAttribute("open"); };
+  let downloadedBlob: Blob | undefined;
+  let downloadedName = "";
+  const origCreateObjectURL = URL.createObjectURL;
+  const origRevokeObjectURL = URL.revokeObjectURL;
+  URL.createObjectURL = vi.fn((obj: Blob | MediaSource) => {
+    downloadedBlob = obj as Blob;
+    return "blob:vivic-test-card";
+  });
+  URL.revokeObjectURL = vi.fn();
+  const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    downloadedName = this.download;
+  });
+
+  const card = toDisplayCard({
+    id: "card:rent",
+    title: "行政账单核对",
+    kind: "reply",
+    pinned: false,
+    status: "active",
+    contentVersion: 1,
+    blocks: [
+      {
+        type: "list",
+        title: "本月支出",
+        items: [
+          {
+            id: "rent",
+            title: "工位租金",
+            value: "¥3,000",
+            day: "2026-12-01",
+            tag: "已付款",
+            done: true,
+            lines: ["发票已归档"],
+            url: "https://example.com/invoice/1",
+          },
+          {
+            id: "net",
+            title: "专线宽带",
+            value: "¥450",
+            date: "2026-12-08",
+            tag: "未付款",
+            done: false,
+          },
+        ],
+      },
+    ],
+  })!;
+
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    const api = new CoreApi("https://example.com/core", "token", () => {});
+    await act(async () => {
+      root.render(<CardReader card={card} api={api} onUpdate={() => {}} close={() => {}} />);
+    });
+    const moreBtn = document.querySelector<HTMLButtonElement>('button[aria-label="摘要操作"]')!;
+    await act(async () => moreBtn.click());
+    const dlBtn = [...document.querySelectorAll("button")].find(btn => btn.textContent?.includes("下载为 Markdown"))!;
+    await act(async () => dlBtn.click());
+
+    expect(downloadedName).toBe("行政账单核对.md");
+    expect(downloadedBlob).toBeDefined();
+    const text = await downloadedBlob!.text();
+    expect(text).toContain("- [x] [工位租金](<https://example.com/invoice/1>) · ¥3,000 · 2026-12-01 · 已付款");
+    expect(text).toContain("  - 发票已归档");
+    expect(text).toContain("- [ ] 专线宽带 · ¥450 · 未付款 · 2026-12-08");
+  } finally {
+    clickSpy.mockRestore();
+    URL.createObjectURL = origCreateObjectURL;
+    URL.revokeObjectURL = origRevokeObjectURL;
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});

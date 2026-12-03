@@ -1,8 +1,17 @@
 import { isKnownCoreBlock, type CoreCard, type MindNode } from "@vivic/contracts";
 
+const STAGE_STATE_LABEL = {
+  done: "已完成",
+  current: "进行中",
+  todo: "待开始",
+  blocked: "受阻",
+} as const;
+
 function formatDeadline(date?: string | { at: number; allDay: boolean }) {
   if (!date) return undefined;
-  return typeof date === "string" ? date : new Date(date.at).toLocaleString("zh-CN");
+  if (typeof date === "string") return date;
+  const dt = new Date(date.at);
+  return date.allDay ? dt.toLocaleDateString("zh-CN") : dt.toLocaleString("zh-CN");
 }
 
 function mindLines(node: MindNode, depth = 0): string[] {
@@ -25,12 +34,25 @@ export function cardMarkdown({ title, blocks }: CoreCard["displayProps"]) {
         return [heading + [block.columns.map(cell), block.columns.map(() => "---"), ...block.rows.map(row => row.cells.map(cell))]
           .map(row => "| " + row.join(" | ") + " |").join("\n")];
       case "stats":
-        return [block.items.map(item => "- " + line(item.label, item.value + (item.unit ?? ""), item.note)).join("\n")];
-      case "list":
-        return [heading + block.items.map((item, index) =>
-          (block.ordered ? `${index + 1}. ` : "- ") + line(item.title, item.tag, item.note, formatDeadline(item.date))).join("\n")];
+        return [block.items.map(item =>
+          "- " + line(item.label, item.value + (item.unit ?? "") + (item.suffix ? ` ${item.suffix}` : ""), item.note)).join("\n")];
+      case "list": {
+        if (!block.items.length) {
+          return block.empty ? [heading + block.empty] : heading ? [heading.trimEnd()] : [];
+        }
+        return [heading + block.items.map((item, index) => {
+          const prefix = block.ordered ? `${index + 1}. ` : "- ";
+          const check = typeof item.done === "boolean" ? (item.done ? "[x] " : "[ ] ") : "";
+          const head = item.url ? `[${item.title.replace(/([[\]])/g, "\\$1")}](<${item.url}>)` : item.title;
+          const main = prefix + check + line(head, item.value, item.day, item.tag, item.note, formatDeadline(item.date));
+          if (!item.lines?.length) return main;
+          const subIndent = block.ordered ? "   " : "  ";
+          return [main, ...item.lines.map(sub => `${subIndent}- ${sub}`)].join("\n");
+        }).join("\n")];
+      }
       case "stages":
-        return [heading + block.items.map(item => "- " + line(item.label, item.note, item.date)).join("\n")];
+        return [heading + block.items.map(item =>
+          "- " + line(item.label, STAGE_STATE_LABEL[item.state], item.note, item.date)).join("\n")];
       case "progress":
         return [heading + block.items.map(item => "- " + line(item.label, `${item.value}%`, item.note)).join("\n")];
       case "countdown":

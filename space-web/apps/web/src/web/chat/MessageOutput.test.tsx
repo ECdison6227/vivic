@@ -3,7 +3,26 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { ComposerMenu } from "./ComposerMenu";
-import { MessageText } from "./MessageOutput";
+import { MessageText, messageOutput } from "./MessageOutput";
+
+it("preserves source lines and horizontal rules inside fenced code blocks while extracting top-level sources", () => {
+  const raw = [
+    "先看配置示例：",
+    "```yaml",
+    "---",
+    "来源：https://example.com/version",
+    "---",
+    "```",
+    "---",
+    "第二段正文",
+    "来源：[官方文档](https://example.com/docs)",
+  ].join("\n");
+  const parsed = messageOutput(raw);
+  expect(parsed.sources).toEqual([{ url: "https://example.com/docs", title: "官方文档" }]);
+  expect(parsed.chunks).toHaveLength(2);
+  expect(parsed.chunks[0]).toContain("来源：https://example.com/version");
+  expect(parsed.chunks[1]).toBe("第二段正文");
+});
 
 it("renders safe markdown blocks and strips unsafe or credentialed links", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

@@ -115,7 +115,6 @@ export function browserVoice(base: string, token: string, threadId: string, hand
         if ((event.action.startsWith("output.transcript.") || event.action === "response.interrupted") &&
           typeof d.text === "string" && (!run || run === assistantRun || !retired.has(run))) handlers.caption("assistant", d.text);
         switch (event.action) {
-          case "input.speech.started": output.stop(); break;
           case "response.audio.started":
             if (run && typeof d.turn_id === "string") {
               if (assistantRun && assistantRun !== run) retired.add(assistantRun);

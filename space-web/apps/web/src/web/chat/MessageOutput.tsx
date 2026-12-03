@@ -3,10 +3,22 @@ import { SurfaceIcon } from "@/components/surface/SurfacePrimitives";
 
 const sourceLine = /^\s*(?:\*\*)?(?:来源|Sources?)(?:\*\*)?\s*[:：]\s*(?:\*\*)?/i;
 
+const isFence = (line: string) => /^\s*```/.test(line);
+
 export function messageOutput(content: string) {
   const sources = new Map<string, string>();
-  const text = content.split("\n").filter(line => {
-    if (!sourceLine.test(line)) return true;
+  const keptLines: string[] = [];
+  let inFence = false;
+  for (const line of content.replace(/\r\n?/g, "\n").split("\n")) {
+    if (isFence(line)) {
+      inFence = !inFence;
+      keptLines.push(line);
+      continue;
+    }
+    if (inFence || !sourceLine.test(line)) {
+      keptLines.push(line);
+      continue;
+    }
     let found = false;
     for (const match of line.matchAll(/\[([^\]]+)\]\(<?(https?:\/\/[^)\s>]+)>?\)|(https?:\/\/[^\s<>，。；、]+)/g)) {
       try {
@@ -16,9 +28,26 @@ export function messageOutput(content: string) {
         sources.set(url.href, match[1] || url.hostname);
       } catch { /* Preserve malformed source lines as message text. */ }
     }
-    return !found;
-  }).join("\n").trim();
-  return { chunks: text.split(/\n---\s*\n/).filter(part => part.trim()), sources: [...sources].map(([url, title]) => ({ url, title })) };
+    if (!found) keptLines.push(line);
+  }
+  const chunks: string[] = [];
+  let current: string[] = [];
+  inFence = false;
+  for (const line of keptLines) {
+    if (isFence(line)) {
+      inFence = !inFence;
+      current.push(line);
+    } else if (!inFence && /^---\s*$/.test(line)) {
+      const part = current.join("\n").trim();
+      if (part) chunks.push(part);
+      current = [];
+    } else {
+      current.push(line);
+    }
+  }
+  const tail = current.join("\n").trim();
+  if (tail) chunks.push(tail);
+  return { chunks, sources: [...sources].map(([url, title]) => ({ url, title })) };
 }
 
 function safeHref(raw: string): string | null {
@@ -74,7 +103,6 @@ type MarkdownBlock =
   | { type: "ol"; items: string[] }
   | { type: "paragraph"; lines: string[] };
 
-const isFence = (line: string) => /^\s*```/.test(line);
 const headingMatch = (line: string) => /^(#{1,6})\s+(.+?)\s*#*$/.exec(line);
 const isQuote = (line: string) => /^\s*>/.test(line);
 const ulMatch = (line: string) => /^\s*[-*+]\s+(.+)$/.exec(line);

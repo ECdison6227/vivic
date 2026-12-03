@@ -1,13 +1,14 @@
 import path from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig, normalizePath } from "vite";
+import { displayLicenses } from "./build/displayLicenses.ts";
 
 const contracts = normalizePath(path.resolve(import.meta.dirname, "../../packages/contracts/src")) + "/";
 export default defineConfig({
   root: import.meta.dirname,
   publicDir: false,
   base: process.env.WEB_BASE || "/web/",
-  plugins: [react(), {
+  plugins: [react(), ...displayLicenses(import.meta.dirname, { entryHtml: "web.html", legacyEntry: false }), {
     name: "vivic-web-index",
     apply: "build",
     generateBundle: { order: "post", handler(_options, bundle) {
