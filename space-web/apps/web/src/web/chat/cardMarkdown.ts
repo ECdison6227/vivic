@@ -20,10 +20,8 @@ function mindLines(node: MindNode, depth = 0): string[] {
 }
 
 const SCHEME_URL_RE = /^(?:https?|ftp):\/\/(?:[a-zA-Z0-9-]+\.?)+[^\s<]*/i;
-const FALLBACK_TOKEN_RE = /^(?:(?:https?|ftp):\/\/|www\.|(?:mailto|xmpp):|[A-Za-z]:\\)[^\s<，。；！？、]*/i;
+const FALLBACK_TOKEN_RE = /^(?:(?:https?|ftp):\/\/|www\.(?:[a-zA-Z0-9-]+\.?)+|(?:mailto|xmpp):|[A-Za-z]:[/\\]|\\\\[A-Za-z0-9._-]+\\|(?:\/|\.\.?\/)(?:[A-Za-z0-9._-]+\/)+)[^\s]*/i;
 const URL_BACKPEDAL_RE = /(?:[^?!.,:;*_'"~()&]+|\([^)]*\)|&(?![a-zA-Z0-9]+;$)|[?!.,:;*_'"~)]+(?!$))+/;
-const CODE_SPAN_GLUE_BEFORE_RE = /[A-Za-z0-9/_?=&%#\\@-]/;
-const CODE_SPAN_GLUE_AFTER_RE = /^(?:[A-Za-z0-9/_?=&%#\\@-]|\.[A-Za-z0-9])/;
 
 function escapePlainSegment(segment: string, atLineStart: boolean): string {
   let text = segment
@@ -49,10 +47,6 @@ function matchPairedCodeSpan(str: string, index: number): { span: string | null;
   let openLen = 0;
   while (str[index + openLen] === "`") openLen++;
   if (backslashes % 2 === 1) return { span: null, skip: openLen };
-  const prevChar = index > 0 ? str[index - 1] : "";
-  if (prevChar && CODE_SPAN_GLUE_BEFORE_RE.test(prevChar)) {
-    return { span: null, skip: openLen };
-  }
   let pos = index + openLen;
   while (pos < str.length) {
     if (str[pos] === "`") {
@@ -60,12 +54,7 @@ function matchPairedCodeSpan(str: string, index: number): { span: string | null;
       while (str[pos + closeLen] === "`") closeLen++;
       if (closeLen === openLen) {
         const inner = str.slice(index + openLen, pos);
-        const afterSpan = str.slice(pos + closeLen);
-        if (
-          inner.length > 0 &&
-          !(inner.startsWith(" ") && inner.endsWith(" ") && inner.trim().length > 0) &&
-          !CODE_SPAN_GLUE_AFTER_RE.test(afterSpan)
-        ) {
+        if (inner.length > 0 && !(inner.startsWith(" ") && inner.endsWith(" ") && inner.trim().length > 0)) {
           return { span: str.slice(index, pos + closeLen), skip: openLen };
         }
         return { span: null, skip: openLen };
@@ -136,7 +125,24 @@ function escapeListLine(raw: string): string {
     }
     const fallbackToken = FALLBACK_TOKEN_RE.exec(rest);
     if (fallbackToken && fallbackToken[0].length > 0) {
-      i += fallbackToken[0].length;
+      const rawSpan = fallbackToken[0];
+      const prevChar = i > 0 ? trimmed[i - 1] : "";
+      const closePair = prevChar === "(" ? ")" : prevChar === "（" ? "）" : "";
+      let len = rawSpan.length;
+      if (closePair) {
+        let depth = 0;
+        for (let k = 0; k < rawSpan.length; k++) {
+          if (rawSpan[k] === prevChar) depth++;
+          else if (rawSpan[k] === closePair) {
+            if (depth === 0) {
+              len = k;
+              break;
+            }
+            depth--;
+          }
+        }
+      }
+      i += Math.max(1, len);
       continue;
     }
     i++;
