@@ -26,16 +26,28 @@ const PATH_BOUNDARY_AFTER_RE = /^[\s,，。；！？、:：;；()（）[\]【】
 const SCHEME_OR_WWW_START_RE = /^(?:(?:https?|ftp):\/\/|www\.[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.?|(?:mailto|xmpp):)/i;
 const EXPLICIT_PATH_START_RE = /^(?:[A-Za-z]:[/\\]|\\\\[A-Za-z0-9._-]+\\|~[/\\]|\.\.?[/\\]|\/(?=[A-Za-z0-9._~\u4e00-\u9fff`-]))/;
 const FILE_EXT_SUFFIX_RE = /(?:^|[^.\s/\\])\.([A-Za-z0-9]{1,8})$/;
-const INTERMEDIATE_VERSION_EXT_RE = /^(?:v\d+|rc\d+|alpha\d*|beta\d*)$/i;
+const COMPLETE_FILE_EXT_SET = new Set([
+  "pdf", "md", "markdown", "txt", "rtf", "csv", "tsv", "json", "jsonl", "ndjson",
+  "xls", "xlsx", "xlsm", "doc", "docx", "ppt", "pptx", "odt", "ods", "odp", "pages", "numbers", "key",
+  "png", "jpg", "jpeg", "webp", "gif", "svg", "bmp", "ico", "tif", "tiff", "heic", "avif",
+  "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst",
+  "sql", "db", "sqlite", "sqlite3", "xml", "html", "htm", "css", "scss", "less", "yml", "yaml", "toml", "ini", "conf", "cfg", "env", "log",
+  "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd", "py", "rb", "pl", "php", "lua", "r",
+  "js", "mjs", "cjs", "ts", "mts", "cts", "jsx", "tsx", "vue", "svelte",
+  "go", "rs", "java", "kt", "kts", "scala", "swift", "c", "cc", "cpp", "cxx", "h", "hpp", "cs", "m", "mm", "wasm",
+  "exe", "msi", "dmg", "pkg", "deb", "rpm", "apk", "aab", "ipa", "app", "jar", "war",
+  "mp3", "wav", "flac", "aac", "ogg", "m4a", "mp4", "mov", "mkv", "webm", "avi",
+  "eml", "msg", "ics", "vcf", "cer", "crt", "pem", "pub", "lock",
+]);
 const PROSE_LEAD_VERB_RE = /^(?:run|use|call|exec|execute|open|edit|see|check|view|read|write|copy|move|pass|set|add|load|test|try|with|from|via|in|on|at|to|for|by|of|as|and|or)$/i;
 const PROSE_DIR_BREAK_WORD_RE = /^(?:into|onto|from|via|then|see|run|use|call|exec|execute|check|open|edit|view)$/i;
 const BARE_FILENAME_CN_LEAD_RE = /^[含见如将把用按由向往从到对给在请先再][^`/\\]*`/;
 const BARE_FILENAME_CN_JOIN_RE = /`[与和或及至到为成][A-Za-z0-9._-]+\.[A-Za-z0-9]{1,8}$/;
 const UNIT_NUM_SEG_RE = /^\d+(?:\.\d+)?(?:元|块|角|分|万|亿|%|度|吨|千克|克|米|千米|件|次|人|户|笔|份|套|台|个|天|日|周|月|季|年|小时|分钟|秒|[A-Za-z]{1,4})$/;
+const SINGLE_UNIT_WORD_RE = /^(?:[A-Za-z]|[人件次户笔份套台个天日周月季年])$/;
 const CELL_REF_SEG_RE = /^\$?[A-Z]{1,3}\$?[1-9]\d{0,4}$/;
-const YEAR_SEG_RE = /^(?:19|20)\d{2}$/;
-const NUMERIC_DIVISOR_SEG_RE = /^\d+(?:\.\d+)?%?$/;
-const BIN_DIR_PATH_RE = /(?:^|[/\\])s?bin[/\\][^/\\]*$/i;
+const NUMERIC_OPERAND_SEG_RE = /^\d+(?:\.\d+)?%?$/;
+const SYSTEM_BIN_PATH_RE = /^(?:\/(?:usr\/(?:local\/)?|opt\/[^/]+\/)?s?bin\/)[^/\\]+$/;
 
 function escapePlainSegment(segment: string, atLineStart: boolean): string {
   let text = segment
@@ -197,36 +209,48 @@ function endsWithFileExt(seg: string): boolean {
 
 function endsWithFinalFileExt(seg: string): boolean {
   const match = FILE_EXT_SUFFIX_RE.exec(seg);
-  if (!match || !/[A-Za-z]/.test(match[1])) return false;
-  return !INTERMEDIATE_VERSION_EXT_RE.test(match[1]);
+  if (!match) return false;
+  return COMPLETE_FILE_EXT_SET.has(match[1].toLowerCase());
 }
 
-function looksLikeRelativeDivisionFormula(rawCandidate: string): boolean {
-  if (rawCandidate.includes("\\") || !rawCandidate.includes("/")) return false;
-  const rawSegs = rawCandidate.split("/");
-  if (rawSegs.some(s => !s)) return false;
-  const cleanSegs = rawSegs.map(s => s.replace(/`+/g, "").trim());
-  if (!cleanSegs.some(s => /[A-Za-z]/.test(s))) return true;
-  if (cleanSegs.some(s => /^[A-Za-z]$/.test(s) || UNIT_NUM_SEG_RE.test(s))) return true;
+function hasAttachedBacktickInSegment(rawSeg: string): boolean {
+  if (!rawSeg.includes("`")) return false;
+  const hit = matchPairedCodeSpan(rawSeg, 0, false);
+  return !(hit.span && hit.span.length === rawSeg.length);
+}
 
-  let cellOrNumCount = 0;
-  for (let idx = 0; idx < cleanSegs.length; idx++) {
-    const seg = cleanSegs[idx];
-    if (CELL_REF_SEG_RE.test(seg)) {
-      if (idx === 0) return true;
-      const isQuarterOrHalf = /^(?:Q[1-4]|H[1-2])$/.test(seg);
-      if (!isQuarterOrHalf) return true;
-      cellOrNumCount++;
-      continue;
-    }
-    if (NUMERIC_DIVISOR_SEG_RE.test(seg)) {
-      if (YEAR_SEG_RE.test(seg)) continue;
-      const prevClean = idx > 0 ? cleanSegs[idx - 1] : "";
-      if (YEAR_SEG_RE.test(prevClean)) continue;
-      return true;
-    }
+function isDivisionOperandSegment(rawSeg: string): boolean {
+  if (!rawSeg || hasAttachedBacktickInSegment(rawSeg)) return false;
+  const clean = rawSeg.replace(/^`+|`+$/g, "").trim();
+  if (!clean) return false;
+  return (
+    CELL_REF_SEG_RE.test(clean) ||
+    NUMERIC_OPERAND_SEG_RE.test(clean) ||
+    UNIT_NUM_SEG_RE.test(clean) ||
+    SINGLE_UNIT_WORD_RE.test(clean)
+  );
+}
+
+function looksLikeRelativeDivisionFormula(trimmed: string, startIndex: number, endPos: number): boolean {
+  const rawCandidate = trimmed.slice(startIndex, endPos);
+  if (rawCandidate.includes("\\") || !rawCandidate.includes("/")) return false;
+  if (startIndex > 0 && /[=+*-]/.test(trimmed[startIndex - 1])) return true;
+  const rawSegs = rawCandidate.split("/");
+  if (rawSegs.length < 2 || rawSegs.some(s => !s)) return false;
+  if (rawSegs.some(hasAttachedBacktickInSegment)) return false;
+  if (rawSegs.every(isDivisionOperandSegment)) return true;
+
+  const lastRaw = rawSegs[rawSegs.length - 1];
+  const prevClean = rawSegs[rawSegs.length - 2].replace(/^`+|`+$/g, "").trim();
+  if (
+    !lastRaw.includes("`") &&
+    NUMERIC_OPERAND_SEG_RE.test(lastRaw) &&
+    !/^(?:19|20)\d{2}$/.test(lastRaw) &&
+    !/^(?:19|20)\d{2}$/.test(prevClean)
+  ) {
+    return true;
   }
-  return cellOrNumCount >= 2;
+  return false;
 }
 
 function computeFallbackUrlLen(trimmed: string, index: number): number {
@@ -269,6 +293,8 @@ function computeFallbackUrlLen(trimmed: string, index: number): number {
   const span = rawSpan.slice(0, capLen);
   let lastAnySep = -1;
   let lastPreQuerySep = -1;
+  let lastStrongQuerySep = -1;
+  let lastEqPos = -1;
   let seenQueryOrHash = false;
   for (let k = 0; k < span.length; k++) {
     const ch = span[k];
@@ -276,12 +302,22 @@ function computeFallbackUrlLen(trimmed: string, index: number): number {
       if (ch === "?" || ch === "#") seenQueryOrHash = true;
       lastAnySep = -1;
       lastPreQuerySep = -1;
+      lastStrongQuerySep = -1;
+      lastEqPos = -1;
+      continue;
+    }
+    if (seenQueryOrHash && ch === "=" && lastEqPos === -1) {
+      lastEqPos = k;
+      lastAnySep = -1;
+      lastStrongQuerySep = -1;
       continue;
     }
     if (/[，。；！？、]/.test(ch) || (!seenQueryOrHash && ch === "：")) {
       lastAnySep = k;
       if (!seenQueryOrHash) {
         lastPreQuerySep = k;
+      } else if (/[。；！？]/.test(ch)) {
+        lastStrongQuerySep = k;
       }
       continue;
     }
@@ -289,15 +325,28 @@ function computeFallbackUrlLen(trimmed: string, index: number): number {
       const codeHit = matchPairedCodeSpan(trimmed, index + k);
       if (codeHit.span) {
         const endInSpan = k + codeHit.span.length;
+        const inner = codeHit.span.slice(codeHit.skip, -codeHit.skip);
         const crossesSpan = endInSpan > span.length;
         if (crossesSpan) {
           return Math.max(1, lastAnySep > 0 ? lastAnySep : k);
         }
+        const paramValBeforeSep =
+          seenQueryOrHash && lastEqPos >= 0 && lastAnySep > lastEqPos
+            ? span.slice(lastEqPos + 1, lastAnySep)
+            : "";
+        const betweenFromAny = lastAnySep > 0 ? span.slice(lastAnySep + 1, k) : "";
         const activeSep =
           seenQueryOrHash
-            ? lastAnySep > 0 && span.slice(lastAnySep + 1, k).endsWith("：")
-              ? lastAnySep
-              : -1
+            ? lastStrongQuerySep > 0
+              ? lastStrongQuerySep
+              : lastAnySep > 0 &&
+                  (betweenFromAny.endsWith("：") ||
+                    inner.startsWith("=") ||
+                    (paramValBeforeSep.length > 0 &&
+                      !/[\u4e00-\u9fff]/.test(paramValBeforeSep) &&
+                      /[\u4e00-\u9fff]/.test(betweenFromAny)))
+                ? lastAnySep
+                : -1
             : lastPreQuerySep;
         const between = activeSep > 0 ? span.slice(activeSep + 1, k) : "";
         const atClauseTail = endInSpan === span.length || /^[，。；！？、)）\]】」』》”’"']/.test(span.slice(endInSpan));
@@ -307,6 +356,7 @@ function computeFallbackUrlLen(trimmed: string, index: number): number {
         k = endInSpan - 1;
         lastAnySep = -1;
         lastPreQuerySep = -1;
+        lastStrongQuerySep = -1;
       } else {
         k += codeHit.skip - 1;
       }
@@ -387,7 +437,7 @@ function computeFallbackPathLen(trimmed: string, index: number): number {
       !sawOpenBracketInSeg &&
       (isExplicitPath ||
         ((hasPlainPathPart || segHasPlain) &&
-          !looksLikeRelativeDivisionFormula(trimmed.slice(index, pos))));
+          !looksLikeRelativeDivisionFormula(trimmed, index, pos)));
     if (canEndWithoutExt) {
       lastValidEnd = pos;
     }
@@ -525,7 +575,6 @@ function computeFallbackPathLen(trimmed: string, index: number): number {
         ch === " " &&
         !disallowSpaceInSeg &&
         !endsWithFinalFileExt(curSeg) &&
-        !BIN_DIR_PATH_RE.test(curPathSoFar) &&
         k + 1 < trimmed.length &&
         !/[\s，。；！？、:：;；=*|"<>]/.test(trimmed[k + 1])
       ) {
@@ -535,12 +584,13 @@ function computeFallbackPathLen(trimmed: string, index: number): number {
           const nextHit = matchPairedCodeSpan(trimmed, k + 1);
           if (nextHit.span) {
             const inner = nextHit.span.slice(nextHit.skip, -nextHit.skip);
-            if (/^-[A-Za-z0-9-]/.test(inner) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(inner)) {
+            const looksLikeCliFlag = /^-[A-Za-z0-9-]/.test(inner) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(inner);
+            if (looksLikeCliFlag && SYSTEM_BIN_PATH_RE.test(curPathSoFar)) {
               blockedByProse = true;
             }
           }
         } else {
-          if (/^-[A-Za-z0-9-]/.test(nextSlice) && /^-[A-Za-z0-9-]+\s/.test(nextSlice)) {
+          if (/^-[A-Za-z0-9-]+\s/.test(nextSlice) && SYSTEM_BIN_PATH_RE.test(curPathSoFar)) {
             blockedByProse = true;
           }
           const wordMatch = /^[^\s/\\`.,，。；！？、:：;；()（）[\]【】]+/.exec(nextSlice);

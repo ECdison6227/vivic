@@ -287,11 +287,17 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
               "目录后括号内嵌代码与附件：上传至 /Users/shared/dir（含`README`与a.pdf）",
               "相对目录包裹全名反引号：receipts/`dec12.pdf`",
               "相对目录含反引号无扩展名：receipts/`2026`/December",
+              "中文相对目录含反引号：财务/回单`12`/电子版",
+              "相对目录数字段含反引号：receipts/`12`/Archive",
               "查询参数句尾逗号反引号：https://pay.example.com/receipt?batch=归档，批次`12`",
               "跨查询参数分号反引号：https://pay.example.com/receipt?memo=已审核；待归档&batch=归档，`12`",
+              "网址后句号另起公式：原件：https://pay.example.com/receipt?id=123。分摊按`=B2/C2`",
               "查询参数单独右括号反引号：https://pay.example.com/receipt?batch=归档)批次`12`",
               "版本号加括号反引号路径：/Users/shared/Receipts/December.v2(批次`12`).pdf",
               "版本号加空格反引号路径：/Users/shared/Receipts/December.v2 `12` Final.pdf",
+              "修订号加空格反引号路径：/Users/shared/Receipts/December.rev2 `12` Final.pdf",
+              "文件名内嵌短横标记反引号：/Users/shared/Receipts/December `--draft` Final.pdf",
+              "项目bin目录带空格文档：/Users/shared/project/bin/Install `Archive` Notes.txt",
               "脚本加命令选项与文件：/usr/local/bin/check-receipt.sh `--dry-run` receipt.pdf",
               "无后缀命令加选项与文件：/usr/local/bin/check-receipt `--dry-run` receipt.pdf",
               "裸文件名带空格反引号：Dec`12` Final.pdf",
@@ -393,12 +399,19 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
     expect(items[0].text).toContain("目录后括号内嵌代码与附件：上传至 /Users/shared/dir（含README与a.pdf）");
     expect(items[0].text).toContain("相对目录包裹全名反引号：receipts/`dec12.pdf`");
     expect(items[0].text).toContain("相对目录含反引号无扩展名：receipts/`2026`/December");
+    expect(items[0].text).toContain("中文相对目录含反引号：财务/回单`12`/电子版");
+    expect(items[0].text).toContain("相对目录数字段含反引号：receipts/`12`/Archive");
     expect(items[0].text).toContain("查询参数句尾逗号反引号：https://pay.example.com/receipt?batch=归档，批次`12`");
     expect(items[0].text).toContain("跨查询参数分号反引号：https://pay.example.com/receipt?memo=已审核；待归档&batch=归档，`12`");
+    expect(items[0].text).toContain("网址后句号另起公式：原件：https://pay.example.com/receipt?id=123。分摊按=B2/C2");
     expect(items[0].text).toContain("查询参数单独右括号反引号：https://pay.example.com/receipt?batch=归档)批次`12`");
     expect(items[0].text).toContain("版本号加括号反引号路径：/Users/shared/Receipts/December.v2(批次`12`).pdf");
     expect(items[0].text).toContain("版本号加空格反引号路径：/Users/shared/Receipts/December.v2 `12` Final.pdf");
+    expect(items[0].text).toContain("修订号加空格反引号路径：/Users/shared/Receipts/December.rev2 `12` Final.pdf");
+    expect(items[0].text).toContain("文件名内嵌短横标记反引号：/Users/shared/Receipts/December `--draft` Final.pdf");
+    expect(items[0].text).toContain("项目bin目录带空格文档：/Users/shared/project/bin/Install `Archive` Notes.txt");
     expect(items[0].text).toContain("脚本加命令选项与文件：/usr/local/bin/check-receipt.sh --dry-run receipt.pdf");
+    expect(md).toContain("`=B2/C2`");
     expect(items[0].text).toContain("无后缀命令加选项与文件：/usr/local/bin/check-receipt --dry-run receipt.pdf");
     expect(items[0].text).toContain("裸文件名带空格反引号：Dec`12` Final.pdf");
     expect(items[0].text).toContain("查询SQLSELECT `order` FROM invoices");
