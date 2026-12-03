@@ -56,7 +56,10 @@ it("clears the token and returns to a fresh pairing code on 401", async () => {
   const pair = fetchImpl.mock.calls.find(([url]) => url === "/api/display/pair/start");
   expect(new Headers(pair?.[1]?.headers).has("Authorization")).toBe(false);
   expect(host.querySelector(".core-display-board")).toBeNull();
-  expect(host.querySelector('[data-cloud-sea="true"]')).not.toBeNull();
+  const cloudSea = host.querySelector<HTMLElement>('[data-cloud-sea="true"]');
+  expect(cloudSea).not.toBeNull();
+  expect(cloudSea?.dataset.cloudScene).toBe("day");
+  expect(cloudSea?.dataset.cloudTheme).toBe("light");
 });
 
 it("renders a credentialed QR and creates an independent offer for manual entry", async () => {

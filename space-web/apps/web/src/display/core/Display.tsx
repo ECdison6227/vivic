@@ -17,7 +17,7 @@ export function Display({ glasses }: { glasses: boolean }) {
 
   useEffect(() => {
     if (entry.kind !== "invite") return;
-    const base = entry.coreBase ?? "";
+    const base = "coreBase" in entry ? entry.coreBase : "";
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     const clean = (persisted: boolean) => {

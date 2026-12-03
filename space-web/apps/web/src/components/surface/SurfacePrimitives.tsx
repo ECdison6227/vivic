@@ -6,14 +6,135 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { Check, Clock, Maximize2, type LucideProps } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  ArrowUpRight,
+  BarChart3,
+  Calendar,
+  Camera,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  Circle,
+  Clock,
+  Copy,
+  CornerUpLeft,
+  Cpu,
+  CreditCard,
+  Download,
+  Eye,
+  FileText,
+  Folder,
+  Globe,
+  Home,
+  Info,
+  KeyRound,
+  LayoutGrid,
+  Link2,
+  ListChecks,
+  LogOut,
+  Mail,
+  Maximize2,
+  MessageCircle,
+  Mic,
+  Monitor,
+  MoreHorizontal,
+  PanelLeft,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings,
+  Share2,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  Trash2,
+  Undo2,
+  User,
+  Volume2,
+  X,
+  type LucideIcon,
+  type LucideProps,
+} from "lucide-react";
 import { continuousPath } from "./corner-path";
 import "./surface.css";
 
-const ICONS = { check: Check, expand: Maximize2, schedule: Clock };
+const ICONS: Record<string, LucideIcon> = {
+  add: Plus,
+  alert: AlertCircle,
+  apps: LayoutGrid,
+  back: ArrowLeft,
+  calendar: Calendar,
+  camera: Camera,
+  card: CreditCard,
+  chart: BarChart3,
+  chat: MessageCircle,
+  check: Check,
+  chevron: ChevronRight,
+  clock: Clock,
+  close: X,
+  computer: Monitor,
+  copy: Copy,
+  dot: Circle,
+  down: ChevronDown,
+  download: Download,
+  edit: Pencil,
+  expand: Maximize2,
+  eye: Eye,
+  file: FileText,
+  folder: Folder,
+  gear: Settings,
+  history: Clock,
+  home: Home,
+  info: Info,
+  key: KeyRound,
+  link: Link2,
+  "link-out": ArrowUpRight,
+  list: ListChecks,
+  mail: Mail,
+  memory: Cpu,
+  mic: Mic,
+  more: MoreHorizontal,
+  next: ArrowRight,
+  person: User,
+  photo: Camera,
+  plus: Plus,
+  point: Circle,
+  refresh: RefreshCw,
+  reply: CornerUpLeft,
+  research: Sparkles,
+  schedule: Clock,
+  search: Search,
+  security: ShieldCheck,
+  send: ArrowUp,
+  settings: Settings,
+  share: Share2,
+  sidebar: PanelLeft,
+  "sign-out": LogOut,
+  stop: Square,
+  trash: Trash2,
+  undo: Undo2,
+  up: ChevronUp,
+  volume: Volume2,
+  web: Globe,
+};
+
+export type SurfaceIconName =
+  | "add" | "alert" | "apps" | "back" | "calendar" | "camera" | "card" | "chart" | "chat"
+  | "check" | "chevron" | "clock" | "close" | "computer" | "copy" | "dot" | "down" | "download"
+  | "edit" | "expand" | "eye" | "file" | "folder" | "gear" | "history" | "home" | "info" | "key"
+  | "link" | "link-out" | "list" | "mail" | "memory" | "mic" | "more" | "next" | "person" | "photo"
+  | "plus" | "point" | "refresh" | "reply" | "research" | "schedule" | "search" | "security"
+  | "send" | "settings" | "share" | "sidebar" | "sign-out" | "stop" | "trash" | "undo" | "up"
+  | "volume" | "web";
 
 export type SurfaceIconProps = Omit<LucideProps, "name"> & {
-  name: keyof typeof ICONS;
+  name: SurfaceIconName | (string & {});
   size?: number;
   strokeWidth?: number;
 };
@@ -24,7 +145,7 @@ export function SurfaceIcon({
   strokeWidth = 1.75,
   ...props
 }: SurfaceIconProps) {
-  const Icon = ICONS[name];
+  const Icon = ICONS[name] ?? LayoutGrid;
   return (
     <Icon
       size={size}

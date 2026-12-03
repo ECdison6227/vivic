@@ -29,7 +29,7 @@
   bottom: 0;
   left: 0;
   overflow: hidden;
-  background-color: var(--cloud-base-color, #0e1628);
+  background-color: var(--cloud-base-color, #dfecf8);
   background-image: var(--cloud-fallback-gradient);
   background-size: cover;
   background-position: center;
@@ -68,7 +68,7 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
-  object-position: 50% 40%;
+  object-position: 50% 38%;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -149,27 +149,27 @@
 .cloud-sea-horizon-glow[data-scene="dawn"] {
   background: radial-gradient(
     ellipse 68% 46% at 50% 50%,
-    rgba(255, 200, 172, 0.42) 0%,
-    rgba(255, 178, 158, 0.18) 48%,
-    rgba(255, 178, 158, 0) 78%
+    rgba(226, 240, 255, 0.42) 0%,
+    rgba(176, 210, 240, 0.18) 48%,
+    rgba(176, 210, 240, 0) 78%
   );
 }
 
 .cloud-sea-horizon-glow[data-scene="day"] {
   background: radial-gradient(
     ellipse 66% 44% at 50% 50%,
-    rgba(255, 252, 240, 0.36) 0%,
-    rgba(210, 234, 255, 0.14) 48%,
-    rgba(210, 234, 255, 0) 78%
+    rgba(255, 255, 255, 0.54) 0%,
+    rgba(206, 232, 255, 0.22) 48%,
+    rgba(206, 232, 255, 0) 78%
   );
 }
 
 .cloud-sea-horizon-glow[data-scene="dusk"] {
   background: radial-gradient(
     ellipse 64% 44% at 62% 52%,
-    rgba(244, 174, 146, 0.28) 0%,
-    rgba(176, 128, 168, 0.11) 48%,
-    rgba(176, 128, 168, 0) 78%
+    rgba(196, 220, 244, 0.24) 0%,
+    rgba(136, 174, 212, 0.12) 48%,
+    rgba(136, 174, 212, 0) 78%
   );
 }
 
@@ -215,10 +215,10 @@
 .cloud-sea-scrim[data-scene="dawn"][data-theme="dark"] {
   background: linear-gradient(
     180deg,
-    rgba(18, 22, 38, 0.28) 0%,
-    rgba(26, 20, 36, 0.14) 33%,
-    rgba(18, 22, 38, 0.28) 56%,
-    rgba(12, 16, 30, 0.44) 100%
+    rgba(16, 26, 42, 0.28) 0%,
+    rgba(20, 32, 50, 0.14) 33%,
+    rgba(16, 26, 42, 0.28) 56%,
+    rgba(11, 20, 34, 0.44) 100%
   );
 }
 
@@ -235,10 +235,10 @@
 .cloud-sea-scrim[data-scene="dusk"][data-theme="dark"] {
   background: linear-gradient(
     180deg,
-    rgba(10, 12, 26, 0.28) 0%,
-    rgba(14, 15, 30, 0.12) 36%,
-    rgba(10, 13, 28, 0.24) 64%,
-    rgba(8, 10, 22, 0.40) 100%
+    rgba(10, 18, 32, 0.28) 0%,
+    rgba(14, 24, 40, 0.14) 36%,
+    rgba(11, 20, 35, 0.24) 64%,
+    rgba(8, 15, 28, 0.40) 100%
   );
 }
 
@@ -256,30 +256,30 @@
 .cloud-sea-scrim[data-scene="dawn"][data-theme="light"] {
   background: linear-gradient(
     180deg,
-    rgba(250, 246, 248, 0.42) 0%,
-    rgba(255, 244, 240, 0.28) 36%,
-    rgba(246, 244, 250, 0.46) 66%,
-    rgba(236, 240, 248, 0.58) 100%
+    rgba(238, 246, 254, 0.42) 0%,
+    rgba(244, 249, 255, 0.28) 36%,
+    rgba(236, 244, 252, 0.44) 66%,
+    rgba(228, 238, 250, 0.56) 100%
   );
 }
 
 .cloud-sea-scrim[data-scene="day"][data-theme="light"] {
   background: linear-gradient(
     180deg,
-    rgba(244, 249, 255, 0.34) 0%,
-    rgba(248, 251, 255, 0.22) 38%,
-    rgba(242, 247, 253, 0.26) 72%,
-    rgba(234, 242, 251, 0.42) 100%
+    rgba(235, 245, 255, 0.22) 0%,
+    rgba(246, 251, 255, 0.12) 38%,
+    rgba(240, 247, 254, 0.22) 74%,
+    rgba(232, 242, 252, 0.34) 100%
   );
 }
 
 .cloud-sea-scrim[data-scene="dusk"][data-theme="light"] {
   background: linear-gradient(
     180deg,
-    rgba(244, 242, 250, 0.62) 0%,
-    rgba(250, 240, 244, 0.50) 37%,
-    rgba(240, 242, 250, 0.64) 68%,
-    rgba(232, 236, 248, 0.72) 100%
+    rgba(234, 243, 252, 0.62) 0%,
+    rgba(240, 247, 254, 0.50) 37%,
+    rgba(232, 242, 252, 0.64) 68%,
+    rgba(224, 236, 248, 0.72) 100%
   );
 }
 

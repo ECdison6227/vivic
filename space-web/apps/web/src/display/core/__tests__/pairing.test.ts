@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { DISPLAY_TOKEN_KEY, pairingEntry, startDisplayPairing } from "../pairing";
+import { DISPLAY_TOKEN_KEY, lastWebCore, pairingEntry, startDisplayPairing } from "../pairing";
 
 const epoch = new Date(2026, 10, 18).getTime();
 let stop: (() => void) | undefined;
@@ -146,6 +146,50 @@ it("fixes the production rendezvous origin and ignores the debug entry switch", 
   expect(pairingEntry("https://core.example/display?rdv=1&rdvBase=/other", false)).toEqual({ kind: "core" });
 });
 
+it.each([
+  ["https://vivic.edsionc.top/core", "https://vivic.edsionc.top/core"],
+  ["https://core.example:8443/", "https://core.example:8443"],
+  ["https://edsionc.top/vivic/core", undefined],
+  ["https://vivic.edsionc.top/", undefined],
+])("restores a remembered Core only from a valid relay or direct address (%s)", (stored, expected) => {
+  vi.stubGlobal("localStorage", { getItem: () => stored });
+  expect(lastWebCore()).toBe(expected);
+});
+
+it("binds a web invite to the initiating browser without disclosing its verifier to RDV", async () => {
+  const qrSecret = "q".repeat(43);
+  const offer = { code: "00000001", secret: "poll", kind: "web", qrSecret, expiresAt: epoch + 600000 };
+  let challenge: string | undefined;
+  const fetchImpl = vi.fn<typeof fetch>(async (path, init) => {
+    if (path === "/rdv/tv") {
+      const body = JSON.parse(String(init?.body));
+      expect(body.mode).toBe("qr");
+      expect(body.browserVerifier).toBeUndefined();
+      challenge = body.browserChallenge;
+      return Response.json(offer);
+    }
+    return Response.json({ status: "ready", url: "https://core.example:8443/?invite=one" });
+  });
+  const onDestination = vi.fn(), replace = vi.fn();
+  let receive!: (offer: unknown) => void;
+  const issued = new Promise(resolve => { receive = resolve; });
+  stop = startDisplayPairing({ rdvBase: "/rdv", kind: "web", mode: "qr", fetchImpl, onDestination, replace,
+    onOffer: value => { if (value) receive(value); }, onPaired: vi.fn(), onConnectionError: vi.fn() });
+  expect(await issued).toEqual({ code: offer.code, expiresAt: offer.expiresAt, qrSecret, browserChallenge: challenge });
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(onDestination.mock.calls[0][0]).toBe("core.example:8443");
+  expect(replace).not.toHaveBeenCalled();
+  onDestination.mock.calls[0][2]();
+  const dest = new URL(replace.mock.calls[0][0]);
+  const verifier = new URLSearchParams(dest.hash.slice(1)).get("browserVerifier")!;
+  expect(verifier).toMatch(/^[\w-]{43}$/);
+  expect(dest.search).toBe("?invite=one");
+  expect(JSON.stringify(fetchImpl.mock.calls)).not.toContain(verifier);
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+  expect(Buffer.from(hash).toString("base64url")).toBe(challenge);
+  expect(pairingEntry(dest.href, false, "web")).toEqual({ kind: "invite", invite: "one", verifier });
+});
+
 it("uses the TV alias for a hosted Space claim and preserves the display mode", async () => {
   const base = "https://vivic.edsionc.top/core";
   const destination = "https://vivic.edsionc.top/space/?invite=one&core=" + encodeURIComponent(base);
@@ -190,4 +234,33 @@ it.each([
   await vi.advanceTimersByTimeAsync(2000);
   expect(onConnectionError).toHaveBeenLastCalledWith(true);
   expect(onDestination).not.toHaveBeenCalled();
+});
+
+it("refuses both public roots and the old Web path, then accepts the dedicated Web entry", async () => {
+  const core = "https://vivic.edsionc.top/core";
+  const query = "?invite=one&core=" + encodeURIComponent(core);
+  const hosted = "https://vivic.edsionc.top/web/" + query;
+  const fetchImpl = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ code: "00000001", kind: "web", secret: "poll", expiresAt: epoch + 600000 }))
+    .mockResolvedValueOnce(Response.json({ status: "ready", url: "https://vivic.edsionc.top/" + query }))
+    .mockResolvedValueOnce(Response.json({ status: "ready", url: "https://edsionc.top/" + query }))
+    .mockResolvedValueOnce(Response.json({ status: "ready", url: "https://edsionc.top/vivic/web/?invite=one&core=" +
+      encodeURIComponent("https://edsionc.top/vivic/core") }))
+    .mockResolvedValueOnce(Response.json({ status: "ready", url: hosted }));
+  const onDestination = vi.fn(), onConnectionError = vi.fn(), replace = vi.fn();
+  let receive!: () => void;
+  const offered = new Promise<void>(resolve => { receive = resolve; });
+  stop = startDisplayPairing({ rdvBase: "/rdv", kind: "web", fetchImpl, replace, onDestination, onConnectionError,
+    onPaired: vi.fn(), onOffer: offer => { if (offer) receive(); } });
+  await offered;
+  for (let i = 0; i < 3; i++) {
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(onConnectionError).toHaveBeenLastCalledWith(true);
+    expect(onDestination).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+  }
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(onDestination).toHaveBeenCalledExactlyOnceWith("vivic.edsionc.top", expect.any(Function), expect.any(Function));
+  onDestination.mock.calls[0][2]();
+  expect(replace.mock.calls[0][0].split("#")[0]).toBe(hosted);
 });

@@ -32,7 +32,8 @@ export const StageRoot = ({ renderCanvas, staticBackdrop, standbyClock, showStan
 
   return (
     <MotionConfig reducedMotion={reduced ? "always" : "user"}><div
-      className="fixed inset-0 overflow-hidden bg-black"
+      className="fixed inset-0 overflow-hidden"
+      style={{ backgroundColor: resolvedTheme === "dark" ? "#0d1626" : "#dfecf8" }}
       data-vivic-stage={stage}
       data-vivic-theme={resolvedTheme}
       data-space-motion={preferences.ambientMotion ?? "subtle"}

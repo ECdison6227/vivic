@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CloudSeaBackdrop } from "../CloudSeaBackdrop";
 import {
   CLOUD_SEA_CROSSFADE_MS,
+  CLOUD_SEA_SCENES,
   resolveCloudSeaAppearance,
   resolveCloudSeaEffectiveTheme,
   resolveCloudSeaPeriod,
@@ -14,31 +15,34 @@ import {
 
 const localTime = (hour: number, minute: number, second = 0) => new Date(2026, 10, 24, hour, minute, second, 0);
 
-describe("resolveCloudSeaPeriod (pure boundary schedule)", () => {
-  it.each<Array<{ time: string; hour: number; minute: number; expected: CloudSeaPeriod }>[number]>([
-    { time: "00:00", hour: 0, minute: 0, expected: "night" },
-    { time: "04:59", hour: 4, minute: 59, expected: "night" },
-    { time: "05:00", hour: 5, minute: 0, expected: "dawn" },
-    { time: "07:59", hour: 7, minute: 59, expected: "dawn" },
-    { time: "08:00", hour: 8, minute: 0, expected: "day" },
-    { time: "12:30", hour: 12, minute: 30, expected: "day" },
-    { time: "16:59", hour: 16, minute: 59, expected: "day" },
-    { time: "17:00", hour: 17, minute: 0, expected: "dusk" },
-    { time: "19:29", hour: 19, minute: 29, expected: "dusk" },
-    { time: "19:30", hour: 19, minute: 30, expected: "night" },
-    { time: "23:59", hour: 23, minute: 59, expected: "night" },
-  ])("maps $time to $expected", ({ hour, minute, expected }) => {
-    expect(resolveCloudSeaPeriod(localTime(hour, minute))).toBe(expected);
+describe("resolveCloudSeaPeriod (all-day sunny sky default)", () => {
+  it.each<Array<{ time: string; hour: number; minute: number }>[number]>([
+    { time: "00:00", hour: 0, minute: 0 },
+    { time: "04:59", hour: 4, minute: 59 },
+    { time: "05:00", hour: 5, minute: 0 },
+    { time: "07:59", hour: 7, minute: 59 },
+    { time: "08:00", hour: 8, minute: 0 },
+    { time: "12:30", hour: 12, minute: 30 },
+    { time: "17:00", hour: 17, minute: 0 },
+    { time: "19:30", hour: 19, minute: 30 },
+    { time: "23:59", hour: 23, minute: 59 },
+  ])("defaults $time to sunny day", ({ hour, minute }) => {
+    expect(resolveCloudSeaPeriod(localTime(hour, minute))).toBe("day");
+  });
+
+  it("uses sunny sky-blue base color and clear daytime gradient", () => {
+    expect(CLOUD_SEA_SCENES.day.baseColor).toBe("#dfecf8");
+    expect(CLOUD_SEA_SCENES.day.fallbackGradient).toContain("#dfecf8");
   });
 });
 
 describe("resolveCloudSeaScene & appearance helpers", () => {
-  it("always selects the scene strictly by local time regardless of manual light/dark/system theme", () => {
+  it("always selects daytime scene by default regardless of theme and hour", () => {
     for (const theme of ["light", "dark", "system"] as const) {
-      expect(resolveCloudSeaScene(theme, localTime(6, 30), false)).toBe("dawn");
+      expect(resolveCloudSeaScene(theme, localTime(6, 30), false)).toBe("day");
       expect(resolveCloudSeaScene(theme, localTime(12, 0), true)).toBe("day");
-      expect(resolveCloudSeaScene(theme, localTime(18, 0), false)).toBe("dusk");
-      expect(resolveCloudSeaScene(theme, localTime(23, 0), false)).toBe("night");
+      expect(resolveCloudSeaScene(theme, localTime(18, 0), false)).toBe("day");
+      expect(resolveCloudSeaScene(theme, localTime(23, 0), false)).toBe("day");
     }
   });
 
@@ -80,56 +84,61 @@ describe("CloudSeaBackdrop component", () => {
     expect(timers).toBe(0);
   });
 
-  it("renders dawn, day, dusk, and night with seamless 3-tile cloud drift, horizon glow, scrim, and night-only stars", async () => {
-    const cases: Array<{ hour: number; minute: number; theme: "light" | "dark"; expected: CloudSeaPeriod; hasStars: boolean }> = [
-      { hour: 6, minute: 30, theme: "dark", expected: "dawn", hasStars: false },
-      { hour: 12, minute: 0, theme: "light", expected: "day", hasStars: false },
-      { hour: 18, minute: 0, theme: "dark", expected: "dusk", hasStars: false },
-      { hour: 23, minute: 0, theme: "dark", expected: "night", hasStars: true },
+  it("defaults to daytime scene and light theme at any hour with zero idle timers", async () => {
+    vi.setSystemTime(localTime(23, 0));
+    await act(async () => root.render(<CloudSeaBackdrop />));
+    const el = host.querySelector<HTMLElement>('[data-cloud-sea="true"]')!;
+    expect(el.dataset.cloudScene).toBe("day");
+    expect(el.dataset.cloudTheme).toBe("light");
+    expect(el.querySelectorAll(".cloud-sea-cloud-tile").length).toBe(3);
+    expect(el.querySelector('[data-cloud-part="horizon-glow"]')).not.toBeNull();
+    expect(el.querySelector('[data-cloud-part="stars"]')).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("renders explicit dawn, day, dusk, and night scenes with seamless 3-tile cloud drift, horizon glow, scrim, and night-only stars", async () => {
+    const cases: Array<{ scene: CloudSeaPeriod; theme: "light" | "dark"; hasStars: boolean }> = [
+      { scene: "dawn", theme: "dark", hasStars: false },
+      { scene: "day", theme: "light", hasStars: false },
+      { scene: "dusk", theme: "dark", hasStars: false },
+      { scene: "night", theme: "dark", hasStars: true },
     ];
 
     for (const c of cases) {
-      vi.setSystemTime(localTime(c.hour, c.minute));
-      await act(async () => root.render(<CloudSeaBackdrop key={c.expected} theme={c.theme} />));
+      await act(async () => root.render(<CloudSeaBackdrop key={c.scene} scene={c.scene} theme={c.theme} />));
       const el = host.querySelector<HTMLElement>('[data-cloud-sea="true"]')!;
-      expect(el.dataset.cloudScene).toBe(c.expected);
+      expect(el.dataset.cloudScene).toBe(c.scene);
       expect(el.dataset.cloudTheme).toBe(c.theme);
       expect(el.querySelectorAll(".cloud-sea-cloud-tile").length).toBe(3);
       expect(el.querySelector('[data-cloud-part="horizon-glow"]')).not.toBeNull();
       const scrim = el.querySelector<HTMLElement>('[data-cloud-part="scrim"]');
-      expect(scrim?.dataset.scene).toBe(c.expected);
+      expect(scrim?.dataset.scene).toBe(c.scene);
       expect(scrim?.dataset.theme).toBe(c.theme);
       expect(el.querySelector('[data-cloud-part="stars"]') !== null).toBe(c.hasStars);
     }
   });
 
-  it("keeps time-of-day scene under manual light/dark override and adjusts scrim theme for readability", async () => {
-    vi.setSystemTime(localTime(18, 0));
-    await act(async () => root.render(<CloudSeaBackdrop theme="light" />));
+  it("adjusts scrim theme for manual light/dark overrides while keeping the active scene", async () => {
+    await act(async () => root.render(<CloudSeaBackdrop scene="dusk" theme="light" />));
     const el = host.querySelector<HTMLElement>('[data-cloud-sea="true"]')!;
     expect(el.dataset.cloudScene).toBe("dusk");
     expect(el.dataset.cloudTheme).toBe("light");
     expect(el.querySelector<HTMLElement>('[data-cloud-part="scrim"]')?.dataset.theme).toBe("light");
 
-    vi.setSystemTime(localTime(12, 0));
-    await act(async () => root.render(<CloudSeaBackdrop key="noon-dark" theme="dark" />));
+    await act(async () => root.render(<CloudSeaBackdrop key="day-dark" theme="dark" />));
     const el2 = host.querySelector<HTMLElement>('[data-cloud-sea="true"]')!;
     expect(el2.dataset.cloudScene).toBe("day");
     expect(el2.dataset.cloudTheme).toBe("dark");
     expect(el2.querySelector<HTMLElement>('[data-cloud-part="scrim"]')?.dataset.theme).toBe("dark");
   });
 
-  it("crossfades smoothly over 60 seconds when crossing a time boundary without remounting the incoming scene", async () => {
-    vi.setSystemTime(localTime(19, 29, 30));
-    await act(async () => root.render(<CloudSeaBackdrop theme="dark" />));
+  it("crossfades smoothly over 60 seconds when scene changes without remounting the incoming scene", async () => {
+    await act(async () => root.render(<CloudSeaBackdrop scene="dusk" theme="dark" />));
     const el = host.querySelector<HTMLElement>('[data-cloud-sea="true"]')!;
     expect(el.dataset.cloudScene).toBe("dusk");
     expect(el.dataset.cloudTransitioning).toBeUndefined();
 
-    // Advance 30s to 19:30:00 -> dusk -> night transition begins.
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(30_000);
-    });
+    await act(async () => root.render(<CloudSeaBackdrop scene="night" theme="dark" />));
     expect(el.dataset.cloudScene).toBe("night");
     expect(el.dataset.cloudPrev).toBe("dusk");
     expect(el.dataset.cloudTransitioning).toBe("true");
@@ -155,11 +164,10 @@ describe("CloudSeaBackdrop component", () => {
   });
 
   it.each([{ motionMode: "off" as const }, { intensity: 0 }, { paused: true }])(
-    "switches immediately at the period boundary with motion disabled (%j)", async props => {
-      vi.setSystemTime(localTime(19, 29, 59));
-      await act(async () => root.render(<CloudSeaBackdrop {...props} />));
+    "switches immediately when scene changes with motion disabled (%j)", async props => {
+      await act(async () => root.render(<CloudSeaBackdrop scene="dusk" {...props} />));
       expect(host.querySelector('[data-cloud-layer="dusk"]')).not.toBeNull();
-      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      await act(async () => root.render(<CloudSeaBackdrop scene="night" {...props} />));
       expect(host.querySelector('[data-cloud-layer="dusk"]')).toBeNull();
       expect(host.querySelector('[data-cloud-layer="night"][data-cloud-layer-state="active"]')).not.toBeNull();
     },
@@ -181,22 +189,19 @@ describe("CloudSeaBackdrop component", () => {
       addEventListener: () => {},
       removeEventListener: () => {},
     }));
-    vi.setSystemTime(localTime(4, 59, 30));
-    await act(async () => root.render(<CloudSeaBackdrop theme="dark" />));
+    await act(async () => root.render(<CloudSeaBackdrop scene="night" theme="dark" />));
     const el = host.querySelector<HTMLElement>('[data-cloud-sea="true"]')!;
     expect(el.dataset.reducedMotion).toBe("true");
     expect(el.dataset.cloudRunning).toBe("false");
     expect(el.dataset.cloudScene).toBe("night");
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(30_000);
-    });
+    await act(async () => root.render(<CloudSeaBackdrop scene="dawn" theme="dark" />));
     expect(el.dataset.cloudScene).toBe("dawn");
     expect(el.dataset.cloudTransitioning).toBeUndefined();
     expect(host.querySelector('[data-cloud-layer="night"]')).toBeNull();
   });
 
-  it("updates scrim theme live when theme='system' while keeping the time-of-day scene", async () => {
+  it("updates scrim theme live when theme='system' while keeping the daytime scene", async () => {
     const schemeListeners = new Set<() => void>();
     const schemeQuery = {
       matches: false,
@@ -211,14 +216,14 @@ describe("CloudSeaBackdrop component", () => {
     vi.setSystemTime(localTime(22, 0));
     await act(async () => root.render(<CloudSeaBackdrop theme="system" />));
     const el = host.querySelector<HTMLElement>('[data-cloud-sea="true"]')!;
-    expect(el.dataset.cloudScene).toBe("night");
+    expect(el.dataset.cloudScene).toBe("day");
     expect(el.dataset.cloudTheme).toBe("light");
 
     await act(async () => {
       schemeQuery.matches = true;
       schemeListeners.forEach(fn => fn());
     });
-    expect(el.dataset.cloudScene).toBe("night");
+    expect(el.dataset.cloudScene).toBe("day");
     expect(el.dataset.cloudTheme).toBe("dark");
     expect(el.querySelector<HTMLElement>('[data-cloud-part="scrim"]')?.dataset.theme).toBe("dark");
   });
@@ -243,10 +248,9 @@ describe("CloudSeaBackdrop component", () => {
   });
 
   it("falls back cleanly to same-palette CSS gradient on image error", async () => {
-    vi.setSystemTime(localTime(6, 30));
-    await act(async () => root.render(<CloudSeaBackdrop theme="dark" />));
+    await act(async () => root.render(<CloudSeaBackdrop />));
     const el = host.querySelector<HTMLElement>('[data-cloud-sea="true"]')!;
-    expect(el.dataset.cloudScene).toBe("dawn");
+    expect(el.dataset.cloudScene).toBe("day");
     expect(el.dataset.cloudFallback).toBeUndefined();
 
     const img = el.querySelector<HTMLImageElement>('[data-cloud-part="sky"] img')!;
@@ -255,7 +259,7 @@ describe("CloudSeaBackdrop component", () => {
     });
     expect(el.dataset.cloudFallback).toBe("true");
     expect(el.querySelectorAll("img").length).toBe(0);
-    const layer = el.querySelector<HTMLElement>('[data-cloud-layer="dawn"]')!;
+    const layer = el.querySelector<HTMLElement>('[data-cloud-layer="day"]')!;
     expect(layer.dataset.cloudFallback).toBe("true");
     expect(layer.style.getPropertyValue("--cloud-fallback-gradient")).toContain("linear-gradient");
   });

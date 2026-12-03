@@ -79,7 +79,7 @@ describe("BackgroundLayer with CloudSeaBackdrop", () => {
     const cloudSea = host.querySelector<HTMLElement>('[data-cloud-sea="true"]')!;
     expect(cloudSea.dataset.cloudFallback).toBe("true");
     expect(host.querySelector(".cloud-sea-img")).toBeNull();
-    const scene = host.querySelector<HTMLElement>('[data-cloud-layer="night"]')!;
+    const scene = host.querySelector<HTMLElement>('[data-cloud-layer="day"]')!;
     expect(scene.style.getPropertyValue("--cloud-fallback-gradient")).toContain("linear-gradient");
   });
 });

@@ -1,15 +1,16 @@
 import { useEffect, useState } from "react";
-import { resolveTheme } from "@/motion/motionDirector";
+import { hasCustomThemeSchedule, resolveTheme } from "@/motion/motionDirector";
 import { useDisplayPreferences, useVivicState } from "@/state/canvasStore";
 
-/** Light/dark actually shown now: "auto" follows the local day schedule, re-evaluated on minute boundaries. */
+/** Light/dark actually shown now: "auto" stays light all day unless a custom dayStart/dayEnd schedule is configured. */
 export const useResolvedTheme = (): "light" | "dark" => {
   const theme = useVivicState((s) => s.ambient.theme);
   const preferences = useDisplayPreferences();
+  const scheduled = theme === "auto" && hasCustomThemeSchedule(preferences);
   const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
-    if (theme !== "auto") return;
+    if (!scheduled) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const update = () => {
       if (timer !== undefined) clearTimeout(timer);
@@ -27,6 +28,6 @@ export const useResolvedTheme = (): "light" | "dark" => {
       document.removeEventListener("visibilitychange", update);
       window.removeEventListener("pageshow", update);
     };
-  }, [theme]);
+  }, [scheduled]);
   return resolveTheme(theme, now, preferences);
 };
