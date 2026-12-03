@@ -766,12 +766,14 @@ export class RealtimeSession {
       throw err;
     }
     if (run.announcing) {
-      // A silent draft can suppress fresh announcements, but cannot finish a known partial playback.
-      if (silent) { run.alreadyAnnounced = true; toolCalls = []; }
-      const parts = this.announcementSegments(run, silent ? '' : fullText, silent || textTruncated || toolCalls.length > 0);
-      if (parts.length) silent = false;
-      segmentQueue.push(...parts);
-      fullText = parts.join('');
+      if (silent) {
+        run.alreadyAnnounced = true;
+        toolCalls = [];
+      } else {
+        const parts = this.announcementSegments(run, fullText, textTruncated || toolCalls.length > 0);
+        segmentQueue.push(...parts);
+        fullText = parts.join('');
+      }
     } else if (!silent && fed < fullText.length) for (const s of chunker.push(fullText.slice(fed))) { const t = speakable(s); if (t) { segmentQueue.push(t); emitted += t; } }
     if (!run.announcing && !silent && textTruncated && !toolCalls.length) {
       // Hit the length limit mid-sentence: drop the unfinished tail and offer to continue.
@@ -941,7 +943,7 @@ export class RealtimeSession {
     run.stoppedAtMs = exact;
     if (run === this.current) return; // the phone stopped locally; ASR may still be producing the partial
     const heard = this.heardText(run, exact);
-    this.updateAnnouncementProgress(run, exact, true);
+    this.updateAnnouncementProgress(run, exact, 'interrupted');
     if (run.announcing) this.scheduleDrain(300);
     const own = run.historyIndex !== undefined ? this.history[run.historyIndex] : undefined;
     if (own?.role === 'assistant') own.content = (heard || '……') + '（被用户打断）';
@@ -960,13 +962,14 @@ export class RealtimeSession {
     if (status === 'completed' && run.stoppedAtMs !== undefined && run.stoppedAtMs < run.sentMs) {
       return this.interrupt(run, 'playback_stopped');
     }
-    if (status === 'aborted') this.updateAnnouncementProgress(run, 0, true);
+    if (status === 'aborted' && run.audioStarted) this.updateAnnouncementProgress(run, 0, 'interrupted');
     if (status === 'completed' && run.announcing) {
       this.updateAnnouncementProgress(run, run.sentMs);
       for (const id of run.announcing) {
         const d = this.delegations.get(id)!;
-        if (run.alreadyAnnounced && !run.resultAudio?.has(id)) d.announce = 'done'; // answered in the meantime
-        else if (d.announce === 'pending' && !d.announceSeparately) this.announcementFailed(d);
+        if (run.alreadyAnnounced && !run.resultAudio?.has(id)) {
+          d.announce = 'done'; d.replay = undefined; d.announceSeparately = false; d.announceFailures = 0; // answered, corrected, or declined
+        } else if (d.announce === 'pending' && !d.announceSeparately) this.announcementFailed(d);
       }
     }
     run.phase = 'done';
@@ -982,7 +985,7 @@ export class RealtimeSession {
     run.abort.abort();
     const played = this.playedMs(run);
     const heard = this.heardText(run, played);
-    this.updateAnnouncementProgress(run, played, true);
+    this.updateAnnouncementProgress(run, played, 'failed');
     if (run.audioStarted) {
       this.emit('response.audio.stop', { run_id: run.id, turn_id: run.turnId, reason: 'upstream_error' });
       this.emit('response.interrupted', { run_id: run.id, turn_id: run.turnId, text: heard, reason: 'upstream_error' });
@@ -1031,7 +1034,7 @@ export class RealtimeSession {
     }
     const played = this.playedMs(run);
     const heard = this.heardText(run, played);
-    this.updateAnnouncementProgress(run, played, true);
+    this.updateAnnouncementProgress(run, played, 'interrupted');
     run.abort.abort();
     this.emit('response.audio.stop', { run_id: run.id, turn_id: run.turnId, reason });
     this.emit('response.interrupted', { run_id: run.id, turn_id: run.turnId, text: heard, reason });
@@ -1050,6 +1053,12 @@ export class RealtimeSession {
     if (run.audioStarted) return this.interrupt(run, reason);
     run.abort.abort();
     // A run that already handed out tool calls keeps its assistant message; one that said nothing leaves no trace.
+    const own = run.historyIndex !== undefined ? this.history[run.historyIndex] : undefined;
+    if (own?.role === 'assistant' && !own.tool_calls) {
+      this.history.splice(run.historyIndex!, 1);
+      if (this.lastInterrupted?.historyIndex !== undefined && this.lastInterrupted.historyIndex > run.historyIndex!) this.lastInterrupted.historyIndex--;
+      run.historyIndex = undefined;
+    }
     this.finishRun(run, 'aborted');
   }
 
@@ -1095,14 +1104,17 @@ export class RealtimeSession {
   }
 
   private announcementSegments(run: Run, draft: string, partialDraft: boolean) {
+    if (run.alreadyAnnounced) return [];
     const ids = run.announcing!;
     const tasks = ids.map(id => this.delegations.get(id)!);
     const parts = announcementParts(draft, tasks.map(d => d.result ?? ''), partialDraft);
     const replays = tasks.map(d => d.replay?.mode === run.announceMode ? d.replay : undefined);
     const replaying = replays.some(Boolean);
-    // An incomplete result already has a full script, even if the new draft omits its marker.
-    for (const [index, replay] of replays.entries()) {
-      if (replay && !parts.some(p => p.index === index)) parts.push({ index, text: replay.text });
+    // An incomplete result already has a full script if a non-silent draft produced no attributable parts.
+    if (!parts.length) {
+      for (const [index, replay] of replays.entries()) {
+        if (replay) parts.push({ index, text: replay.text });
+      }
     }
     const segments: string[] = [];
     run.resultAudio = new Map();
@@ -1126,7 +1138,7 @@ export class RealtimeSession {
     return segments;
   }
 
-  private updateAnnouncementProgress(run: Run, playedMs: number, countNoProgress = false) {
+  private updateAnnouncementProgress(run: Run, playedMs: number, outcome: 'completed' | 'interrupted' | 'failed' = 'completed') {
     if (!run.announcing) return;
     // Compare at PCM sample precision; chunk and segment sums can be fractional milliseconds.
     const playedSamples = Math.round(playedMs * run.rate / 1000);
@@ -1144,7 +1156,7 @@ export class RealtimeSession {
       if (body) {
         const end = boundaries[body.end];
         if (end !== undefined && playedSamples >= end) {
-          d.announce = 'done'; d.replay = undefined; d.announceFailures = 0;
+          d.announce = 'done'; d.replay = undefined; d.announceSeparately = false; d.announceFailures = 0;
           continue;
         }
         const start = boundaries[body.start];
@@ -1152,9 +1164,18 @@ export class RealtimeSession {
         d.announce = 'pending';
         d.replay = { text: body.text, mode: run.announceMode, maxPlayedMs: Math.max(body.priorPlayedMs, playedMsInBody) };
         if (playedMsInBody > body.priorPlayedMs) { d.announceFailures = 0; continue; }
+        // Only count an interruption against an item once its own body has started playing.
+        const started = start !== undefined && (playedSamples > start || (start === 0 && run.audioStarted));
+        if (outcome === 'interrupted') {
+          // A later stop receipt revises this attempt, including rolling back an overestimated failure.
+          if (started) this.announcementFailed(d, d.announceRun.failuresAtStart);
+          else d.announceFailures = d.announceRun.failuresAtStart;
+        } else if (outcome === 'failed') {
+          this.announcementFailed(d, d.announceRun.failuresAtStart);
+        }
+      } else if (outcome === 'failed' && (!run.resultAudio || !d.announceSeparately)) {
+        this.announcementFailed(d, d.announceRun.failuresAtStart);
       }
-      // A later stop receipt revises this attempt, including its failure count.
-      if (countNoProgress) this.announcementFailed(d, d.announceRun.failuresAtStart);
     }
   }
 
@@ -1162,10 +1183,14 @@ export class RealtimeSession {
   private announceNote(run: Run) {
     const describe = (ids: string[]) => ids.map(id => `「${[...this.delegations.get(id)!.objective].slice(0, 60).join('')}」`).join('、');
     if (run.announcing?.length) {
-      const tasks = run.announcing.map((id, i) => `${i + 1}=${describe([id])}（工具调用 ${this.delegations.get(id)!.callId}）`).join('、');
+      const tasks = run.announcing.map((id, i) => {
+        const d = this.delegations.get(id)!;
+        const partial = d.replay?.maxPlayedMs ? '，上次只播了一部分' : '';
+        return `${i + 1}=${describe([id])}（工具调用 ${d.callId}${partial}）`;
+      }).join('、');
       const what = run.announceMode === 'ask' ? '每项只说哪个任务好了并问要不要听，不透露内容'
         : '每项只说一两句关键结论，成功或失败见对应的工具消息';
-      return `后台任务${tasks}有结果了。现在主动告诉用户，只播报列出的任务。${what}。每项的前提、否定条件和结论放在同一对编号标记内，例如 [[1]]第一项完整正文。[[/]]。开场过渡和结尾追问放在标记外。未完整播出的结果要从该条开头重报。如果对话里已经把这些结果全部告诉过用户，只输出 ${SILENT}。`;
+      return `后台任务${tasks}有结果了。现在主动告诉用户，只播报列出的任务。${what}。每项的前提、否定条件和结论放在同一对编号标记内，例如 [[1]]第一项完整正文。[[/]]。开场过渡和结尾追问放在标记外。如果某条结果上次用户只听到一部分，除非用户已经得到答案、内容已被更正或用户明确说不用再报，否则要从头完整重说，不要接着上次往下说；如果这些结果都已告诉过用户、已被更正或用户明确说不用再报，只输出 ${SILENT}。`;
     }
     const waiting = this.pendingAnnouncements();
     if (waiting.length && this.announceMode !== 'off') {

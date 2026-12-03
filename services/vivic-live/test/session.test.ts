@@ -330,7 +330,7 @@ for (const scenario of [
   { name: 'stopping just after 别再 also replays the preceding sentence of that result',
     count: 1, wholeChunks: 2, partialMs: 25, retryIndex: 0, speech: '款项仍在核查。别再给这家店转账。', heardPrefix: '款项仍在核查。别再' },
   { name: 'stopping at a newline before an action replays its governing condition',
-    count: 1, wholeChunks: 2, partialMs: 0, retryIndex: 0, silentRetry: true,
+    count: 1, wholeChunks: 2, partialMs: 0, retryIndex: 0,
     speech: '核对完成前请勿执行以下操作\n向这家商户转账或发验证码', heardPrefix: '核对完成前请勿执行以下操作' },
   { name: 'stopping at the dot in ABC Inc. replays the whole transfer warning',
     count: 1, wholeChunks: 1, partialMs: 77, retryIndex: 0, speech: '请不要向 ABC Inc. 转账。', heardPrefix: '请不要向 ABC Inc.' },
@@ -357,7 +357,6 @@ for (const scenario of [
         if (b.messages.at(-1).role === 'system' && note.includes('现在主动')) {
           const pending = tasks.filter(task => note.includes(task.objective));
           announcements.push(pending.map(task => task.objective));
-          if (announcements.length > 1 && scenario.silentRetry) return llmText('[[SILENT]]');
           // The model may try to continue from the interruption; replay must use the original full body.
           return llmText(intro + pending.map((task, i) => `[[${i + 1}]]${announcements.length === 1 ? task.speech : '接着上次说。'}[[/]]`).join('') + closing);
         }
@@ -449,6 +448,174 @@ test('three interruptions without new playback progress stop whole-result retrie
   h.asr.say('刚才查到什么了', true);
   const replies = await h.waitFor('output.transcript.done', 8);
   assert.equal(replies[7].data.text, last);
+});
+
+test('repeatedly interrupting the first result in a batch still announces the second result', async t => {
+  const tasks = [
+    { objective: '查天气', result: '明天有雨。', speech: '明天上海有雨。' },
+    { objective: '查车次', result: '九点发车。', speech: '动车九点发车。' },
+  ];
+  const announced: string[][] = [];
+  const h = harness({
+    ttsChunks: 1,
+    llm: b => {
+      const note = b.messages.at(-1).content;
+      if (b.messages.at(-1).role === 'system' && note.includes('现在主动')) {
+        const pending = tasks.filter(task => note.includes(task.objective));
+        announced.push(pending.map(task => task.objective));
+        return llmText(pending.map((task, i) => `[[${i + 1}]]${task.speech}[[/]]`).join(''));
+      }
+      const tool_calls = tasks.map((task, index) => ({ index, id: 'call_' + index,
+        function: { name: 'delegate_task', arguments: JSON.stringify({ objective: task.objective }) } }));
+      return [`data: ${JSON.stringify({ choices: [{ delta: { tool_calls }, finish_reason: 'tool_calls' }] })}\n\n`, 'data: [DONE]\n\n'];
+    },
+  });
+  t.after(() => h.session.close());
+  h.asr.say('帮我查天气和车次', true);
+  const [ack] = await h.waitFor('response.audio.done');
+  const created = h.find('session.delegation.created');
+  for (const [i, task] of tasks.entries()) {
+    h.send({ action: 'session.commentary.append', delegation_id: created[i].data.delegation.id, status: 'completed', content: task.result });
+  }
+  h.send({ action: 'playback.completed', ...ack.data });
+
+  // Attempt 1 makes 50 ms of progress on the first result; attempts 2-4 make none and abandon it.
+  // None of them ever reach the second result.
+  for (let i = 0; i < 4; i++) {
+    const audio = (await h.waitFor('response.audio.done', i + 2))[i + 1].data;
+    assert.deepEqual(announced[i], ['查天气', '查车次']);
+    h.asr.say('停一下', false);
+    h.send({ action: 'playback.stopped', ...audio, played_audio_ms: i === 0 ? 50 : 0 });
+  }
+
+  const finalAudio = (await h.waitFor('response.audio.done', 6))[5].data;
+  assert.deepEqual(announced[4], ['查车次']);
+  assert.equal(h.find('output.transcript.done')[5].data.text, tasks[1].speech);
+  h.send({ action: 'playback.completed', ...finalAudio });
+  await sleep(1600);
+  assert.equal(announced.length, 5);
+});
+
+test('interrupting an announcement before audio starts does not exhaust retries', async t => {
+  const speech = '明天上海晴。';
+  let announceAttempts = 0;
+  const h = harness({
+    ttsChunks: 1,
+    ttsDelayMs: 250,
+    llm: b => {
+      const note = b.messages.at(-1).content;
+      if (b.messages.at(-1).role === 'system' && note.includes('现在主动')) {
+        announceAttempts++;
+        return llmText(`[[1]]${speech}[[/]]`);
+      }
+      return llmTool('weather', 'delegate_task', '{"objective":"查天气"}');
+    },
+  });
+  t.after(() => h.session.close());
+  h.asr.say('帮我查一下天气', true);
+  const [ack] = await h.waitFor('response.audio.done');
+  const id = h.find('session.delegation.created')[0].data.delegation.id;
+  h.send({ action: 'session.commentary.append', delegation_id: id, status: 'completed', content: speech });
+  h.send({ action: 'playback.completed', ...ack.data });
+
+  // Interrupt 4 times while TTS has not produced any audio yet.
+  for (let i = 0; i < 4; i++) {
+    const deadline = Date.now() + 3000;
+    while (announceAttempts < i + 1 && Date.now() < deadline) await sleep(10);
+    assert.equal(announceAttempts, i + 1);
+    h.asr.say('等一下', false);
+    const ended = await h.waitFor('response.ended', i + 2);
+    assert.equal(ended[i + 1].data.status, 'aborted');
+    assert.equal(h.find('response.audio.started').length, 1);
+  }
+
+  const delivered = (await h.waitFor('response.audio.done', 2))[1].data;
+  assert.equal(announceAttempts, 5);
+  assert.equal(h.find('output.transcript.done')[1].data.text, speech);
+  assert.ok(!h.requests.at(-1).messages.some((m: any) => m.role === 'assistant' && m.content === speech));
+  h.send({ action: 'playback.completed', ...delivered });
+  assert.equal(h.find('response.ended').at(-1).data.status, 'completed');
+});
+
+test('returning [[SILENT]] after a partial announcement suppresses replay permanently', async t => {
+  const oldResult = '可以给这家商户转账。';
+  let announceCalls = 0;
+  let retryNote = '';
+  const h = harness({
+    ttsChunks: 1,
+    llm: b => {
+      const note = b.messages.at(-1).content;
+      if (b.messages.at(-1).role === 'system' && note.includes('现在主动')) {
+        announceCalls++;
+        if (announceCalls === 1) return llmText(`[[1]]${oldResult}[[/]]`);
+        retryNote = note;
+        return llmText('[[SILENT]]');
+      }
+      if (b.messages.filter((m: any) => m.role === 'user').length > 1) return llmText('明白，请勿给这家商户转账。');
+      return llmTool('merchant', 'delegate_task', '{"objective":"核查商户"}');
+    },
+  });
+  t.after(() => h.session.close());
+  h.asr.say('帮我核查这家商户', true);
+  const [ack] = await h.waitFor('response.audio.done');
+  const id = h.find('session.delegation.created')[0].data.delegation.id;
+  h.send({ action: 'session.commentary.append', delegation_id: id, status: 'completed', content: oldResult });
+  h.send({ action: 'playback.completed', ...ack.data });
+
+  const first = (await h.waitFor('response.audio.done', 2))[1].data;
+  h.asr.say('停一下', false);
+  h.send({ action: 'playback.stopped', ...first, played_audio_ms: 50 });
+  h.asr.say('银行确认是诈骗，别播旧结果了', true);
+  const corrected = (await h.waitFor('response.audio.done', 3))[2].data;
+  assert.equal(h.find('output.transcript.done')[2].data.text, '明白，请勿给这家商户转账。');
+  h.send({ action: 'playback.completed', ...corrected });
+
+  // Next proactive turn chooses [[SILENT]]; the old result must not be forced back or retried.
+  const ended = await h.waitFor('response.ended', 3);
+  assert.equal(ended[2].data.status, 'completed');
+  assert.match(retryNote, /只播了一部分|只听到一部分/);
+  assert.match(retryNote, /\[\[SILENT\]\]/);
+  await sleep(1600);
+  assert.equal(announceCalls, 2);
+  assert.equal(h.find('response.audio.done').length, 3);
+  assert.equal(h.find('output.transcript.done').length, 3);
+});
+
+test('normal replay after partial playback still speaks the full result from the start', async t => {
+  const fullResult = '核查未通过，请勿给这家商户转账。';
+  let announceCalls = 0;
+  const h = harness({
+    ttsChunks: 1,
+    llm: b => {
+      const note = b.messages.at(-1).content;
+      if (b.messages.at(-1).role === 'system' && note.includes('现在主动')) {
+        announceCalls++;
+        // Even if the model tries to resume mid-sentence, replay must start from the beginning.
+        return llmText(announceCalls === 1 ? `[[1]]${fullResult}[[/]]` : '[[1]]给这家商户转账。[[/]]');
+      }
+      if (b.messages.filter((m: any) => m.role === 'user').length > 1) return llmText('好的，没事。');
+      return llmTool('merchant', 'delegate_task', '{"objective":"核查商户"}');
+    },
+  });
+  t.after(() => h.session.close());
+  h.asr.say('帮我核查这家商户', true);
+  const [ack] = await h.waitFor('response.audio.done');
+  const id = h.find('session.delegation.created')[0].data.delegation.id;
+  h.send({ action: 'session.commentary.append', delegation_id: id, status: 'completed', content: fullResult });
+  h.send({ action: 'playback.completed', ...ack.data });
+
+  const first = (await h.waitFor('response.audio.done', 2))[1].data;
+  h.asr.say('停一下', false);
+  h.send({ action: 'playback.stopped', ...first, played_audio_ms: 50 });
+  h.asr.say('刚才外面太吵了', true);
+  const userReply = (await h.waitFor('response.audio.done', 3))[2].data;
+  h.send({ action: 'playback.completed', ...userReply });
+
+  const replay = (await h.waitFor('response.audio.done', 4))[3].data;
+  assert.equal(h.find('output.transcript.done')[3].data.text, fullResult);
+  h.send({ action: 'playback.completed', ...replay });
+  await sleep(1600);
+  assert.equal(announceCalls, 2);
 });
 
 test('ask-mode announcements hide and reject show_card until the user asks for the result', async t => {
