@@ -226,7 +226,7 @@ it("preserves multiline detail lines and escapes literal checkbox markers so rec
   });
 
   const md = cardMarkdown(displayProps);
-  expect(md).toContain("  - \\[ ]\n    回单编号：RC-2026-01");
+  expect(md).toContain("  - \\[ \\]\n    回单编号：RC-2026-01");
   const reparsed = parsePanelSource(md, true, true) as { items: { text: string; done: boolean }[] };
   expect(reparsed.items).toHaveLength(2);
   expect(reparsed.items[0].done).toBe(true);
@@ -236,4 +236,94 @@ it("preserves multiline detail lines and escapes literal checkbox markers so rec
   expect(reparsed.items[1].done).toBe(false);
   expect(reparsed.items[1].text).toContain("专线宽带 · ¥450 · 待付款");
   expect(reparsed.items[1].text).toContain("[ ]\n回单编号：待回传");
+});
+
+it("escapes link definitions and GFM tables inside detail lines so TodoCard refresh retains receipt URLs and amounts", async () => {
+  const { openCards } = await import("../../../../../../plugins/space/lib/cards.js");
+  const { createPanelRefresh } = await import("../../../../../../plugins/space/lib/refresh.js");
+
+  const displayProps = CoreCardSchema.shape.displayProps.parse({
+    title: "十二月付款待办",
+    kind: "pinned",
+    blocks: [
+      {
+        type: "list",
+        items: [
+          {
+            id: "rent",
+            title: "工位租金",
+            value: "¥3,000",
+            tag: "已付款",
+            done: true,
+            lines: [
+              "付款成功\n\n[电子回单]: https://example.com/receipts/RC-2026-01",
+              "| 收款方 |\n| --- |\n| 科技园物业 | ¥3,000 |",
+              "C:\\[备用回单]: https://example.com/receipts/RC-2026-02",
+            ],
+          },
+          {
+            id: "net",
+            title: "专线宽带",
+            value: "¥450",
+            tag: "待付款",
+            done: false,
+          },
+        ],
+      },
+    ],
+  });
+
+  const md = cardMarkdown(displayProps);
+  const kv = new Map<string, unknown>();
+  const store = {
+    async entries() { return [...kv].map(([key, value]) => ({ key, value })); },
+    async register(k: string, v: unknown) { kv.set(k, v); },
+  };
+  let clock = 1_700_000_000_000;
+  const panelHost = {
+    async defaultAgentId() { return "main"; },
+    async validateMemoryFile() {},
+    async readSource() { return { bytes: new TextEncoder().encode(md), contentType: "text/markdown" }; },
+    async renderPanel() { throw new Error("should not invoke model for checklist markdown"); },
+  };
+  const cards = await openCards(store, () => {}, () => (clock += 1000), panelHost, { warn() {}, error() {} });
+  const created = await cards.write("create", {
+    kind: "pinned",
+    title: "十二月付款待办",
+    type: "TodoCard",
+    data: {
+      record: {
+        displayProps: {
+          items: [{ id: "rent", text: "旧工位租金", done: false }],
+        },
+      },
+    },
+    refresh: {
+      rhythm: "daily",
+      at: "09:00",
+      timezone: "Asia/Shanghai",
+      source: { type: "memory_file", ref: "memory/bills.md" },
+      use: "同步待办",
+    },
+  }, { app: "web", agentId: "main", assertCurrent: () => true });
+
+  const refresh = createPanelRefresh(cards, panelHost, () => (clock += 1000));
+  try {
+    const res = await refresh.refreshNow(created.id);
+    expect(res.refreshStatus).toBe("ok");
+    expect(res.updated).toBe(true);
+    const stored = kv.get(created.id) as {
+      data: { record: { displayProps: { items: { text: string; done: boolean }[] } } };
+    };
+    const items = stored.data.record.displayProps.items;
+    expect(items).toHaveLength(2);
+    expect(items[0].done).toBe(true);
+    expect(items[0].text).toContain("[电子回单]: https://example.com/receipts/RC-2026-01");
+    expect(items[0].text).toContain("| 科技园物业 | ¥3,000 |");
+    expect(items[0].text).toContain("C:\\[备用回单]: https://example.com/receipts/RC-2026-02");
+    expect(items[1].done).toBe(false);
+    expect(items[1].text).toContain("专线宽带 · ¥450 · 待付款");
+  } finally {
+    refresh.stop();
+  }
 });

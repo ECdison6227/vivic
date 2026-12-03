@@ -21,12 +21,21 @@ function mindLines(node: MindNode, depth = 0): string[] {
 
 function escapeListLine(raw: string): string {
   let text = raw.trimStart();
-  text = text.replace(/^\[([ xX])\](?=\s|$)/, "\\[$1]");
-  text = text.replace(/^([-*+]|#{1,6}|>)/, "\\$1");
+  text = text.replace(/\\/g, "\\\\");
+  text = text.replace(/[[\]|`]/g, "\\$&");
+  text = text.replace(/<(?=[!/?A-Za-z])/g, "\\<");
+  text = text.replace(/&(?=[#A-Za-z0-9]+;)/g, "\\&");
+  text = text.replace(/^([-*+#>=_~])/, "\\$1");
   text = text.replace(/^(\d+)([.)])/, "$1\\$2");
-  text = text.replace(/^([=-]{2,}\s*)$/, "\\$1");
-  text = text.replace(/^([`~]{3,})/, "\\$1");
   return text;
+}
+
+function escapeLinkLabel(raw: string): string {
+  return raw
+    .replace(/\r?\n/g, " ")
+    .replace(/\\/g, "\\\\")
+    .replace(/[[\]|`]/g, "\\$&")
+    .replace(/<(?=[!/?A-Za-z])/g, "\\<");
 }
 
 function formatIndentedLines(text: string, firstPrefix: string, contIndent: string): string {
@@ -34,6 +43,7 @@ function formatIndentedLines(text: string, firstPrefix: string, contIndent: stri
     .replace(/\r\n?/g, "\n")
     .replace(/^(?:[ \t]*\n)+|(?:\n[ \t]*)+$/g, "")
     .replace(/\n(?:[ \t]*\n)+/g, "\n\n");
+  if (!cleaned) return "";
   return cleaned.split("\n").map((part, idx) => {
     if (!part.trim() && idx > 0) return "";
     return (idx === 0 ? firstPrefix : contIndent) + escapeListLine(part);
@@ -65,13 +75,21 @@ export function cardMarkdown({ title, blocks }: CoreCard["displayProps"]) {
           const prefix = block.ordered ? `${index + 1}. ` : "- ";
           const check = typeof item.done === "boolean" ? (item.done ? "[x] " : "[ ] ") : "";
           const subIndent = " ".repeat(prefix.length);
-          const head = item.url ? `[${item.title.replace(/([[\]])/g, "\\$1")}](<${item.url}>)` : item.title;
-          const mainBody = line(head, item.value, item.day, item.tag, item.note, formatDeadline(item.date));
-          const main = formatIndentedLines(mainBody, prefix + check, subIndent);
+          let main: string;
+          if (item.url) {
+            const linkHead = `[${escapeLinkLabel(item.title)}](<${item.url}>)`;
+            const rest = line(item.value, item.day, item.tag, item.note, formatDeadline(item.date));
+            main = rest
+              ? `${prefix}${check}${linkHead} · ${formatIndentedLines(rest, "", subIndent)}`
+              : `${prefix}${check}${linkHead}`;
+          } else {
+            const mainBody = line(item.title, item.value, item.day, item.tag, item.note, formatDeadline(item.date));
+            main = formatIndentedLines(mainBody, prefix + check, subIndent);
+          }
           if (!item.lines?.length) return main;
           return [
             main,
-            ...item.lines.map(sub => formatIndentedLines(sub, `${subIndent}- `, subIndent + "  ")),
+            ...item.lines.map(sub => formatIndentedLines(sub, `${subIndent}- `, subIndent + "  ")).filter(Boolean),
           ].join("\n");
         }).join("\n")];
       }
