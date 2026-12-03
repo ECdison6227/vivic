@@ -46,8 +46,8 @@ export function cardMarkdown({ title, blocks }: CoreCard["displayProps"]) {
           const head = item.url ? `[${item.title.replace(/([[\]])/g, "\\$1")}](<${item.url}>)` : item.title;
           const main = prefix + check + line(head, item.value, item.day, item.tag, item.note, formatDeadline(item.date));
           if (!item.lines?.length) return main;
-          const subIndent = block.ordered ? "   " : "  ";
-          return [main, ...item.lines.map(sub => `${subIndent}- ${sub}`)].join("\n");
+          const subIndent = " ".repeat(prefix.length);
+          return [main, ...item.lines.map(sub => `${subIndent}- ${sub.replace(/\r?\n/g, " ")}`)].join("\n");
         }).join("\n")];
       }
       case "stages":

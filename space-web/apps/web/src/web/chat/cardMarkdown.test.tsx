@@ -153,3 +153,44 @@ it("downloads complete payment checklist markdown through CardReader", async () 
     vi.unstubAllGlobals();
   }
 });
+
+it("indents ordered checklist detail lines by marker width so items 10–12 round-trip through todo-markdown", async () => {
+  const { parsePanelSource } = await import("../../../../../../plugins/space/lib/todo-markdown.js");
+  const displayProps = CoreCardSchema.shape.displayProps.parse({
+    title: "年度十二笔对公账单",
+    kind: "pinned",
+    blocks: [
+      {
+        type: "list",
+        title: "逐月付款核销",
+        ordered: true,
+        items: Array.from({ length: 12 }, (_, idx) => {
+          const month = idx + 1;
+          const no = String(month).padStart(2, "0");
+          return {
+            id: `bill-${no}`,
+            title: `${month}月园区电费`,
+            value: `¥${1000 + month * 10}`,
+            done: month <= 10,
+            lines: [`回单编号：RC-2026-${no}`],
+          };
+        }),
+      },
+    ],
+  });
+
+  const md = cardMarkdown(displayProps);
+  expect(md).toContain("9. [x] 9月园区电费 · ¥1090\n   - 回单编号：RC-2026-09");
+  expect(md).toContain("10. [x] 10月园区电费 · ¥1100\n    - 回单编号：RC-2026-10");
+  expect(md).toContain("12. [ ] 12月园区电费 · ¥1120\n    - 回单编号：RC-2026-12");
+
+  const reparsed = parsePanelSource(md, true, true) as { items: { text: string; done: boolean }[] };
+  expect(reparsed.items).toHaveLength(12);
+  reparsed.items.forEach((entry, idx) => {
+    const month = idx + 1;
+    const no = String(month).padStart(2, "0");
+    expect(entry.done).toBe(month <= 10);
+    expect(entry.text).toContain(`${month}月园区电费`);
+    expect(entry.text).toContain(`回单编号：RC-2026-${no}`);
+  });
+});
