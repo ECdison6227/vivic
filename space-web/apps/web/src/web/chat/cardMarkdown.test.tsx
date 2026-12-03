@@ -264,6 +264,8 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
               "电子回单：[打开原件](https://example.com/receipts/RC-2026-01)",
               "本地归档：C:\\_archive\\receipts",
               "开头分隔符 `\n结尾分隔符 `",
+              "内网回单：http://nas:5000/invoices/receipt_2026.pdf",
+              "围栏标记 ``` 行内标记 `",
             ],
           },
           {
@@ -333,6 +335,8 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
     expect(items[0].text).toContain("电子回单：[打开原件](https://example.com/receipts/RC-2026-01)");
     expect(items[0].text).toContain("本地归档：C:\\_archive\\receipts");
     expect(items[0].text).toContain("开头分隔符 `\n结尾分隔符 `");
+    expect(items[0].text).toContain("内网回单：http://nas:5000/invoices/receipt_2026.pdf");
+    expect(items[0].text).toContain("围栏标记 ``` 行内标记 `");
     expect(items[1].done).toBe(false);
     expect(items[1].text).toContain("专线宽带 · ¥450 · 待付款");
   } finally {

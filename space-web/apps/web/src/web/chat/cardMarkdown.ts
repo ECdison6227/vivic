@@ -19,7 +19,7 @@ function mindLines(node: MindNode, depth = 0): string[] {
   return [`${indent}- ${node.label}`, ...(node.children?.flatMap(child => mindLines(child, depth + 1)) ?? [])];
 }
 
-const URL_HEAD_RE = /^https?:\/\/(?:[a-zA-Z0-9-]+\.)+[a-zA-Z0-9-]+[^\s<]*/i;
+const MARKED_URL_RE = /^(?:mailto:[A-Za-z0-9._+-]+@[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+(?![\w-])|xmpp:[A-Za-z0-9._+-]+@[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+(?![\w-])(?:\/[A-Za-z0-9@.]+)?)|^((?:https?|ftp):\/\/|www\.)(?:[a-zA-Z0-9-]+\.?)+[^\s<]*|^[A-Za-z0-9._+-]+(@)[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+(?![\w-])/i;
 const URL_BACKPEDAL_RE = /(?:[^?!.,:;*_'"~()&]+|\([^)]*\)|&(?![a-zA-Z0-9]+;$)|[?!.,:;*_'"~)]+(?!$))+/;
 
 function escapePlainSegment(segment: string, atLineStart: boolean): string {
@@ -29,7 +29,12 @@ function escapePlainSegment(segment: string, atLineStart: boolean): string {
     .replace(/`/g, "\\`")
     .replace(/[*_~|]/g, "\\$&")
     .replace(/</g, "\\<")
-    .replace(/&(?=#?[A-Za-z0-9]+;)/g, "\\&");
+    .replace(/&(?=#?[A-Za-z0-9]+;)/g, "\\&")
+    .replace(/((?:https?|ftp|mailto|xmpp)):|(www)\.|@/gi, (_, scheme?: string, www?: string) => {
+      if (scheme) return `${scheme}\\:`;
+      if (www) return `${www}\\.`;
+      return "\\@";
+    });
   if (atLineStart) {
     text = text.replace(/^([-+#>=])/, "\\$1");
     text = text.replace(/^(\d+)([.)])/, "$1\\$2");
@@ -37,14 +42,14 @@ function escapePlainSegment(segment: string, atLineStart: boolean): string {
   return text;
 }
 
-function matchPairedCodeSpan(str: string, index: number): string | null {
+function matchPairedCodeSpan(str: string, index: number): { span: string | null; skip: number } {
   let backslashes = 0;
   while (index - 1 - backslashes >= 0 && str[index - 1 - backslashes] === "\\") {
     backslashes++;
   }
-  if (backslashes % 2 === 1) return null;
   let openLen = 0;
   while (str[index + openLen] === "`") openLen++;
+  if (backslashes % 2 === 1) return { span: null, skip: openLen };
   let pos = index + openLen;
   while (pos < str.length) {
     if (str[pos] === "`") {
@@ -53,7 +58,7 @@ function matchPairedCodeSpan(str: string, index: number): string | null {
       if (closeLen === openLen) {
         const inner = str.slice(index + openLen, pos);
         if (inner.length > 0 && !(inner.startsWith(" ") && inner.endsWith(" ") && inner.trim().length > 0)) {
-          return str.slice(index, pos + closeLen);
+          return { span: str.slice(index, pos + closeLen), skip: openLen };
         }
       }
       pos += closeLen;
@@ -61,20 +66,43 @@ function matchPairedCodeSpan(str: string, index: number): string | null {
       pos++;
     }
   }
-  return null;
+  return { span: null, skip: openLen };
 }
 
-function matchAutolinkSpan(str: string, index: number): string | null {
-  const match = URL_HEAD_RE.exec(str.slice(index));
+function canStartMarkedUrl(str: string, index: number): boolean {
+  const rest = str.slice(index);
+  if (/^(?:https?|ftp):\/\/|^www\./i.test(rest)) return true;
+  if (/^(?:mailto|xmpp):/i.test(rest)) return index === 0 || !/[a-zA-Z0-9]/.test(str[index - 1]);
+  if (/^[A-Za-z0-9._+-]+@/.test(rest)) return index === 0 || !/[a-zA-Z0-9.!#$%&'*+/=?_`{|}~-]/.test(str[index - 1]);
+  return false;
+}
+
+function matchAutolinkSpan(str: string, index: number): { out: string; rawLen: number } | null {
+  if (!canStartMarkedUrl(str, index)) return null;
+  const match = MARKED_URL_RE.exec(str.slice(index));
   if (!match) return null;
-  const fullNonSpace = match[0];
-  let url = fullNonSpace;
+  const raw = match[0];
+  const nextChar = str[index + raw.length] ?? "";
+  if (match[2] === "@" || /^(?:mailto|xmpp):/i.test(raw)) {
+    if (nextChar === "<" || /&#?[A-Za-z0-9]+;/.test(raw)) return null;
+    return { out: raw, rawLen: raw.length };
+  }
+  let url = raw;
   let prev: string;
   do {
     prev = url;
     url = URL_BACKPEDAL_RE.exec(url)?.[0] ?? "";
   } while (prev !== url);
-  return url ? fullNonSpace : null;
+  if (!url) return null;
+  const stripped = raw.slice(url.length);
+  const unsafeAsBareAutolink =
+    nextChar === "<" ||
+    /&#?[A-Za-z0-9]+;/.test(raw) ||
+    /[`[\\|]/.test(stripped) ||
+    /(\*\*|__|~~|\*|_|~).*\1/.test(stripped) ||
+    /\]\(/.test(raw);
+  if (unsafeAsBareAutolink) return null;
+  return { out: raw, rawLen: raw.length };
 }
 
 function escapeListLine(raw: string): string {
@@ -84,7 +112,7 @@ function escapeListLine(raw: string): string {
   let i = 0;
   while (i < trimmed.length) {
     if (trimmed[i] === "`") {
-      const span = matchPairedCodeSpan(trimmed, i);
+      const { span, skip } = matchPairedCodeSpan(trimmed, i);
       if (span) {
         if (i > plainStart) {
           result += escapePlainSegment(trimmed.slice(plainStart, i), plainStart === 0);
@@ -92,20 +120,20 @@ function escapeListLine(raw: string): string {
         result += span;
         i += span.length;
         plainStart = i;
-        continue;
+      } else {
+        i += skip;
       }
+      continue;
     }
-    if ((trimmed[i] === "h" || trimmed[i] === "H") && /^https?:\/\//i.test(trimmed.slice(i))) {
-      const span = matchAutolinkSpan(trimmed, i);
-      if (span) {
-        if (i > plainStart) {
-          result += escapePlainSegment(trimmed.slice(plainStart, i), plainStart === 0);
-        }
-        result += span;
-        i += span.length;
-        plainStart = i;
-        continue;
+    const urlHit = matchAutolinkSpan(trimmed, i);
+    if (urlHit) {
+      if (i > plainStart) {
+        result += escapePlainSegment(trimmed.slice(plainStart, i), plainStart === 0);
       }
+      result += urlHit.out;
+      i += urlHit.rawLen;
+      plainStart = i;
+      continue;
     }
     i++;
   }
