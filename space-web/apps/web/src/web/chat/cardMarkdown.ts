@@ -24,18 +24,18 @@ const PATH_BOUNDARY_BEFORE_RE = /[\s:：,，。;；!！?？、()（）[\]【】�
 const PATH_BOUNDARY_AFTER_RE = /^[\s,，。；！？、:：;；()（）[\]【】「」『』《》"'“”‘’<>·|`]/;
 const SCHEME_OR_WWW_START_RE = /^(?:(?:https?|ftp):\/\/|www\.[A-Za-z0-9-]|(?:mailto|xmpp):)/i;
 const EXPLICIT_PATH_START_RE = /^(?:[A-Za-z]:[/\\]|\\\\[A-Za-z0-9._-]+\\|~[/\\]|\.\.?[/\\]|\/(?=[A-Za-z0-9._~\u4e00-\u9fff`-]))/;
-const REVISION_SUFFIX_RE = /^(?:v|ver|rev|rc|r|part)\d+$/i;
-const CLI_OPTION_RE = /^(?:--?[A-Za-z0-9][\w-]*(?=[=\s]|$)|[A-Za-z_][\w]*=)/;
-const EXECUTABLE_DIR_RE = /^(?:s?bin|scripts|tools)$/i;
+const REVISION_SUFFIX_RE = /^(?:v|ver|rev|rc|r|part|pt|vol|no|nr|num|id|ref|ch|sec|fig|ed|co|inc|ltd|corp|st|mr|dr)\d*$/i;
+const CLI_OPTION_RE = /^(?:--[A-Za-z0-9][\w.-]*(?=[=\s，。；！？、;]|$)|-[A-Za-z0-9][\w.,:=+@/~\\-]*(?=[\s，。；！？、;]|$)|[A-Za-z_]\w*=)/;
+const EXECUTABLE_DIR_RE = /^(?:s?bin|libexec|scripts|tools)$/i;
 const CLAUSE_LEAD_RE = /[:：]|请|^(?:查询|运行|执行|使用|核对|然后)|(?:按|参照|参考|采用)$/;
 const INLINE_CODE_RE = /^(?:=|--?[A-Za-z]|(?:SELECT|WITH|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP)\b)/i;
-const URL_CONTINUATION_RE = /^(?:[&?][\w.%~-]+=|\.[A-Za-z][A-Za-z0-9]*|[/#])/;
+const URL_CONTINUATION_RE = /^(?:[&?][\w.%~-]+=|\.[A-Za-z][A-Za-z0-9]{0,7}(?=[&?#])|[/#])/;
 const PROSE_LEAD_VERB_RE = /^(?:run|use|call|exec|execute|open|edit|see|check|view|read|write|copy|move|pass|set|add|load|test|try|with|from|via|in|on|at|to|for|by|of|as|and|or)$/i;
 const PROSE_DIR_BREAK_WORD_RE = /^(?:into|onto|from|via|then|see|run|use|call|exec|execute|check|open|edit|view)$/i;
 const UNIT_NUM_SEG_RE = /^\d+(?:\.\d+)?(?:元|块|角|分|万|亿|%|度|吨|千克|克|米|千米|件|次|人|户|笔|份|套|台|个|天|日|周|月|季|年|小时|分钟|秒|[A-Za-z]{1,4})$/;
 const SINGLE_UNIT_WORD_RE = /^(?:[A-Za-z]|[人件次户笔份套台个天日周月季年])$/;
-const CELL_REF_SEG_RE = /^\$?[A-Z]{1,3}\$?[1-9]\d{0,4}$/;
-const CELL_RANGE_RE = /\b[A-Z]{1,3}\$?[1-9]\d{0,4}:\$?[A-Z]{1,3}\$?[1-9]\d{0,4}\b/i;
+const CELL_REF_SEG_RE = /^\$?([A-Z]{1,3})\$?([1-9]\d{0,6})$/;
+const CELL_RANGE_RE = /(?:^|[^A-Za-z0-9_])(\$?[A-Z]{1,3}\$?[1-9]\d{0,6}):(\$?[A-Z]{1,3}\$?[1-9]\d{0,6})\b/gi;
 const FORMULA_BOUNDARY_BEFORE_RE = /[\s:：,，。;；!！?？、(（\[【「『《"'“‘<·|]/;
 const PATH_CONTINUATION_RE = /^(?:[/\\]|\.[A-Za-z0-9])/;
 const NUMERIC_OPERAND_SEG_RE = /^\d+(?:\.\d+)?%?$/;
@@ -226,10 +226,22 @@ function isGroupedOperand(value: string): boolean {
   return false;
 }
 
+function isCellReference(text: string): boolean {
+  const cell = CELL_REF_SEG_RE.exec(text);
+  return !!cell && (cell[1].length < 3 || cell[1] <= "XFD") && Number(cell[2]) <= 1048576;
+}
+
+function hasCellRange(text: string): boolean {
+  for (const [, from, to] of text.matchAll(CELL_RANGE_RE)) {
+    if (isCellReference(from.toUpperCase()) && isCellReference(to.toUpperCase())) return true;
+  }
+  return false;
+}
+
 function isDivisionOperandSegment(clean: string): boolean {
   return (
     isGroupedOperand(clean) ||
-    CELL_REF_SEG_RE.test(clean) ||
+    isCellReference(clean) ||
     NUMERIC_OPERAND_SEG_RE.test(clean) ||
     UNIT_NUM_SEG_RE.test(clean) ||
     SINGLE_UNIT_WORD_RE.test(clean)
@@ -246,7 +258,7 @@ function formulaOperandEnd(text: string, start: number, line: LineIndex): number
   if (text[end] === "(") return line.groups.get(end)?.end ?? start;
   // A number must consume the whole operand, including in names such as "12Archive".
   if (/[A-Za-z_$]/.test(text[end] ?? "")) return start;
-  return CELL_REF_SEG_RE.test(atom) || NUMERIC_OPERAND_SEG_RE.test(atom) ? end : start;
+  return isCellReference(atom) || NUMERIC_OPERAND_SEG_RE.test(atom) ? end : start;
 }
 
 function spreadsheetFormulaEnd(text: string, start: number, line: LineIndex): number {
@@ -283,6 +295,28 @@ function computeFallbackUrlLen(trimmed: string, index: number, line: LineIndex):
   if (!SCHEME_OR_WWW_START_RE.test(trimmed.slice(index))) return 0;
   const { openChar, closePair } = line.enclosingAt(index);
   let depth = 0;
+  // Only probe when a span could start prose. Stop at the next clause or space
+  // (also inside a later code span), so successive probes do not rescan a long URL.
+  function hasContinuationAfter(start: number): boolean {
+    let nested = depth;
+    let p = start;
+    for (; p < trimmed.length && !/[\s，。；！？、]/.test(trimmed[p]); p++) {
+      const ch = trimmed[p];
+      if (ch === "`") {
+        const hit = line.codeAt(p);
+        if (hit.span && /\s/.test(hit.span)) return false;
+        p += (hit.span?.length ?? hit.skip) - 1;
+      } else if (ch === closePair) {
+        if (nested === 0) break;
+        nested--;
+      } else if (ch === openChar) {
+        nested++;
+      } else if (URL_CONTINUATION_RE.test(trimmed.slice(p))) {
+        return true;
+      }
+    }
+    return /\.[A-Za-z][A-Za-z0-9]{0,7}$/.test(trimmed.slice(Math.max(start, p - 9), p));
+  }
   let seenQuery = false;
   let seenEquals = false;
   let separator = -1;
@@ -299,16 +333,19 @@ function computeFallbackUrlLen(trimmed: string, index: number, line: LineIndex):
       const end = k + hit.span.length;
       const inner = hit.span.slice(hit.skip, -hit.skip);
       const boundary = strongSeparator >= 0 ? strongSeparator : separator;
-      const continuesUrl = URL_CONTINUATION_RE.test(trimmed.slice(end));
-      if (boundary >= 0 && boundary + 1 < k && !continuesUrl) {
+      let breakAt = /\s/.test(inner) ? k : -1;
+      if (boundary >= 0 && boundary + 1 < k) {
         const between = trimmed.slice(boundary + 1, k);
         if (strongSeparator >= 0 || CLAUSE_LEAD_RE.test(between) || INLINE_CODE_RE.test(inner) ||
             (!seenQuery && (end === trimmed.length || /^[\s，。；！？、)）\]】」』》”’"']/.test(trimmed[end])))) {
-          return boundary - index;
+          breakAt = boundary;
         }
       }
-      // An ordinary code span containing spaces can't belong to a bare URL.
-      if (!continuesUrl && /\s/.test(inner)) return k - index;
+      if (breakAt >= 0 && !hasContinuationAfter(end)) {
+        // A confirmed prose introduction cannot start a bare filename across the next space.
+        if (breakAt === boundary) line.scannedBareStarts.fill(1, boundary + 1, k + 1);
+        return breakAt - index;
+      }
       k = end - 1;
       separator = strongSeparator = -1;
       continue;
@@ -354,7 +391,8 @@ function computeFallbackPathLen(trimmed: string, index: number, line: LineIndex)
     }
   }
 
-  const { closePair } = line.enclosingAt(index);
+  const { openChar, closePair } = line.enclosingAt(index);
+  const quotedPath = Boolean(openChar) && openChar === closePair;
   let hasSeenSep = false;
   let totalBackticks = 0;
   let hasPlainPathPart = false;
@@ -391,7 +429,7 @@ function computeFallbackPathLen(trimmed: string, index: number, line: LineIndex)
     if (!divisionPossible || operandPunctuation) return false;
     const operand = operandText(end);
     return (previousOperands && isDivisionOperandSegment(operand)) ||
-      (namedNumerator && firstTick === segStart && CELL_RANGE_RE.test(operand) && isGroupedOperand(operand)) ||
+      (namedNumerator && firstTick === segStart && hasCellRange(operand) && isGroupedOperand(operand)) ||
       (firstTick < 0 && !previousYear && NUMERIC_OPERAND_SEG_RE.test(operand) && !/^(?:19|20)\d{2}$/.test(operand));
   }
 
@@ -574,7 +612,7 @@ function computeFallbackPathLen(trimmed: string, index: number, line: LineIndex)
         const independentOption = (!afterArg || /[\s，。；！？、;]/.test(afterArg)) && CLI_OPTION_RE.test(nextArg);
         if (independentOption) {
           const commandName = (relativeRoot || underExecutableDir) && /^[a-z][\w-]*$/.test(curSeg);
-          if (line.commandArgs[index] || (spacesInSeg === 0 && (executableDir || commandName))) break;
+          if ((!quotedPath && line.commandArgs[index]) || (spacesInSeg === 0 && (executableDir || commandName))) break;
         }
         if (nextSlice[0] !== "`") {
           const wordMatch = /^[^\s/\\`.,，。；！？、:：;；()（）[\]【】]+/.exec(nextSlice);
