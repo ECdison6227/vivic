@@ -19,36 +19,98 @@ function mindLines(node: MindNode, depth = 0): string[] {
   return [`${indent}- ${node.label}`, ...(node.children?.flatMap(child => mindLines(child, depth + 1)) ?? [])];
 }
 
+const URL_HEAD_RE = /^https?:\/\/(?:[a-zA-Z0-9-]+\.)+[a-zA-Z0-9-]+[^\s<]*/i;
+const URL_BACKPEDAL_RE = /(?:[^?!.,:;*_'"~()&]+|\([^)]*\)|&(?![a-zA-Z0-9]+;$)|[?!.,:;*_'"~)]+(?!$))+/;
+
 function escapePlainSegment(segment: string, atLineStart: boolean): string {
-  let text = segment;
-  text = text.replace(/\|/g, "\\|");
-  text = text.replace(/<(?=[!/?A-Za-z])/g, "\\<");
+  let text = segment
+    .replace(/\\/g, "\\\\")
+    .replace(/\[/g, "\\[")
+    .replace(/`/g, "\\`")
+    .replace(/[*_~|]/g, "\\$&")
+    .replace(/</g, "\\<")
+    .replace(/&(?=#?[A-Za-z0-9]+;)/g, "\\&");
   if (atLineStart) {
-    text = text.replace(/^(\\*)\[([ xX])\](?=\s|$)/, (_, slashes: string, mark: string) => `${slashes.repeat(2)}\\[${mark}]`);
-    text = text.replace(/^(\\*)\[([^\]]+)\]:/, (_, slashes: string, label: string) => `${slashes.repeat(2)}\\[${label}]:`);
-    text = text.replace(/^(\\*)\[([^\]]*)$/, (_, slashes: string, rest: string) => `${slashes.repeat(2)}\\[${rest}`);
-    text = text.replace(/^([-*+#>=_~`])/, "\\$1");
+    text = text.replace(/^([-+#>=])/, "\\$1");
     text = text.replace(/^(\d+)([.)])/, "$1\\$2");
   }
   return text;
 }
 
+function matchPairedCodeSpan(str: string, index: number): string | null {
+  let backslashes = 0;
+  while (index - 1 - backslashes >= 0 && str[index - 1 - backslashes] === "\\") {
+    backslashes++;
+  }
+  if (backslashes % 2 === 1) return null;
+  let openLen = 0;
+  while (str[index + openLen] === "`") openLen++;
+  let pos = index + openLen;
+  while (pos < str.length) {
+    if (str[pos] === "`") {
+      let closeLen = 0;
+      while (str[pos + closeLen] === "`") closeLen++;
+      if (closeLen === openLen) {
+        const inner = str.slice(index + openLen, pos);
+        if (inner.length > 0 && !(inner.startsWith(" ") && inner.endsWith(" ") && inner.trim().length > 0)) {
+          return str.slice(index, pos + closeLen);
+        }
+      }
+      pos += closeLen;
+    } else {
+      pos++;
+    }
+  }
+  return null;
+}
+
+function matchAutolinkSpan(str: string, index: number): string | null {
+  const match = URL_HEAD_RE.exec(str.slice(index));
+  if (!match) return null;
+  const fullNonSpace = match[0];
+  let url = fullNonSpace;
+  let prev: string;
+  do {
+    prev = url;
+    url = URL_BACKPEDAL_RE.exec(url)?.[0] ?? "";
+  } while (prev !== url);
+  return url ? fullNonSpace : null;
+}
+
 function escapeListLine(raw: string): string {
   const trimmed = raw.trimStart();
-  const tokenPattern = /(`+)(?:[^`]|(?!\1)`)+?\1|https?:\/\/[^\s<>]+/g;
   let result = "";
-  let cursor = 0;
-  for (const match of trimmed.matchAll(tokenPattern)) {
-    const start = match.index ?? 0;
-    if (start > cursor) {
-      result += escapePlainSegment(trimmed.slice(cursor, start), cursor === 0);
+  let plainStart = 0;
+  let i = 0;
+  while (i < trimmed.length) {
+    if (trimmed[i] === "`") {
+      const span = matchPairedCodeSpan(trimmed, i);
+      if (span) {
+        if (i > plainStart) {
+          result += escapePlainSegment(trimmed.slice(plainStart, i), plainStart === 0);
+        }
+        result += span;
+        i += span.length;
+        plainStart = i;
+        continue;
+      }
     }
-    // If a paired backtick span starts at column 0 with 3+ backticks, indent/escape? Note inline ```foo``` on one line is a codespan in CommonMark, not a fence!
-    result += match[0];
-    cursor = start + match[0].length;
+    if ((trimmed[i] === "h" || trimmed[i] === "H") && /^https?:\/\//i.test(trimmed.slice(i))) {
+      const span = matchAutolinkSpan(trimmed, i);
+      if (span) {
+        if (i > plainStart) {
+          result += escapePlainSegment(trimmed.slice(plainStart, i), plainStart === 0);
+        }
+        result += span;
+        i += span.length;
+        plainStart = i;
+        continue;
+      }
+    }
+    i++;
   }
-  if (cursor < trimmed.length) {
-    result += escapePlainSegment(trimmed.slice(cursor), cursor === 0);
+  if (plainStart < trimmed.length) {
+    result += escapePlainSegment(trimmed.slice(plainStart), plainStart === 0);
   }
   return result;
 }
