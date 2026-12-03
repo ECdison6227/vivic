@@ -242,6 +242,99 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
   const { openCards } = await import("../../../../../../plugins/space/lib/cards.js");
   const { createPanelRefresh } = await import("../../../../../../plugins/space/lib/refresh.js");
 
+  // Each detail has an exact wire representation and an exact refreshed value.
+  const cases: { source: string; markdown: string; text: string }[] = [];
+  const url = "https://pay.example.com/receipt?id=123";
+  const escapedUrl = "https\\://pay.example.com/receipt?id=123";
+  for (const [source, markdown] of [
+    ["（详见 " + url + "）内部_归档_版", "（详见 " + escapedUrl + "）内部\\_归档\\_版"],
+    ["（详见 " + url + "）", "（详见 " + escapedUrl + "）"],
+    ["【" + url + "】*归档*", "【" + escapedUrl + "】\\*归档\\*"],
+    ["原件：" + url + " 内部_归档_版", "原件：" + url + " 内部\\_归档\\_版"],
+    ["原件：" + url, "原件：" + url],
+  ]) {
+    cases.push({ source, markdown, text: source });
+  }
+  for (const source of [
+    "参数：dir=v2/`12`/Archive", "附件：=v2/`12`/Archive", "附件：rc1/`12`",
+    "附件：dec12/`12`", "附件：dir=B2/`12`", "附件：dir=SUM(B2)/`12`",
+    "附件：=B2/`12`/Archive", "附件：=B2/`12`\\Archive", "附件：=B2/`12`.pdf",
+    "附件：=SUM(B2)/`12`/Archive", "附件：=B2/`12`/12Archive", "附件：receipts/`Archive(2026)`",
+    "附件：dir=(B2/`12`).pdf", "附件：=ROUND(B2*`12`,2).pdf",
+    "运行：python check.py dir=v2/`12`/Archive", "运行：python check.py --dir=rc1/`12`.pdf",
+  ]) {
+    cases.push({ source, markdown: source.replace(/[\\`*]/g, "\\$&"), text: source });
+  }
+  for (const source of ["核对（=B2/`12`）", "核对 =B2/`12`", "核对：=B2/`12`."]) {
+    cases.push({ source, markdown: source, text: source.replaceAll("`", "") });
+  }
+  const receipt = "原件：https://pay.example.com/receipt?";
+  const escapedReceipt = "原件：https\\://pay.example.com/receipt?";
+  for (const [separator, clause, plain] of [
+    ...[..."。；！？"].map(mark => [mark, "分摊按`=B2/C2`计算", "分摊按=B2/C2计算"]),
+    ["。", "参照`单据`核对", "参照单据核对"],
+    ["，", "分摊按`=B2/C2`计算", "分摊按=B2/C2计算"],
+    ["，", "查询``SELECT `order` FROM invoices``核对", "查询SELECT `order` FROM invoices核对"],
+    ["，", "请加`--dry-run`运行", "请加--dry-run运行"],
+    ["，", "字段：`amount`核对", "字段：amount核对"],
+    ["，", "请使用`amount`核对", "请使用amount核对"],
+    ["，", "注`--dry-run`运行", "注--dry-run运行"],
+  ]) {
+    const head = "id=123" + separator;
+    cases.push({ source: receipt + head + clause, markdown: escapedReceipt + head + clause, text: receipt + head + plain });
+  }
+  for (const query of [
+    "file=2026，批次`12`", "file=Dec2026，批次`12`", "batch=归档，批次`12`",
+    "memo=已审核；待归档&batch=归档，`12`", "batch=归档)批次`12`",
+    "file=2026。批次`12`.ofx", "file=2026；分摊按`=B2/C2`&key=1",
+    "file=2026，字段：`code`.qif",
+  ]) {
+    cases.push({ source: receipt + query, markdown: escapedReceipt + query.replaceAll("`", "\\`"), text: receipt + query });
+  }
+  for (const formula of [
+    "=ROUND(B2/`AVERAGE(C2:C6)`,2)", "=IFERROR(B2/`SUM(C2:C6)`, 0)", "=(B2+D2)/`COUNT(C2:C6)`",
+    "`SUM(B2:B10)`/`COUNT(C2:C10)`", "B2/`AVERAGE(C2:C6)`", "b2/`average(c2:c6)`", "(B2+D2)/`COUNT(C2:C6)`",
+    "= -ROUND((B2+D2)/`AVERAGE(C2:C6)`, 2)", "B2/`(C2+D2)`", "=ROUND((B2*D2)/`IF(C2=0,1,C2)`, 2)", "=IF(B2,`)`,ROUND(C2/`D2`,2))",
+  ]) {
+    const source = "每人应付：" + formula;
+    cases.push({ source, markdown: source.replaceAll("*", "\\*"), text: source.replaceAll("`", "") });
+  }
+  cases.push({
+    source: "=ROUND(B2*`SUM(C2*C3,D2)`,2) 附件：/Users/shared/Dec`12`.ofx",
+    markdown: "\\=ROUND(B2\\*`SUM(C2*C3,D2)`,2) 附件：/Users/shared/Dec\\`12\\`.ofx",
+    text: "=ROUND(B2*SUM(C2*C3,D2),2) 附件：/Users/shared/Dec`12`.ofx",
+  });
+  for (const executable of [
+    "./bin/check-receipt", "../bin/check-receipt", "~/bin/check-receipt", "scripts/check-receipt",
+    "./tools/check-receipt", "/Users/shared/project/bin/check-receipt", "./check-receipt",
+    "../jobs/check-receipt", "scripts/accounting/check-receipt",
+  ]) {
+    for (const arg of ["`--dry-run`", "`-n`", "`KEY=val`", "--dry-run", "-n", "KEY=val"]) {
+      const source = "检查：" + executable + " " + arg + (arg.startsWith("`") ? " receipt.pdf" : " `receipt` receipt.pdf");
+      cases.push({ source, markdown: source.replace("~", "\\~"), text: source.replaceAll("`", "") });
+    }
+  }
+  for (const file of ["December.ofx", "December.qif", "December.parquet", "December.bak", "ledger"]) {
+    for (const arg of ["`--output`", "-o `ledger`"]) {
+      const source = "运行：python reconcile.py /Users/shared/" + file + " " + arg + " ledger.csv";
+      cases.push({ source, markdown: source, text: source.replaceAll("`", "") });
+    }
+  }
+  for (const ext of ["ofx", "qif", "parquet", "bak", "properties"]) {
+    const source = "附件：/Users/shared/December." + ext + " `Archive` ledger.csv";
+    cases.push({ source, markdown: source, text: source.replaceAll("`", "") });
+  }
+  for (const filename of [
+    ...["v2", "rev2", "ver2", "rc1", "r2", "part1"].map(tag => "Receipts/December." + tag + " `12` Final.pdf"),
+    "Receipts/December `--draft` Final.pdf", "project/bin/Install `Archive` Notes.txt", "project/bin/Install `--draft`.txt",
+  ]) {
+    const source = "附件：/Users/shared/" + filename;
+    cases.push({ source, markdown: source.replaceAll("`", "\\`"), text: source });
+  }
+
+  const documentInProse = "See /Users/shared/Receipts/December `--draft` Final.pdf";
+  cases.push({ source: documentInProse, markdown: documentInProse.replaceAll("`", "\\`"), text: documentInProse });
+
   const displayProps = CoreCardSchema.shape.displayProps.parse({
     title: "十二月付款待办",
     kind: "pinned",
@@ -316,6 +409,7 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
             tag: "待付款",
             done: false,
           },
+          { id: "boundaries", title: "明细核对", done: false, lines: cases.map(entry => entry.source) },
         ],
       },
     ],
@@ -366,7 +460,9 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
       data: { record: { displayProps: { items: { text: string; done: boolean }[] } } };
     };
     const items = stored.data.record.displayProps.items;
-    expect(items).toHaveLength(2);
+    expect(items).toHaveLength(3);
+    expect(md.split("- [ ] 明细核对\n")[1]?.trimEnd().split("\n")).toEqual(cases.map(entry => "  - " + entry.markdown));
+    expect(items[2].text.split("\n")).toEqual(["明细核对", ...cases.map(entry => "- " + entry.text)]);
     expect(items[0].done).toBe(true);
     expect(items[0].text).toContain("[电子回单]: https://example.com/receipts/RC-2026-01");
     expect(items[0].text).toContain("| 科技园物业 | ¥3,000 |");
@@ -459,4 +555,33 @@ it("exports long prose and pathological punctuation/backtick checklist lines in 
   expect(elapsedMs).toBeLessThan(50);
   expect(md).toContain("把 /Users/shared/dir 里的 `readme` 备份到 backup.zip");
   expect(md).toContain("查看 /Users/shared/dir（见`README`）");
+});
+
+it("scales with line length across URLs, formulas, command arguments and unmatched delimiters", () => {
+  function measure(repeats: number) {
+    const receipt = "原件：https://pay.test/r?id=12。分摊按`=B2/C2`计算；";
+    const formula = "每人应付：=ROUND(B2/`AVERAGE(C2:C6)`,2)；";
+    const command = "运行：python run.py /Users/shared/ledger `--output` ledger.csv；";
+    const prefix = "word,".repeat(repeats) + "sum(".repeat(repeats);
+    const wrapped = "(https://p.test/r)".repeat(repeats) + "`code`";
+    const detail = prefix + (receipt + formula + command).repeat(repeats) + wrapped;
+    const expected = prefix + (receipt.replace("https:", "https\\:") + formula + command).repeat(repeats) +
+      wrapped.replaceAll("https:", "https\\:");
+    const card = CoreCardSchema.shape.displayProps.parse({
+      title: "长行", kind: "reply", blocks: [{ type: "list", items: [{ title: "核对", done: false, lines: [detail] }] }],
+    });
+    let fastest = Infinity;
+    for (let run = 0; run < 3; run++) {
+      const start = performance.now();
+      const markdown = cardMarkdown(card);
+      fastest = Math.min(fastest, performance.now() - start);
+      expect(markdown).toBe("# 长行\n\n- [ ] 核对\n  - " + expected + "\n");
+    }
+    return fastest;
+  }
+
+  const small = measure(128);
+  const large = measure(512);
+  // Four times as much text. Allow timer and worker scheduling noise.
+  expect(large).toBeLessThan(8 * small + 5);
 });
