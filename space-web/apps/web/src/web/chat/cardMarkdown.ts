@@ -20,7 +20,10 @@ function mindLines(node: MindNode, depth = 0): string[] {
 }
 
 const SCHEME_URL_RE = /^(?:https?|ftp):\/\/(?:[a-zA-Z0-9-]+\.?)+[^\s<]*/i;
+const FALLBACK_TOKEN_RE = /^(?:(?:https?|ftp):\/\/|www\.|(?:mailto|xmpp):|[A-Za-z]:\\)[^\s<，。；！？、]*/i;
 const URL_BACKPEDAL_RE = /(?:[^?!.,:;*_'"~()&]+|\([^)]*\)|&(?![a-zA-Z0-9]+;$)|[?!.,:;*_'"~)]+(?!$))+/;
+const CODE_SPAN_GLUE_BEFORE_RE = /[A-Za-z0-9/_?=&%#\\@-]/;
+const CODE_SPAN_GLUE_AFTER_RE = /^(?:[A-Za-z0-9/_?=&%#\\@-]|\.[A-Za-z0-9])/;
 
 function escapePlainSegment(segment: string, atLineStart: boolean): string {
   let text = segment
@@ -46,6 +49,10 @@ function matchPairedCodeSpan(str: string, index: number): { span: string | null;
   let openLen = 0;
   while (str[index + openLen] === "`") openLen++;
   if (backslashes % 2 === 1) return { span: null, skip: openLen };
+  const prevChar = index > 0 ? str[index - 1] : "";
+  if (prevChar && CODE_SPAN_GLUE_BEFORE_RE.test(prevChar)) {
+    return { span: null, skip: openLen };
+  }
   let pos = index + openLen;
   while (pos < str.length) {
     if (str[pos] === "`") {
@@ -53,9 +60,15 @@ function matchPairedCodeSpan(str: string, index: number): { span: string | null;
       while (str[pos + closeLen] === "`") closeLen++;
       if (closeLen === openLen) {
         const inner = str.slice(index + openLen, pos);
-        if (inner.length > 0 && !(inner.startsWith(" ") && inner.endsWith(" ") && inner.trim().length > 0)) {
+        const afterSpan = str.slice(pos + closeLen);
+        if (
+          inner.length > 0 &&
+          !(inner.startsWith(" ") && inner.endsWith(" ") && inner.trim().length > 0) &&
+          !CODE_SPAN_GLUE_AFTER_RE.test(afterSpan)
+        ) {
           return { span: str.slice(index, pos + closeLen), skip: openLen };
         }
+        return { span: null, skip: openLen };
       }
       pos += closeLen;
     } else {
@@ -81,7 +94,7 @@ function matchAutolinkSpan(str: string, index: number): { out: string; rawLen: n
   const unsafeAsBareAutolink =
     nextChar === "<" ||
     /&#?[A-Za-z0-9]+;/.test(raw) ||
-    /[`\\]/.test(raw) ||
+    /[`|\\]/.test(raw) ||
     /[*_~[|@]/.test(stripped) ||
     /\]\(/.test(raw);
   if (unsafeAsBareAutolink) return null;
@@ -108,7 +121,8 @@ function escapeListLine(raw: string): string {
       }
       continue;
     }
-    if (/^(?:https?|ftp):\/\//i.test(trimmed.slice(i))) {
+    const rest = trimmed.slice(i);
+    if (/^(?:https?|ftp):\/\//i.test(rest)) {
       const urlHit = matchAutolinkSpan(trimmed, i);
       if (urlHit) {
         if (i > plainStart) {
@@ -119,6 +133,11 @@ function escapeListLine(raw: string): string {
         plainStart = i;
         continue;
       }
+    }
+    const fallbackToken = FALLBACK_TOKEN_RE.exec(rest);
+    if (fallbackToken && fallbackToken[0].length > 0) {
+      i += fallbackToken[0].length;
+      continue;
     }
     i++;
   }
@@ -132,8 +151,12 @@ function escapeLinkLabel(raw: string): string {
   return raw
     .replace(/\r?\n/g, " ")
     .replace(/\\/g, "\\\\")
-    .replace(/[[\]|`]/g, "\\$&")
-    .replace(/<(?=[!/?A-Za-z])/g, "\\<");
+    .replace(/[[\]|`*_~<]/g, "\\$&")
+    .replace(/&(?=#?[A-Za-z0-9]+;)/g, "\\&");
+}
+
+function escapeAngleUrl(url: string): string {
+  return url.replace(/[\r\n<>\\]/g, ch => encodeURIComponent(ch));
 }
 
 function formatIndentedLines(text: string, firstPrefix: string, contIndent: string): string {
@@ -175,10 +198,11 @@ export function cardMarkdown({ title, blocks }: CoreCard["displayProps"]) {
           const subIndent = " ".repeat(prefix.length);
           let main: string;
           if (item.url) {
-            const linkHead = `[${escapeLinkLabel(item.title)}](<${item.url}>)`;
+            const linkHead = `[${escapeLinkLabel(item.title)}](<${escapeAngleUrl(item.url)}>)`;
             const rest = line(item.value, item.day, item.tag, item.note, formatDeadline(item.date));
-            main = rest
-              ? `${prefix}${check}${linkHead} · ${formatIndentedLines(rest, "", subIndent)}`
+            const formattedRest = rest ? formatIndentedLines(rest, "", subIndent) : "";
+            main = formattedRest
+              ? `${prefix}${check}${linkHead} · ${formattedRest}`
               : `${prefix}${check}${linkHead}`;
           } else {
             const mainBody = line(item.title, item.value, item.day, item.tag, item.note, formatDeadline(item.date));
@@ -201,7 +225,7 @@ export function cardMarkdown({ title, blocks }: CoreCard["displayProps"]) {
       case "mindmap":
         return [heading + mindLines(block.root).join("\n")];
       case "links":
-        return [heading + block.items.map(item => "- " + line(`[${item.title}](<${item.url}>)`, item.note)).join("\n")];
+        return [heading + block.items.map(item => "- " + line(`[${escapeLinkLabel(item.title)}](<${escapeAngleUrl(item.url)}>)`, item.note)).join("\n")];
     }
   });
   return ["# " + title, ...body].join("\n\n") + "\n";

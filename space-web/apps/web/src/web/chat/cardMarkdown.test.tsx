@@ -268,6 +268,9 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
               "围栏标记 ``` 行内标记 `",
               "大写门户：WWW.EXAMPLE.COM/_archive_/receipt.pdf",
               "收件邮箱：_finance_@example.com",
+              "反引号参数回单：https://pay.example.com/receipt?file=dec`12`.pdf",
+              "门户反引号回单：www.pay.example.com/receipt?file=dec`12`.pdf",
+              "本地反引号文件：C:\\_archive\\dec`12`.pdf",
             ],
           },
           {
@@ -341,6 +344,9 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
     expect(items[0].text).toContain("围栏标记 ``` 行内标记 `");
     expect(items[0].text).toContain("大写门户：WWW.EXAMPLE.COM/_archive_/receipt.pdf");
     expect(items[0].text).toContain("收件邮箱：_finance_@example.com");
+    expect(items[0].text).toContain("反引号参数回单：https://pay.example.com/receipt?file=dec`12`.pdf");
+    expect(items[0].text).toContain("门户反引号回单：www.pay.example.com/receipt?file=dec`12`.pdf");
+    expect(items[0].text).toContain("本地反引号文件：C:\\_archive\\dec`12`.pdf");
     expect(items[1].done).toBe(false);
     expect(items[1].text).toContain("专线宽带 · ¥450 · 待付款");
   } finally {
