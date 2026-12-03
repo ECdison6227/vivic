@@ -19,13 +19,17 @@ function mindLines(node: MindNode, depth = 0): string[] {
   return [`${indent}- ${node.label}`, ...(node.children?.flatMap(child => mindLines(child, depth + 1)) ?? [])];
 }
 
-const SCHEME_URL_RE = /^(?:https?|ftp):\/\/(?:[a-zA-Z0-9-]+\.?)+[^\s<]*/i;
+const SCHEME_URL_RE = /^(?:https?|ftp):\/\/[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.?[^\s<]*/i;
 const URL_BACKPEDAL_RE = /(?:[^?!.,:;*_'"~()&]+|\([^)]*\)|&(?![a-zA-Z0-9]+;$)|[?!.,:;*_'"~)]+(?!$))+/;
-const PATH_BOUNDARY_BEFORE_RE = /[\s:：,，;；!！?？、()（）[\]【】「」『』《》"'<>·=|]/;
-const SCHEME_OR_WWW_START_RE = /^(?:(?:https?|ftp):\/\/|www\.(?:[a-zA-Z0-9-]+\.?)+|(?:mailto|xmpp):)/i;
+const PATH_BOUNDARY_BEFORE_RE = /[\s:：,，;；!！?？、()（）[\]【】「」『』《》"'“”‘’<>·=|]/;
+const PATH_BOUNDARY_AFTER_RE = /^[\s,，。；！？、:：;；()（）[\]【】「」『』《》"'“”‘’<>·|`]/;
+const SCHEME_OR_WWW_START_RE = /^(?:(?:https?|ftp):\/\/|www\.[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.?|(?:mailto|xmpp):)/i;
 const EXPLICIT_PATH_START_RE = /^(?:[A-Za-z]:[/\\]|\\\\[A-Za-z0-9._-]+\\|~[/\\]|\.\.?[/\\]|\/(?=[A-Za-z0-9._~\u4e00-\u9fff`-]))/;
-const RELATIVE_PATH_START_RE = /^(?!`)(?:[A-Za-z0-9._-]+[/\\][^\s,，。；！？、：=*]+(?=$|[\s/\\.,，。；！？、)）\]】·`])|(?:[A-Za-z0-9._~\u4e00-\u9fff-]+|`[^`]+`)+(?:[/\\](?:[^\s,，。；！？、=*`]|`[^`]+`)+)*`[^`]+`[^\s/\\,，。；！？、：=*]*\.[A-Za-z0-9]{1,8}(?=$|[\s,，。；！？、)）\]】·])|[A-Za-z0-9._~\u4e00-\u9fff-]+(?:[/\\](?:[^\s,，。；！？、=*`]|`[^`]+`)+)+\.[A-Za-z0-9]{1,8}(?=$|[\s,，。；！？、)）\]】·]))/;
-const LEADING_BACKTICK_FILENAME_TAIL_RE = /^[^\s/`\\,，。；！？、：=*]*\.[A-Za-z0-9]{1,8}(?=$|[\s,，。；！？、)）\]】·])/;
+const FILE_EXT_SUFFIX_RE = /(?:^|[^.\s/\\])\.([A-Za-z0-9]{1,8})$/;
+const PROSE_LEAD_VERB_RE = /^(?:run|use|call|exec|execute|open|edit|see|check|view|read|write|copy|move|pass|set|add|load|test|try|with|from|via|in|on|at|to|for|by|of|as|and|or)$/i;
+const PROSE_DIR_BREAK_WORD_RE = /^(?:into|onto|from|via|then|see|run|use|call|exec|execute|check|open|edit|view)$/i;
+const BARE_FILENAME_CN_LEAD_RE = /^[含见如将把用按由向往从到对给在请先再][^`/\\]*`/;
+const BARE_FILENAME_CN_JOIN_RE = /`[与和或及至到为成][A-Za-z0-9._-]+\.[A-Za-z0-9]{1,8}$/;
 
 function escapePlainSegment(segment: string, atLineStart: boolean): string {
   let text = segment
@@ -43,14 +47,16 @@ function escapePlainSegment(segment: string, atLineStart: boolean): string {
   return text;
 }
 
-function matchPairedCodeSpan(str: string, index: number): { span: string | null; skip: number } {
+function matchPairedCodeSpan(str: string, index: number, checkEscaped = true): { span: string | null; skip: number } {
   let backslashes = 0;
-  while (index - 1 - backslashes >= 0 && str[index - 1 - backslashes] === "\\") {
-    backslashes++;
+  if (checkEscaped) {
+    while (index - 1 - backslashes >= 0 && str[index - 1 - backslashes] === "\\") {
+      backslashes++;
+    }
   }
   let openLen = 0;
   while (str[index + openLen] === "`") openLen++;
-  if (backslashes % 2 === 1) return { span: null, skip: openLen };
+  if (checkEscaped && backslashes % 2 === 1) return { span: null, skip: openLen };
   let pos = index + openLen;
   while (pos < str.length) {
     if (str[pos] === "`") {
@@ -101,8 +107,24 @@ function closingDelimiterFor(openChar: string): string {
     case "[": return "]";
     case "【": return "】";
     case "<": return ">";
+    case "「": return "」";
+    case "『": return "』";
+    case "《": return "》";
+    case "“": return "”";
+    case "‘": return "’";
+    case "\"": return "\"";
+    case "'": return "'";
     default: return "";
   }
+}
+
+function isPathRightBoundary(str: string, pos: number): boolean {
+  return pos >= str.length || PATH_BOUNDARY_AFTER_RE.test(str[pos]);
+}
+
+function endsWithFileExt(seg: string): boolean {
+  const match = FILE_EXT_SUFFIX_RE.exec(seg);
+  return Boolean(match && /[A-Za-z]/.test(match[1]));
 }
 
 function computeFallbackUrlLen(trimmed: string, index: number): number {
@@ -115,32 +137,48 @@ function computeFallbackUrlLen(trimmed: string, index: number): number {
   const prevChar = index > 0 ? trimmed[index - 1] : "";
   const closePair = closingDelimiterFor(prevChar);
   let capLen = rawSpan.length;
-  if (closePair) {
-    let depth = 0;
-    for (let k = 0; k < rawSpan.length; k++) {
-      if (rawSpan[k] === "`") {
-        const hit = matchPairedCodeSpan(rawSpan, k);
-        if (hit.span) {
-          k += hit.span.length - 1;
-          continue;
-        }
+  let bracketDepth = 0;
+  for (let k = 0; k < rawSpan.length; k++) {
+    const ch = rawSpan[k];
+    if (ch === "`") {
+      const hit = matchPairedCodeSpan(rawSpan, k);
+      if (hit.span) {
+        k += hit.span.length - 1;
+        continue;
       }
-      if (rawSpan[k] === prevChar) depth++;
-      else if (rawSpan[k] === closePair) {
-        if (depth === 0) {
-          capLen = k;
-          break;
-        }
-        depth--;
+    }
+    if (closePair && prevChar === closePair && ch === closePair) {
+      capLen = k;
+      break;
+    }
+    if (/[([（【「『《]/.test(ch)) {
+      bracketDepth++;
+      continue;
+    }
+    if (/[)\]）】」』》]/.test(ch)) {
+      if (bracketDepth === 0) {
+        capLen = k;
+        break;
       }
+      bracketDepth--;
+      continue;
+    }
+    if (closePair && ch === closePair && bracketDepth === 0) {
+      capLen = k;
+      break;
     }
   }
 
   const span = rawSpan.slice(0, capLen);
   let lastClauseSep = -1;
+  let seenQueryOrHash = false;
   for (let k = 0; k < span.length; k++) {
     const ch = span[k];
-    if (/[，。；！？、]/.test(ch)) {
+    if (ch === "?" || ch === "#") {
+      seenQueryOrHash = true;
+      continue;
+    }
+    if (/[，。；！？、]/.test(ch) || (!seenQueryOrHash && ch === "：")) {
       lastClauseSep = k;
       continue;
     }
@@ -148,15 +186,10 @@ function computeFallbackUrlLen(trimmed: string, index: number): number {
       const codeHit = matchPairedCodeSpan(trimmed, index + k);
       if (codeHit.span) {
         const endInSpan = k + codeHit.span.length;
-        const inner = codeHit.span.slice(codeHit.skip, -codeHit.skip);
         const crossesSpan = endInSpan > span.length;
         const between = lastClauseSep > 0 ? span.slice(lastClauseSep + 1, k) : "";
-        const atClauseTail = endInSpan === span.length || /^[，。；！？、)）\]】]/.test(span.slice(endInSpan));
-        const proseAfterClause =
-          lastClauseSep > 0 &&
-          between.length > 0 &&
-          atClauseTail &&
-          (between.endsWith("：") || (codeHit.skip >= 2 && inner.includes("`")));
+        const atClauseTail = endInSpan === span.length || /^[，。；！？、)）\]】」』》”’"']/.test(span.slice(endInSpan));
+        const proseAfterClause = lastClauseSep > 0 && between.length > 0 && atClauseTail;
         if (crossesSpan || proseAfterClause) {
           return Math.max(1, lastClauseSep > 0 ? lastClauseSep : k);
         }
@@ -170,67 +203,227 @@ function computeFallbackUrlLen(trimmed: string, index: number): number {
   return Math.max(1, span.length);
 }
 
-const PATH_EXT_TAIL_RE = /^[^\s/\\,，。；！？、：=*]*\.[A-Za-z0-9]{1,8}(?=$|[\s,，。；！？、)）\]】·])/;
-const PATH_COMMA_CONT_RE = /^(?:[^\s，。；！？、：=*`]|`[^`]+`)*\.[A-Za-z0-9]{1,8}(?=$|[\s,，。；！？、)）\]】·])/;
-const PATH_SPACE_CONT_RE = /^(?:[^\s，。；！？、：=*`]|`[^`]+`)+(?:[/\\]|\.[A-Za-z0-9]{1,8}(?=$|[\s,，。；！？、)）\]】·]))/;
-
 function computeFallbackPathLen(trimmed: string, index: number): number {
   const canStartPath = index === 0 || PATH_BOUNDARY_BEFORE_RE.test(trimmed[index - 1]);
   if (!canStartPath) return 0;
   const rest = trimmed.slice(index);
+  if (!rest || SCHEME_OR_WWW_START_RE.test(rest)) return 0;
+
   const isExplicitPath = EXPLICIT_PATH_START_RE.test(rest);
-  if (!isExplicitPath && !RELATIVE_PATH_START_RE.test(rest)) return 0;
+  if (!isExplicitPath && !/^[A-Za-z0-9._~\u4e00-\u9fff`-]/.test(rest)) return 0;
+
+  if (trimmed[index] === "`") {
+    const firstHit = matchPairedCodeSpan(trimmed, index, true);
+    if (!firstHit.span) return 0;
+    const afterIdx = index + firstHit.span.length;
+    if (afterIdx >= trimmed.length || isPathRightBoundary(trimmed, afterIdx)) {
+      return 0;
+    }
+  }
 
   const prevChar = index > 0 ? trimmed[index - 1] : "";
   const closePair = closingDelimiterFor(prevChar);
-  let depth = 0;
-  let hasSeenSep = isExplicitPath;
+  let innerBracketDepth = 0;
+  let hasSeenSep = false;
+  let totalBackticks = 0;
+  let segStart = index;
+  let spacesInSeg = 0;
+  let disallowSpaceInSeg = false;
+  let sawOpenBracketInSeg = false;
+  let wordHasPlain = false;
+  let wordHasBacktick = false;
+  let segHasAttachedBacktick = false;
+  let lastValidEnd = 0;
+
+  const recordCheckpoint = (pos: number) => {
+    if (pos <= index || innerBracketDepth > 0 || !isPathRightBoundary(trimmed, pos)) return;
+    const seg = trimmed.slice(segStart, pos);
+    if (!seg) {
+      if (isExplicitPath && hasSeenSep && pos > index + 1) {
+        lastValidEnd = pos;
+      }
+      return;
+    }
+    const hasExt =
+      endsWithFileExt(seg) ||
+      (hasSeenSep &&
+        trimmed[index] !== "`" &&
+        spacesInSeg === 0 &&
+        !disallowSpaceInSeg &&
+        !sawOpenBracketInSeg &&
+        endsWithFileExt(seg.replace(/`+$/, "")));
+    if (!isExplicitPath && !hasSeenSep) {
+      if (
+        hasExt &&
+        totalBackticks > 0 &&
+        !BARE_FILENAME_CN_LEAD_RE.test(seg) &&
+        !BARE_FILENAME_CN_JOIN_RE.test(seg)
+      ) {
+        lastValidEnd = pos;
+      }
+      return;
+    }
+    if (hasExt) {
+      lastValidEnd = pos;
+    } else if (isExplicitPath && spacesInSeg === 0 && !disallowSpaceInSeg && !sawOpenBracketInSeg) {
+      lastValidEnd = pos;
+    }
+  };
+
   let k = index;
+  if (/^[A-Za-z]:[/\\]/.test(rest)) {
+    k += 2;
+    wordHasPlain = true;
+  }
+
   while (k < trimmed.length) {
     const ch = trimmed[k];
-    if (ch === "/" || ch === "\\") hasSeenSep = true;
-    if (ch === "`") {
-      const codeHit = matchPairedCodeSpan(trimmed, k);
-      if (codeHit.span) {
-        const spanEnd = k + codeHit.span.length;
-        const after = trimmed.slice(spanEnd);
-        const continuesPath =
-          /^[/\\]/.test(after) ||
-          PATH_EXT_TAIL_RE.test(after) ||
-          (k > index && /[/\\]/.test(trimmed[k - 1]) && (after === "" || /^[\s,，。；！？、)）\]】·]/.test(after)));
-        if (continuesPath) {
-          k = spanEnd;
-          continue;
-        }
+
+    if (closePair && prevChar === closePair && ch === closePair && innerBracketDepth === 0) {
+      recordCheckpoint(k);
+      break;
+    }
+
+    if (/[([（【「『《]/.test(ch)) {
+      recordCheckpoint(k);
+      if (endsWithFileExt(trimmed.slice(segStart, k))) {
         break;
       }
-      k += codeHit.skip;
+      innerBracketDepth++;
+      sawOpenBracketInSeg = true;
+      wordHasPlain = true;
+      k++;
       continue;
     }
-    if (closePair) {
-      if (ch === prevChar) depth++;
-      else if (ch === closePair) {
-        if (depth === 0) break;
-        depth--;
+
+    if (/[)\]）】」』》]/.test(ch)) {
+      if (innerBracketDepth === 0) {
+        recordCheckpoint(k);
+        break;
       }
+      innerBracketDepth--;
+      wordHasPlain = true;
+      k++;
+      if (isPathRightBoundary(trimmed, k)) {
+        recordCheckpoint(k);
+      }
+      continue;
     }
-    if (/[，。；！？、]/.test(ch)) {
-      if (PATH_COMMA_CONT_RE.test(trimmed.slice(k + 1))) {
+
+    if (closePair && ch === closePair && innerBracketDepth === 0) {
+      recordCheckpoint(k);
+      break;
+    }
+
+    if (ch === "/" || ch === "\\") {
+      if (innerBracketDepth > 0) {
+        wordHasPlain = true;
         k++;
         continue;
       }
+      hasSeenSep = true;
+      k++;
+      segStart = k;
+      spacesInSeg = 0;
+      disallowSpaceInSeg = false;
+      sawOpenBracketInSeg = false;
+      wordHasPlain = false;
+      wordHasBacktick = false;
+      segHasAttachedBacktick = false;
+      recordCheckpoint(k);
+      continue;
+    }
+
+    if (ch === "`") {
+      recordCheckpoint(k);
+      const isAfterSep = k > index && (trimmed[k - 1] === "/" || trimmed[k - 1] === "\\");
+      const codeHit = matchPairedCodeSpan(trimmed, k, !isAfterSep);
+      if (codeHit.span) {
+        totalBackticks++;
+        wordHasBacktick = true;
+        if (wordHasPlain) segHasAttachedBacktick = true;
+        k += codeHit.span.length;
+        recordCheckpoint(k);
+        continue;
+      }
+      wordHasPlain = true;
+      k += codeHit.skip;
+      recordCheckpoint(k);
+      continue;
+    }
+
+    if (ch === "，" || ch === "、") {
+      recordCheckpoint(k);
+      if (!hasSeenSep || endsWithFileExt(trimmed.slice(segStart, k))) {
+        break;
+      }
+      disallowSpaceInSeg = true;
+      wordHasPlain = true;
+      k++;
+      continue;
+    }
+
+    if (/[。；！？:：;；=*|"<>]/.test(ch)) {
+      recordCheckpoint(k);
       break;
     }
+
     if (/\s/.test(ch)) {
-      if (hasSeenSep && ch === " " && PATH_SPACE_CONT_RE.test(trimmed.slice(k + 1))) {
-        k++;
-        continue;
+      if (wordHasPlain && wordHasBacktick) segHasAttachedBacktick = true;
+      recordCheckpoint(k);
+      const curSeg = trimmed.slice(segStart, k);
+      if (
+        ch === " " &&
+        !disallowSpaceInSeg &&
+        !endsWithFileExt(curSeg) &&
+        k + 1 < trimmed.length &&
+        !/[\s，。；！？、:：;；=*|"<>]/.test(trimmed[k + 1])
+      ) {
+        const nextSlice = trimmed.slice(k + 1);
+        let blockedByProse = false;
+        if (nextSlice[0] !== "`") {
+          const wordMatch = /^[^\s/\\`.,，。；！？、:：;；()（）[\]【】]+/.exec(nextSlice);
+          if (wordMatch) {
+            const nextWord = wordMatch[0];
+            const afterWord = nextSlice[nextWord.length] ?? "";
+            if (/[\u4e00-\u9fff]/.test(nextWord)) {
+              if (afterWord !== "/" && afterWord !== "\\" && afterWord !== "." && afterWord !== "`") {
+                blockedByProse = true;
+              }
+            } else if (PROSE_DIR_BREAK_WORD_RE.test(nextWord) && /\s/.test(afterWord)) {
+              blockedByProse = true;
+            }
+          }
+        }
+        const canCrossInDir = hasSeenSep && spacesInSeg < 8;
+        const canCrossInBareFilename =
+          !hasSeenSep &&
+          (segHasAttachedBacktick
+            ? spacesInSeg < 2 && !PROSE_LEAD_VERB_RE.test(curSeg)
+            : spacesInSeg === 0 &&
+              wordHasPlain &&
+              nextSlice[0] === "`" &&
+              !PROSE_LEAD_VERB_RE.test(curSeg));
+        if (!blockedByProse && (canCrossInDir || canCrossInBareFilename)) {
+          spacesInSeg++;
+          wordHasPlain = false;
+          wordHasBacktick = false;
+          k++;
+          continue;
+        }
       }
       break;
     }
+
+    wordHasPlain = true;
+    if (wordHasBacktick) segHasAttachedBacktick = true;
     k++;
+    if (isPathRightBoundary(trimmed, k)) {
+      recordCheckpoint(k);
+    }
   }
-  return Math.max(0, k - index);
+
+  return lastValidEnd > index ? lastValidEnd - index : 0;
 }
 
 function escapeListLine(raw: string): string {
@@ -239,30 +432,6 @@ function escapeListLine(raw: string): string {
   let plainStart = 0;
   let i = 0;
   while (i < trimmed.length) {
-    if (trimmed[i] === "`") {
-      const { span, skip } = matchPairedCodeSpan(trimmed, i);
-      if (span) {
-        const canStartPath = i === 0 || PATH_BOUNDARY_BEFORE_RE.test(trimmed[i - 1]);
-        const tailAfterSpan = trimmed.slice(i + span.length);
-        const tailMatch =
-          canStartPath && !/\s/.test(span)
-            ? LEADING_BACKTICK_FILENAME_TAIL_RE.exec(tailAfterSpan)
-            : null;
-        if (tailMatch) {
-          i += span.length + tailMatch[0].length;
-          continue;
-        }
-        if (i > plainStart) {
-          result += escapePlainSegment(trimmed.slice(plainStart, i), plainStart === 0);
-        }
-        result += span;
-        i += span.length;
-        plainStart = i;
-      } else {
-        i += skip;
-      }
-      continue;
-    }
     const rest = trimmed.slice(i);
     if (/^(?:https?|ftp):\/\//i.test(rest)) {
       const urlHit = matchAutolinkSpan(trimmed, i);
@@ -279,6 +448,20 @@ function escapeListLine(raw: string): string {
     const fallbackLen = computeFallbackUrlLen(trimmed, i) || computeFallbackPathLen(trimmed, i);
     if (fallbackLen > 0) {
       i += fallbackLen;
+      continue;
+    }
+    if (trimmed[i] === "`") {
+      const { span, skip } = matchPairedCodeSpan(trimmed, i);
+      if (span) {
+        if (i > plainStart) {
+          result += escapePlainSegment(trimmed.slice(plainStart, i), plainStart === 0);
+        }
+        result += span;
+        i += span.length;
+        plainStart = i;
+      } else {
+        i += skip;
+      }
       continue;
     }
     i++;

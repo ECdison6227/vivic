@@ -275,8 +275,22 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
               "相对路径反引号回单：receipts/dec`12`.pdf",
               "全角冒号参数回单：https://pay.example.com/receipt?file=归档：`12`月.pdf&download=1",
               "带空格路径回单：/Users/shared/Receipts/Dec`12 final`.pdf",
+              "反引号后空格路径回单：/Users/shared/Receipts/Dec`12` Final.pdf",
+              "双侧空格路径回单：/Users/shared/Receipts/Dec `12` Final Report.pdf",
+              "段首反引号带空格路径：/Users/shared/Receipts/`Dec 12` Final.pdf",
+              "相对带空格路径回单：receipts/Dec`12` Final.pdf",
+              "反斜杠紧接反引号路径：C:\\_archive\\`12` Final.pdf",
+              "方括号包裹含右括号反引号路径：【/Users/shared/Receipts/报告`第1】版`.pdf】",
+              "内嵌括号反引号文件名：/Users/shared/报告（`第1版`）.pdf",
+              "长空格英文路径回单：/Users/shared/Receipts/2026 December Office Electricity Receipt `12` Final.pdf",
+              "外层括号附注路径与查询：（详见 /Users/shared/Receipts/Dec`12` Final.pdf）查询``SELECT `order` FROM invoices``",
+              "目录后括号内嵌代码与附件：上传至 /Users/shared/dir（含`README`与a.pdf）",
+              "相对目录包裹全名反引号：receipts/`dec12.pdf`",
+              "裸文件名带空格反引号：Dec`12` Final.pdf",
               "查询SQL``SELECT `order` FROM invoices``",
               "原件：https://example.com/receipt，查询``SELECT `order` FROM invoices``",
+              "比例核算：A/B=`净额`/`税率`",
+              "请在财务系统核对本月物业电费和办公室租金的付款记录再把电子回单上传到共享文件夹",
             ],
           },
           {
@@ -357,11 +371,57 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
     expect(items[0].text).toContain("相对路径反引号回单：receipts/dec`12`.pdf");
     expect(items[0].text).toContain("全角冒号参数回单：https://pay.example.com/receipt?file=归档：`12`月.pdf&download=1");
     expect(items[0].text).toContain("带空格路径回单：/Users/shared/Receipts/Dec`12 final`.pdf");
+    expect(items[0].text).toContain("反引号后空格路径回单：/Users/shared/Receipts/Dec`12` Final.pdf");
+    expect(items[0].text).toContain("双侧空格路径回单：/Users/shared/Receipts/Dec `12` Final Report.pdf");
+    expect(items[0].text).toContain("段首反引号带空格路径：/Users/shared/Receipts/`Dec 12` Final.pdf");
+    expect(items[0].text).toContain("相对带空格路径回单：receipts/Dec`12` Final.pdf");
+    expect(items[0].text).toContain("反斜杠紧接反引号路径：C:\\_archive\\`12` Final.pdf");
+    expect(items[0].text).toContain("方括号包裹含右括号反引号路径：【/Users/shared/Receipts/报告`第1】版`.pdf】");
+    expect(items[0].text).toContain("内嵌括号反引号文件名：/Users/shared/报告（`第1版`）.pdf");
+    expect(items[0].text).toContain("长空格英文路径回单：/Users/shared/Receipts/2026 December Office Electricity Receipt `12` Final.pdf");
+    expect(items[0].text).toContain("外层括号附注路径与查询：（详见 /Users/shared/Receipts/Dec`12` Final.pdf）查询SELECT `order` FROM invoices");
+    expect(items[0].text).toContain("目录后括号内嵌代码与附件：上传至 /Users/shared/dir（含README与a.pdf）");
+    expect(items[0].text).toContain("相对目录包裹全名反引号：receipts/`dec12.pdf`");
+    expect(items[0].text).toContain("裸文件名带空格反引号：Dec`12` Final.pdf");
     expect(items[0].text).toContain("查询SQLSELECT `order` FROM invoices");
     expect(items[0].text).toContain("原件：https://example.com/receipt，查询SELECT `order` FROM invoices");
+    expect(items[0].text).toContain("比例核算：A/B=净额/税率");
+    expect(items[0].text).toContain("请在财务系统核对本月物业电费和办公室租金的付款记录再把电子回单上传到共享文件夹");
+    expect(md).toContain("A/B=`净额`/`税率`");
     expect(items[1].done).toBe(false);
     expect(items[1].text).toContain("专线宽带 · ¥450 · 待付款");
   } finally {
     refresh.stop();
   }
+});
+
+it("exports long prose and pathological punctuation/backtick checklist lines in linear time without stalling", () => {
+  const displayProps = CoreCardSchema.shape.displayProps.parse({
+    title: "长文本性能校验",
+    kind: "reply",
+    blocks: [
+      {
+        type: "list",
+        items: [
+          {
+            id: "perf",
+            title: "请在财务系统核对本月物业电费和办公室租金的付款记录再把电子回单上传到共享文件夹",
+            done: false,
+            lines: [
+              "请在财务系统核对本月物业电费和办公室租金的付款记录再把电子回单上传到共享文件夹".repeat(8),
+              `${"财务归档核对说明".repeat(20)} ` + "`单段代码` ".repeat(20) + "/Users/shared/Receipts/Dec`12` Final",
+              "把 /Users/shared/dir 里的 `readme` 备份到 backup.zip，查看 /Users/shared/dir（见`README`）",
+            ],
+          },
+        ],
+      },
+    ],
+  });
+
+  const start = performance.now();
+  const md = cardMarkdown(displayProps);
+  const elapsedMs = performance.now() - start;
+  expect(elapsedMs).toBeLessThan(50);
+  expect(md).toContain("把 /Users/shared/dir 里的 `readme` 备份到 backup.zip");
+  expect(md).toContain("查看 /Users/shared/dir（见`README`）");
 });
