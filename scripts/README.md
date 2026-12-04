@@ -18,10 +18,10 @@
 | 3 | `stepInstallPlugins` | 链接安装 `PLUGIN_DIRS` 里的 5 个插件，装前确认一次（`--yes` 跳过） |
 | 4 | `stepRunOnboard` | 选主力模型服务（`MODEL_SERVICES`）并登录，把主模型换成这家推荐的；可再登录别家做备用 |
 | 5 | `stepMigrateLegacy` | 发现旧版 `~/.vivicloud` 时问要不要搬 |
-| 6 | `stepApplyDefaults` | 写默认设置（`DEFAULT_CONFIG_ENTRIES`） |
+| 6 | `stepApplyDefaults` | 写默认配置，补齐主助手的中文工作区、默认名字 Vivic，保留已有语音路由并补齐全新 Talk 设置 |
 | 7 | `stepConfigureTimezone` | 写用户时区（只读系统时区，不改系统） |
 | 8 | `stepConfigureModels` | 主模型是 OpenAI 时写一组 OpenAI 默认模型（`DEFAULT_OPENAI_MODELS`） |
-| 9 | `stepConfigureFallbacks` | 按 `FALLBACK_MODEL_BY_PROVIDER` 的顺序补备用模型，只用可用的 |
+| 9 | `stepConfigureFallbacks` | 按 `FALLBACK_MODEL_BY_PROVIDER` 的顺序补可用备用模型。按具体接口、主助手账户与轮换顺序核对会员路由，统一处理备用、辅助、决策、媒体模型和全局附件处理，保存后读回核对 |
 | 10 | `stepRestartGateway` | 重启网关并等它起来 |
 | 11 | `stepShowOwnerQr` | 出主人配对码（第一台配对的手机是主人设备） |
 

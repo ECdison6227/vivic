@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { join, resolve } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { join, relative, resolve } from 'node:path';
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
@@ -68,6 +70,33 @@ function createFakeExec(handler) {
 
 const ok = (stdout = '') => ({ status: 0, stdout, stderr: '', error: null });
 const notFound = (path) => ({ status: 1, stdout: '', stderr: `Config path not found: ${path}\n`, error: null });
+
+function tempState(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'vivic-setup-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function mergeInto(target, patch) {
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === null) delete target[k];
+    else if (v && typeof v === 'object' && !Array.isArray(v)) {
+      if (!target[k] || typeof target[k] !== 'object') target[k] = {};
+      mergeInto(target[k], v);
+    } else target[k] = v;
+  }
+  return target;
+}
+
+const expectedTalk = {
+  mode: 'realtime', provider: 'vivic', transport: 'gateway-relay', brain: 'agent-consult',
+  consultRouting: 'provider-direct', providers: { vivic: {} },
+};
+
+function configGet(config, path) {
+  const value = path.replace(/\[(\d+)\]/g, '.$1').split('.').reduce((part, key) => part?.[key], config);
+  return value === undefined ? notFound(path) : ok(JSON.stringify(value));
+}
 
 test('readPluginManifests reads all 5 plugin IDs and absolute paths in order', () => {
   const plugins = readPluginManifests(REPO_ROOT);
@@ -246,23 +275,18 @@ test('stepInstallDeps runs npm ci in repo root when node_modules is missing, res
   }
 });
 
-test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind=loopback is overridden with lan, while re-run preserves existing values', async () => {
+test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind=loopback is overridden with lan, while re-run preserves existing values', async (t) => {
+  const stateDir = tempState(t);
   const { logs, errors, io } = createIo();
   const confirmPrompts = [];
   const qrRenderCalls = [];
   let onboardDone = false;
-  let configuredModels = {};
-  const mergeInto = (target, patch) => {
-    for (const [k, v] of Object.entries(patch)) {
-      if (v && typeof v === 'object' && !Array.isArray(v)) {
-        if (!target[k] || typeof target[k] !== 'object') target[k] = {};
-        mergeInto(target[k], v);
-      } else target[k] = v;
-    }
-    return target;
-  };
+  const config = { agents: { defaults: {} } };
+  const configuredModels = config.agents.defaults;
+
 
   const { calls, exec } = createFakeExec((bin, args, options) => {
+    if (args[0] === '--input-type=module') return ok('{"provider":null}');
     if (bin === 'npm') return ok();
     const key = args.join(' ');
     if (key === '--version') return ok('openclaw 2026.11.12\n');
@@ -279,16 +303,13 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
       }
       // After onboard: onboard wrote gateway.bind=loopback, auth not configured yet
       if (args[2] === 'gateway.bind') return ok('"loopback"\n');
-      if (args[2] === 'agents.defaults.model') return ok(JSON.stringify(configuredModels.model));
-      if (args[2] === 'agents.defaults.subagents.model') return ok(JSON.stringify(configuredModels.subagents.model));
-      if (args[2] === 'agents.defaults.utilityModel') return ok(JSON.stringify(configuredModels.utilityModel));
-      return notFound(args[2]);
+      return configGet(config, args[2]);
     }
     if (args[0] === 'config' && args[1] === 'patch') {
-      const defaults = JSON.parse(options.input).agents?.defaults;
-      if (defaults) mergeInto(configuredModels, defaults);
+      if (!args.includes('--dry-run')) mergeInto(config, JSON.parse(options.input));
       return ok();
     }
+    if (args.includes('--agent') && args[0] === 'models') return modelAuthResult(args);
     if (key === 'models auth list --provider openai --json') {
       return ok(JSON.stringify({ provider: 'openai', profiles: [{ id: 'openai:me@example.com', type: 'oauth' }] }));
     }
@@ -325,6 +346,7 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
     io,
     env: {},
     rootDir: REPO_ROOT,
+    stateDir,
     isTTY: true,
     hasNodeModules: () => false,
     hasLegacyData: () => false,
@@ -370,6 +392,8 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
       },
     },
     tools: { deny: ['canvas'] },
+    agents: { entries: { main: { identity: { name: 'Vivic' } } } },
+    talk: { realtime: expectedTalk },
   });
 
   // Auth patch sent via stdin (token never in args, 32-byte base64url = 43 chars)
@@ -393,9 +417,12 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
   const fallbackPatchIdx = calls.indexOf(patchCalls[6]);
   assert.deepEqual(calls.slice(modelPatchIdx + 1, fallbackPatchIdx).map((call) => call.args.join(' ')), [
     'models list --all --json',
-    'config get agents.defaults.model --json',
-    'config get agents.defaults.subagents.model --json',
-    'config get agents.defaults.utilityModel --json',
+    'config get agents --json', 'config get tools.media --json',
+    'models auth list --json --agent main', 'models status --json --agent main',
+    'config get auth --json', 'config get models.providers --json',
+    'models auth order get --provider openai --json --agent main', 'models auth order get --provider xai --json --agent main',
+    'config get plugins.entries.xai.config.webSearch.apiKey --json', 'models auth order get --provider kimi --json --agent main',
+    'plugins list --json', 'config get env --json',
   ]);
   assert.deepEqual(JSON.parse(patchCalls[6].input).agents.defaults.model.fallbacks, ['xai/grok-4.7']);
   assert.deepEqual(calls[fallbackPatchIdx + 1].args, ['gateway', 'status', '--json']);
@@ -420,7 +447,7 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
         return ok('["vivic-space","vivic-voice","vivic-replies","vivic-phone","vivic-migrate"]');
       }
       if (args[0] === 'onboard') return ok();
-      if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') return ok('"lan"\n');
+      if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') return configGet(config, args[2]);
       if (key === 'config get agents.defaults.userTimezone') return ok('"Asia/Shanghai"\n');
       if (key === 'config get agents.defaults.model.primary') return ok('"anthropic/claude"\n');
       if (key === 'models list --all --json') return { status: 1, stderr: 'list unavailable' };
@@ -428,6 +455,7 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
       if (key === 'gateway restart --wait 30s') return ok();
       if (key === 'devices list --json') return ok('{"pending":[],"paired":[]}\n');
       if (key === 'qr --json --no-ascii') return ok('{"setupCode":"CODE-2","access":"full"}\n');
+      if (args.includes('--agent') && args[0] === 'models') return modelAuthResult(args);
       throw new Error(`Unexpected command on re-run: ${key}`);
     });
 
@@ -436,6 +464,7 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
       io: io2,
       env: {},
       rootDir: REPO_ROOT,
+      stateDir,
       isTTY: true,
       hasNodeModules: () => true,
       hasLegacyData: () => false,
@@ -448,12 +477,14 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
   }
 });
 
-test('stepApplyDefaults uses pre-onboard snapshot to preserve user-set values (including false/[]) and override unset ones', async () => {
+test('stepApplyDefaults uses pre-onboard snapshot to preserve user-set values (including false/[]) and override unset ones', async (t) => {
+  const stateDir = tempState(t);
   const { io } = createIo();
 
   // Pre-onboard snapshot had gateway.tls.enabled=false and tools.deny=[] set; gateway.bind was NOT set before onboard
   const { exec: snapExec } = createFakeExec((_bin, args) => {
     const key = args.join(' ');
+    if (key === 'config get talk --json') return ok(JSON.stringify({ realtime: { provider: 'custom' } }));
     if (key === 'config get gateway.tls.enabled --json') return ok('false\n');
     if (key === 'config get gateway.tls.autoGenerate --json') return ok('true\n');
     if (key === 'config get plugins.entries.vivic-replies.hooks.allowConversationAccess --json') return ok('false\n');
@@ -466,6 +497,7 @@ test('stepApplyDefaults uses pre-onboard snapshot to preserve user-set values (i
   let tokenGenerated = false;
   const { calls, exec } = createFakeExec((_bin, args) => {
     const key = args.join(' ');
+    if (key === 'config get agents --json') return ok(JSON.stringify({ entries: { main: { identity: { name: '自定义' } } } }));
     if (key === 'config get gateway.auth.token --json') return ok('{"source":"env","provider":"default","id":"GW_TOK"}\n');
     if (key === 'config get gateway.tailscale.mode --json') return ok('"off"\n');
     if (args[0] === 'config' && args[1] === 'patch') return ok();
@@ -477,6 +509,7 @@ test('stepApplyDefaults uses pre-onboard snapshot to preserve user-set values (i
     io,
     env: {},
     preOnboardDefaults,
+    stateDir,
     generateToken: () => {
       tokenGenerated = true;
       return 'nope';
@@ -507,7 +540,7 @@ test('stepApplyDefaults uses pre-onboard snapshot to preserve user-set values (i
       if (args[0] === 'config' && args[1] === 'patch') return ok();
       return notFound(args[2]);
     });
-    await stepApplyDefaults({ exec: tsExec, io, env: {}, preOnboardDefaults: new Set() });
+    await stepApplyDefaults({ exec: tsExec, io, stateDir, env: {}, preOnboardDefaults: new Set() });
     const tsPatch = JSON.parse(tsCalls.filter((c) => c.args[1] === 'patch')[1].input);
     assert.equal(tsPatch.gateway.bind, undefined);
     assert.equal(tsPatch.gateway.tls.enabled, true);
@@ -516,9 +549,10 @@ test('stepApplyDefaults uses pre-onboard snapshot to preserve user-set values (i
   // Auth patch failure redacts generated token in error output
   {
     const rawToken = 'SUPER_SECRET_TOKEN_VALUE_123456789012345678';
-    const { exec: errExec } = createFakeExec((_bin, args) => {
+    const { exec: errExec } = createFakeExec((_bin, args, options) => {
       if (args[0] === 'config' && args[1] === 'get') return notFound(args[2]);
       if (args[0] === 'config' && args[1] === 'patch') {
+        if (!JSON.parse(options.input).gateway?.auth) return ok();
         return { status: 1, stdout: '', stderr: `Failed writing token ${rawToken} to config\n`, error: null };
       }
       throw new Error(`Unexpected command: ${args.join(' ')}`);
@@ -531,6 +565,7 @@ test('stepApplyDefaults uses pre-onboard snapshot to preserve user-set values (i
           io,
           env: {},
           preOnboardDefaults: new Set(DEFAULT_CONFIG_ENTRIES.map(([k]) => k)),
+          stateDir,
           generateToken: () => rawToken,
         }),
       (err) => {
@@ -540,6 +575,219 @@ test('stepApplyDefaults uses pre-onboard snapshot to preserve user-set values (i
         return true;
       }
     );
+  }
+});
+
+const workspaceFiles = ['IDENTITY.md', 'SOUL.md', 'AGENTS.md', 'USER.md'];
+const readWorkspace = (dir) => workspaceFiles.map((name) => readFileSync(join(dir, name), 'utf8'));
+const chineseTemplates = () => readWorkspace(resolve(REPO_ROOT, 'templates/workspace'));
+const defaultsTestEnv = { OPENCLAW_GATEWAY_TOKEN: 'test-token' };
+
+test('第六步预览不落盘，新装写入四份中文模板并给隐式主助手命名', async (t) => {
+  const stateDir = tempState(t);
+  const config = {};
+  const { calls, exec } = createConfigExec(config);
+  const { io, logs } = createIo();
+  const options = { exec, io, stateDir, env: defaultsTestEnv };
+  await stepApplyDefaults({ ...options, dryRun: true });
+  assert.deepEqual(readdirSync(stateDir), []);
+  assert.equal(calls.length, 0);
+  assert.ok(logs.some((line) => line.includes('中文模板')));
+
+  await stepApplyDefaults(options);
+  assert.deepEqual(readWorkspace(join(stateDir, 'workspace')), chineseTemplates());
+  assert.equal(config.agents.entries.main.identity.name, 'Vivic');
+  assert.deepEqual(config.talk.realtime, expectedTalk);
+  const count = calls.filter((call) => call.args[1] === 'patch').length;
+  await stepApplyDefaults(options);
+  assert.equal(calls.filter((call) => call.args[1] === 'patch').length, count);
+});
+
+test('第六步按主助手自己的工作区替换四份完整的原版模板，保留其他助手', async (t) => {
+  const stateDir = tempState(t);
+  const dir = join(stateDir, 'personal');
+  mkdirSync(dir);
+  const originals = readWorkspace(resolve(REPO_ROOT, 'node_modules/openclaw/docs/reference/templates'))
+    .map((text) => text.slice(text.indexOf('\n# ') + 1));
+  workspaceFiles.forEach((name, i) => writeFileSync(join(dir, name), originals[i]));
+  const config = { agents: {
+    defaults: { systemAgent: { agentId: 'home' }, workspace: '~/elsewhere' },
+    entries: { Home: { workspace: '~/personal', identity: { name: 'HOME', emoji: '星' } }, main: { name: '保留' } },
+  } };
+  const { exec } = createConfigExec(config);
+  const options = { exec, io: createIo().io, stateDir, homeDir: stateDir, env: defaultsTestEnv };
+  await stepApplyDefaults(options);
+  assert.deepEqual(config.agents.entries.Home.identity, { name: 'Vivic', emoji: '星' });
+  assert.deepEqual(config.agents.entries.main, { name: '保留' });
+  assert.deepEqual(readWorkspace(dir), chineseTemplates());
+  assert.deepEqual(readdirSync(stateDir), ['personal']);
+
+  const edited = [originals[0].replace('**Emoji:**', '**Emoji:** 🌟'), originals[1] + 'Speak softly.\n',
+    '# 从旧版搬来的助手约定\n', originals[3] + '- Prefer Chinese.\n'];
+  workspaceFiles.forEach((name, i) => writeFileSync(join(dir, name), edited[i]));
+  config.agents.entries.Home.identity.name = '小星';
+  await stepApplyDefaults(options);
+  assert.deepEqual(readWorkspace(dir), edited);
+  assert.equal(config.agents.entries.Home.identity.name, '小星');
+  writeFileSync(join(dir, 'IDENTITY.md'), originals[0]);
+  rmSync(join(dir, 'SOUL.md'));
+  await stepApplyDefaults(options);
+  assert.deepEqual(readWorkspace(dir), [...chineseTemplates().slice(0, 2), ...edited.slice(2)]);
+});
+
+test('第六步兼容助手列表，主助手没有专属工作区时使用默认的相对路径', async (t) => {
+  const stateDir = tempState(t);
+  const dir = join(stateDir, 'shared');
+  const other = { id: 'main', identity: { name: '原名' }, workspace: '~/unused' };
+  const config = { agents: {
+    defaults: { workspace: relative(process.cwd(), dir) },
+    list: [other, { id: 'Home', default: true, identity: { emoji: '星' } }],
+  } };
+  const { exec } = createConfigExec(config);
+  await stepApplyDefaults({ exec, io: createIo().io, homeDir: stateDir, stateDir, env: defaultsTestEnv });
+  assert.deepEqual(readWorkspace(dir), chineseTemplates());
+  assert.deepEqual(config.agents.list, [other, { id: 'Home', default: true, identity: { emoji: '星', name: 'Vivic' } }]);
+  assert.deepEqual(readdirSync(stateDir), ['shared']);
+});
+
+test('实时语音按引导前的提供方决定是否写入，合并时保留各家的配置', async (t) => {
+  const stateDir = tempState(t);
+  const other = { model: 'other-model' };
+  const vivic = { apiKey: { source: 'env', provider: 'default', id: 'VIVIC_KEY' }, voice: '温和' };
+  for (const providers of [{ other }, { vivic }]) {
+    const config = { talk: { realtime: { providers } } };
+    const { exec } = createConfigExec(config);
+    const options = { exec, stateDir, io: createIo().io, env: defaultsTestEnv };
+    const preOnboardDefaults = await snapshotPreOnboardDefaults(options);
+    config.talk.realtime.provider = Object.keys(providers)[0];
+    await stepApplyDefaults({ ...options, preOnboardDefaults });
+    assert.deepEqual(config.talk.realtime, providers.other ? { provider: 'other', providers: { other } } :
+      { ...expectedTalk, providers: { vivic } });
+  }
+  const customized = { provider: 'other', mode: 'transcription', providers: { other } };
+  const config = { talk: { realtime: structuredClone(customized) } };
+  const { exec } = createConfigExec(config);
+  await stepApplyDefaults({ exec, stateDir, io: createIo().io, env: defaultsTestEnv });
+  assert.deepEqual(config.talk.realtime, customized);
+});
+
+test('显式多助手按 OpenClaw 的实际目录写入，尊重中英文工作区名字', async (t) => {
+  const stateDir = tempState(t);
+  const shared = join(stateDir, 'shared');
+  const workspace = join(shared, 'home');
+  mkdirSync(workspace, { recursive: true });
+  writeFileSync(join(shared, 'USER.md'), '另一个助手的资料');
+  const config = { agents: {
+    ownership: 'explicit', defaults: { systemAgent: { agentId: 'home' }, workspace: shared },
+    entries: { main: {}, Home: { identity: { name: 'HOME' } } },
+  } };
+  const { exec } = createConfigExec(config);
+  const options = { exec, io: createIo().io, env: defaultsTestEnv, stateDir };
+  for (const content of ['Name: 小星', '- **Name:** 小星', '名字：小星', '- **名字**：小星', '- **Name:**\n  小星']) {
+    writeFileSync(join(workspace, 'IDENTITY.md'), content);
+    await stepApplyDefaults(options);
+    assert.equal(config.agents.entries.Home.identity.name, 'HOME');
+    assert.equal(readFileSync(join(workspace, 'IDENTITY.md'), 'utf8'), content);
+  }
+  assert.deepEqual(readdirSync(shared).sort(), ['USER.md', 'home']);
+  assert.equal(readFileSync(join(shared, 'USER.md'), 'utf8'), '另一个助手的资料');
+  assert.deepEqual(readWorkspace(workspace).slice(1), chineseTemplates().slice(1));
+  writeFileSync(join(workspace, 'IDENTITY.md'), '- **Name:**\n  _(pick something you like)_');
+  await stepApplyDefaults(options);
+  assert.equal(config.agents.entries.Home.identity.name, 'Vivic');
+});
+
+test('旧发布包中的英文工作约定和用户模板也按全文识别', async (t) => {
+  const stateDir = tempState(t);
+  const dir = join(stateDir, 'workspace');
+  mkdirSync(dir);
+  const originals = readWorkspace(resolve(REPO_ROOT, 'node_modules/openclaw/docs/reference/templates'))
+    .map((text) => text.slice(text.indexOf('\n# ') + 1));
+  // 2026.11.7–.9 到 .10–.13 两组发布正文之间的全部差异。
+  originals[2] = originals[2]
+    .replace('- Keep only current directives, without date/status metadata; all text counts toward the 4,000-character prompt budget.',
+      '- Precede each directive with `<!-- observed: YYYY-MM-DD | status: active -->`.')
+    .replace('replace the old directive in place. Preserve useful dated history in daily memory, not `USER.md`. Never leave contradictory directives.',
+      'mark the old entry `superseded` and rewrite the active directive in place. Never leave contradictory active directives.');
+  originals[3] = originals[3]
+    .replace('- Prefer concise progress', '<!-- observed: YYYY-MM-DD | status: active -->\n\n- Prefer concise progress')
+    .replace('Keep only current directives; no date or status metadata is required.',
+      'Record the observation date and either `active` or `superseded` on the metadata line.')
+    .replace('replace the old directive in place. If history matters, record it with its observation date in `memory/YYYY-MM-DD.md`, not here.',
+      'mark the old entry `superseded` and rewrite the active directive in place. Never append a contradictory active directive.')
+    .replace(' All text counts, including comments and history; the loader does not filter them.', '')
+    .replace('before you save this file. Never leave a placeholder directive.',
+      'and a real observation date before you save this file. Never leave a placeholder directive `active`.')
+    .replace('- Prefer ...', '<!-- observed: YYYY-MM-DD | status: active -->\n\n- Prefer ...');
+  workspaceFiles.forEach((name, i) => writeFileSync(join(dir, name), originals[i].replaceAll('\n', '\r\n')));
+  const options = { exec: createConfigExec({}).exec, io: createIo().io, env: defaultsTestEnv, stateDir };
+  await stepApplyDefaults(options);
+  assert.deepEqual(readWorkspace(dir), chineseTemplates());
+  writeFileSync(join(dir, 'USER.md'), originals[3] + 'My change.\n');
+  await stepApplyDefaults(options);
+  assert.equal(readFileSync(join(dir, 'USER.md'), 'utf8'), originals[3] + 'My change.\n');
+});
+
+test('实时语音保留隐式提供方和单独选择的模式，只针对 Vivic 补缺项', async (t) => {
+  const stateDir = tempState(t);
+  for (const original of [
+    { providers: { openai: { model: 'my-model' } } }, { mode: 'transcription' }, { transport: 'webrtc' },
+    { brain: 'none' }, { consultRouting: 'force-agent-consult' }, { provider: 'other' },
+    { provider: 'vivic', mode: 'stt-tts', transport: 'webrtc', providers: { other: {} } },
+    { providers: { vivic: { voice: '保留' } }, brain: 'none' },
+  ]) {
+    const config = { talk: { realtime: structuredClone(original) } };
+    const { exec } = createConfigExec(config);
+    await stepApplyDefaults({ exec, io: createIo().io, env: defaultsTestEnv, stateDir });
+    const vivic = original.provider === 'vivic' || original.providers?.vivic;
+    assert.deepEqual(config.talk.realtime, vivic ? {
+      ...expectedTalk, ...original, providers: { vivic: {}, ...original.providers },
+    } : original);
+  }
+});
+
+test('第六步保留 Talk、实时模型、助手语音模型和转写插件在引导前或引导中作出的选择', async (t) => {
+  for (const before of [
+    { agents: { defaults: { voiceModel: 'openai/gpt-realtime-2.1' } } },
+    { agents: { defaults: { systemAgent: { agentId: 'home' } }, entries: { main: {}, home: { voiceModel: { fallbacks: ['xai/voice'] } } } } },
+    { talk: { agentId: 'speaker' }, agents: { entries: { main: {}, speaker: { voiceModel: 'google/live' } } } },
+    { talk: { provider: 'openai', providers: { openai: { voice: 'alloy' } } } },
+    { talk: { providers: { openai: {} } } }, { talk: { realtime: { model: 'gpt-realtime-2.1' } } },
+    { plugins: { entries: { 'voice-call': { config: { streaming: { providers: { deepgram: {} } } } } } } },
+    { tools: { media: { models: [{ provider: 'deepgram', model: 'nova-3' }] } } },
+  ]) {
+    const config = structuredClone(before);
+    const { calls, exec } = createConfigExec(config);
+    const options = { stateDir: tempState(t), exec, io: createIo().io, env: defaultsTestEnv };
+    const preOnboardDefaults = await snapshotPreOnboardDefaults(options);
+    await stepApplyDefaults({ ...options, preOnboardDefaults });
+    assert.deepEqual(config.talk, before.talk);
+    delete config.talk;
+    delete config.agents;
+    delete config.tools;
+    delete config.plugins;
+    await stepApplyDefaults({ ...options, preOnboardDefaults });
+    assert.equal(config.talk, undefined);
+    assert.ok(calls.filter((c) => c.args[1] === 'patch').every((c) => !JSON.parse(c.input).talk));
+
+    const later = structuredClone(before);
+    await stepApplyDefaults({ ...options, exec: createConfigExec(later).exec, preOnboardDefaults: new Set() });
+    assert.deepEqual(later.talk, before.talk);
+  }
+  const config = { agents: { entries: { main: {}, sibling: { voiceModel: 'openai/voice' } } } };
+  await stepApplyDefaults({ stateDir: tempState(t), exec: createConfigExec(config).exec, io: createIo().io, env: defaultsTestEnv });
+  assert.deepEqual(config.talk.realtime, expectedTalk);
+});
+
+test('引导前 OpenClaw 已自动选中语音提供方时保留其路由，刚装好的空配置仍接 Vivic', async (t) => {
+  for (const activeVoice of ['openai', 'vivic', null]) {
+    const config = { agents: { entries: { main: {} } } };
+    const { exec, calls } = createConfigExec(config, { routing: { activeVoice } });
+    const options = { exec, stateDir: tempState(t), env: defaultsTestEnv, io: createIo().io };
+    const snapshot = await snapshotPreOnboardDefaults(options);
+    await stepApplyDefaults({ ...options, preOnboardDefaults: snapshot });
+    assert.equal(config.talk?.realtime?.provider, activeVoice === 'openai' ? undefined : 'vivic');
+    assert.equal(calls.filter((c) => c.args[0] === '--input-type=module').length, 1);
   }
 });
 
@@ -740,23 +988,60 @@ test('stepConfigureModels patches all 3 models at once and continues with warnin
   assert.ok(logs.some((l) => l.includes('Unknown model: openai/gpt-6.2-astra')));
 });
 
-function createFallbackExec(availableKeys, config, patchResult = ok()) {
-  return createFakeExec((_bin, args) => {
-    if (args.join(' ') === 'models list --all --json') {
-      const keys = [
-        'openai/gpt-6.2-astra',
-        'kimi/kimi-for-coding',
-        'deepseek/deepseek-v4-pro',
-        'xai/grok-4.7',
-        'other/model',
-      ];
-      return ok(JSON.stringify({ models: keys.map((key) => ({ key, available: availableKeys.includes(key) })) }));
+const memberProfiles = [
+  { id: 'kimi:member', provider: 'kimi', type: 'api_key' },
+  { id: 'openai:member', provider: 'openai', type: 'oauth' },
+  { id: 'xai:member', provider: 'xai', type: 'oauth' },
+];
+
+function modelAuthResult(args, { profiles = memberProfiles, orders = {}, sources, runtimeAuthRoutes = [], modelRouteIssues = [], oauth, aliases, resolvedDefault } = {}) {
+  if (args[1] === 'status') {
+    const providers = sources ?? [...new Set(profiles.map((p) => p.provider))]
+      .map((provider) => ({ provider, effective: { kind: 'profiles' } }));
+    return ok(JSON.stringify({ aliases, resolvedDefault, auth: { providers, runtimeAuthRoutes, modelRouteIssues, oauth } }));
+  }
+  if (args[2] === 'list') return ok(JSON.stringify({ profiles }));
+  if (args[2] === 'order' && args[3] === 'get') {
+    return ok(JSON.stringify({ order: orders[args[args.indexOf('--provider') + 1]] ?? null }));
+  }
+  throw new Error(`Unexpected model command: ${args.join(' ')}`);
+}
+
+function createConfigExec(config, { routing, models = ok('{"models":[]}'), patchResult = ok(), ignorePatch } = {}) {
+  return createFakeExec((_bin, args, options) => {
+    if (args[0] === '--input-type=module') return ok(JSON.stringify({ provider: routing?.activeVoice ?? null }));
+    if (args.join(' ') === 'gateway status --no-probe --json') {
+      return ok(JSON.stringify(routing?.gateway ?? { service: { loaded: false }, port: { status: 'free' } }));
     }
-    if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') {
-      return Object.hasOwn(config, args[2]) ? ok(JSON.stringify(config[args[2]])) : notFound(args[2]);
+    if (args.join(' ') === 'plugins list --json') {
+      const plugins = ['openai', 'xai', 'deepgram', 'google'].map((id) => ({
+        id, enabled: true, mediaUnderstandingProviderIds: [id], rootDir: resolve(REPO_ROOT, 'node_modules/openclaw/dist/extensions', id),
+      }));
+      return ok(JSON.stringify({ plugins }));
     }
-    if (args.join(' ') === 'config patch --stdin') return patchResult;
+    if (args.join(' ') === 'models list --all --json') return models;
+    if (args.includes('--agent') && args[0] === 'models') return modelAuthResult(args, routing);
+    if (args[0] === 'config' && args[1] === 'get') return configGet(config, args[2]);
+    if (args[0] === 'config' && args[1] === 'patch') {
+      if (!args.includes('--dry-run') && patchResult.status === 0 && !ignorePatch) {
+        mergeInto(config, JSON.parse(options.input));
+      }
+      return patchResult;
+    }
     throw new Error(`Unexpected: ${args.join(' ')}`);
+  });
+}
+
+function createFallbackExec(availableKeys, paths, patchResult, routing) {
+  const config = {};
+  for (const [path, value] of Object.entries(paths)) {
+    const nested = path.split('.').reduceRight((v, k) => ({ [k]: v }), value);
+    mergeInto(config, nested);
+  }
+  const catalog = [...Object.values(FALLBACK_MODEL_BY_PROVIDER), 'other/model'];
+  return createConfigExec(config, {
+    models: ok(JSON.stringify({ models: catalog.map((key) => ({ key, available: availableKeys.includes(key) })) })),
+    patchResult, routing,
   });
 }
 
@@ -765,7 +1050,7 @@ test('stepConfigureFallbacks only uses models OpenClaw marks available and skips
   const { calls, exec } = createFallbackExec(['openai/gpt-6.2-astra'], {
     'agents.defaults.model': { primary: 'openai/gpt-6.2-astra' },
   });
-  assert.deepEqual(await stepConfigureFallbacks({ exec, io }), { ok: true, skipped: true });
+  assert.deepEqual(await stepConfigureFallbacks({ exec, io, env: {} }), { ok: true, skipped: true });
   assert.equal(calls.some((call) => call.args[1] === 'patch'), false);
 });
 
@@ -787,7 +1072,7 @@ test('stepConfigureFallbacks writes ordered chat, subagent and utility fallbacks
     'agents.defaults.subagents.model': { primary: 'openai/gpt-6.2-sol' },
     'agents.defaults.utilityModel': { primary: grok },
   });
-  assert.equal((await stepConfigureFallbacks({ exec, io })).ok, true);
+  assert.equal((await stepConfigureFallbacks({ exec, io, env: {}, confirm: scriptedConfirm(['n']).confirm })).ok, true);
   const patches = calls.filter((call) => call.args[1] === 'patch');
   assert.equal(patches.length, 1);
   assert.deepEqual(JSON.parse(patches[0].input), {
@@ -808,8 +1093,8 @@ test('stepConfigureFallbacks skips unavailable models and string-form primaries 
     'agents.defaults.model': '${VIVIC_CHAT_MODEL}',
     'agents.defaults.subagents.model': 'openai/gpt-6.2-sol',
     'agents.defaults.utilityModel': { primary: 'openai/gpt-6-luna' },
-  });
-  assert.equal((await stepConfigureFallbacks({ exec, io })).ok, true);
+  }, undefined, { resolvedDefault: 'custom/chat' });
+  assert.equal((await stepConfigureFallbacks({ exec, io, env: {} })).ok, true);
   const patches = calls.filter((call) => call.args[1] === 'patch');
   assert.equal(patches.length, 1);
   assert.deepEqual(JSON.parse(patches[0].input), {
@@ -826,11 +1111,11 @@ test('stepConfigureFallbacks preserves existing lists, including empty lists, in
     'agents.defaults.utilityModel': { primary: 'custom/utility', fallbacks: [] },
   };
   const existing = createFallbackExec(available, config);
-  assert.deepEqual(await stepConfigureFallbacks({ exec: existing.exec, io }), { ok: true, skipped: true });
+  assert.deepEqual(await stepConfigureFallbacks({ exec: existing.exec, io, env: {} }), { ok: true, skipped: true });
   assert.equal(existing.calls.some((call) => call.args[1] === 'patch'), false);
 
   const missing = createFallbackExec(available, { ...config, 'agents.defaults.utilityModel': { primary: 'custom/utility' } });
-  await stepConfigureFallbacks({ exec: missing.exec, io });
+  await stepConfigureFallbacks({ exec: missing.exec, io, env: {} });
   const patches = missing.calls.filter((call) => call.args[1] === 'patch');
   assert.equal(patches.length, 1);
   assert.deepEqual(JSON.parse(patches[0].input), {
@@ -841,10 +1126,11 @@ test('stepConfigureFallbacks preserves existing lists, including empty lists, in
 test('stepConfigureFallbacks skips an unreadable model list and continues after a failed patch', async () => {
   for (const result of [{ status: 1, stderr: 'list unavailable' }, ok('invalid JSON')]) {
     const { io, logs } = createIo();
-    const { calls, exec } = createFakeExec(() => result);
-    assert.deepEqual(await stepConfigureFallbacks({ exec, io }), { ok: true, skipped: true });
-    assert.deepEqual(calls.map((call) => call.args), [['models', 'list', '--all', '--json']]);
-    assert.ok(logs.includes('没能读取已登录的模型服务，跳过备用模型设置'));
+    const { calls, exec } = createConfigExec({}, { models: result });
+    assert.deepEqual(await stepConfigureFallbacks({ exec, io, env: {} }), { ok: true, skipped: true });
+    assert.deepEqual(calls.map((call) => call.args), [['models', 'list', '--all', '--json'], ['config', 'get', 'agents', '--json'], ['config', 'get', 'tools.media', '--json'],
+      ['models', 'status', '--json', '--agent', 'main']]);
+    assert.ok(logs.some((line) => line.includes('仍检查已有备用')));
   }
 
   const { io, logs } = createIo();
@@ -853,9 +1139,747 @@ test('stepConfigureFallbacks skips an unreadable model list and continues after 
     { 'agents.defaults.model': { primary: 'openai/gpt-6.2-astra' } },
     { status: 1, stderr: 'patch failed' }
   );
-  assert.deepEqual(await stepConfigureFallbacks({ exec, io }), { ok: true, partialError: true });
+  assert.deepEqual(await stepConfigureFallbacks({ exec, io, env: {}, confirm: scriptedConfirm(['n']).confirm }), { ok: true, partialError: true });
   assert.equal(calls.filter((call) => call.args[1] === 'patch').length, 1);
   assert.ok(logs.includes('没能设置备用模型，继续安装'));
+});
+
+test('第九步按实际主助手的会员主模型询问一次，清理并逐项核对六个备用列表', async () => {
+  const { openai, kimi, xai, deepseek } = FALLBACK_MODEL_BY_PROVIDER;
+  const extra = 'other/metered';
+  const otherAgent = { model: { primary: openai, fallbacks: [deepseek] } };
+  for (const shape of ['entries', 'list', 'list-to-entries']) {
+    const main = {
+      model: { primary: kimi, fallbacks: [deepseek, openai] },
+      subagents: { model: { fallbacks: [extra, deepseek] } },
+      utilityModel: { fallbacks: [extra, xai] },
+    };
+    const config = { agents: {
+      defaults: {
+        systemAgent: { agentId: 'home' },
+        model: { primary: deepseek, fallbacks: [extra, kimi] },
+        subagents: { model: { primary: openai, fallbacks: [deepseek, xai, kimi] } },
+        utilityModel: { primary: xai, fallbacks: [deepseek] },
+      },
+      ...(shape === 'entries' ? { entries: { main: otherAgent, Home: main } } :
+        { list: [{ id: 'main', ...otherAgent }, { id: 'Home', ...main }] }),
+    } };
+    // 即使目录暂时不可用，原来配置了的按量备用仍然要清理。
+    const { calls, exec: configExec } = createConfigExec(config, { models: { status: 1, stderr: 'offline' } });
+    const exec = (bin, args, options) => {
+      const result = configExec(bin, args, options);
+      if (shape === 'list-to-entries' && args[1] === 'patch') {
+        config.agents.entries = Object.fromEntries(config.agents.list.map(({ id, ...entry }) => [id, entry]));
+        delete config.agents.list;
+      }
+      return result;
+    };
+    const asked = scriptedConfirm(['']);
+    const options = { exec, io: createIo().io, env: {}, confirm: asked.confirm };
+    await stepConfigureFallbacks(options);
+    assert.deepEqual(asked.prompts, [`检测到按量计费模型（${extra}、${deepseek}），要只用会员额度、不把按量计费模型设为备用吗？[Y/n] `]);
+    const defaults = config.agents.defaults;
+    assert.deepEqual(defaults.model, { primary: deepseek, fallbacks: [kimi] });
+    assert.deepEqual(defaults.subagents.model, { primary: openai, fallbacks: [xai, kimi] });
+    assert.deepEqual(defaults.utilityModel, { primary: xai, fallbacks: [] });
+    const owner = config.agents.entries?.Home ?? config.agents.list[1];
+    assert.deepEqual(owner.model, { primary: kimi, fallbacks: [openai] });
+    assert.deepEqual(owner.subagents.model, { fallbacks: [] });
+    assert.deepEqual(owner.utilityModel, { fallbacks: [xai] });
+    const sibling = config.agents.entries?.main ?? config.agents.list[0];
+    assert.deepEqual(sibling.model.fallbacks, [deepseek]);
+    const patches = calls.filter((call) => call.args[1] === 'patch');
+    assert.equal(patches.length, 1);
+    assert.deepEqual(patches[0].args, ['config', 'patch', '--stdin']);
+    const paths = ['agents.defaults', shape === 'list' ? 'agents.list[1]' : 'agents.entries.Home']
+      .flatMap((base) => ['model', 'subagents.model', 'utilityModel'].map((role) => `${base}.${role}`));
+    paths.unshift('agents');
+    const afterPatch = calls.slice(calls.indexOf(patches[0]) + 1);
+    assert.deepEqual(afterPatch.slice(0, paths.length).map((c) => c.args), paths.map((path) => ['config', 'get', path, '--json']));
+    assert.ok(afterPatch.some((call) => call.args.join(' ') === 'models auth list --json --agent Home'));
+    assert.deepEqual(await stepConfigureFallbacks(options), { ok: true, skipped: true });
+  }
+});
+
+test('第九步只在备用候选或已用的槽位中有按量模型时询问，过滤完显式保存空数组', async () => {
+  const { deepseek, xai } = FALLBACK_MODEL_BY_PROVIDER;
+  const oldBackup = 'other/old-backup';
+  const models = ok(JSON.stringify({ models: [{ key: deepseek, available: true }] }));
+  for (const answer of ['y', 'n']) {
+    const config = { agents: {
+      defaults: { model: { primary: xai }, subagents: { model: { primary: xai } } },
+      entries: { main: { model: xai, utilityModel: { fallbacks: [oldBackup] } } },
+    } };
+    const { exec } = createConfigExec(config, { models });
+    const asked = scriptedConfirm([answer]);
+    const options = { exec, io: createIo().io, env: {}, confirm: asked.confirm };
+    await stepConfigureFallbacks(options);
+    assert.deepEqual(asked.prompts, [`检测到按量计费模型（${deepseek}、${oldBackup}），要只用会员额度、不把按量计费模型设为备用吗？[Y/n] `]);
+    const expected = answer === 'y' ? [] : [deepseek];
+    assert.deepEqual(config.agents.defaults.model.fallbacks, expected);
+    assert.deepEqual(config.agents.defaults.subagents.model.fallbacks, expected);
+    assert.deepEqual(config.agents.entries.main.utilityModel.fallbacks, answer === 'y' ? [] : [oldBackup]);
+    assert.equal(config.agents.entries.main.model, xai);
+    if (answer === 'y') assert.deepEqual(await stepConfigureFallbacks(options), { ok: true, skipped: true });
+  }
+  const config = { agents: { defaults: { model: { primary: xai } }, entries: { main: { model: deepseek } } } };
+  const { exec } = createConfigExec(config, { models });
+  await stepConfigureFallbacks({ exec, io: createIo().io, env: {}, confirm: scriptedConfirm([]).confirm });
+  assert.deepEqual(config.agents.defaults.model.fallbacks, [deepseek]);
+});
+
+test('用户选择只用会员后，写入失败、空数组未落盘或主助手读回仍有按量备用都中止', async () => {
+  const { openai, deepseek } = FALLBACK_MODEL_BY_PROVIDER;
+  for (const failure of ['patch', 'missing', 'override']) {
+    const config = { agents: {
+      defaults: { model: { primary: openai, ...(failure === 'override' ? { fallbacks: [] } : {}) } },
+      entries: { main: { utilityModel: { fallbacks: [deepseek] } } },
+    } };
+    const { exec } = createConfigExec(config, {
+      models: ok(JSON.stringify({ models: [{ key: deepseek, available: true }] })),
+      patchResult: failure === 'patch' ? { status: 1, stderr: 'write failed' } : ok(),
+      ignorePatch: true,
+    });
+    await assert.rejects(
+      stepConfigureFallbacks({ exec, io: createIo().io, env: {}, confirm: scriptedConfirm(['']).confirm }),
+      (err) => {
+        assert.ok(err instanceof SetupStepError);
+        const command = failure === 'patch' ? 'config patch --stdin' : failure === 'missing' ?
+          'config get agents.defaults.model --json' : 'config get agents.entries.main.utilityModel --json';
+        assert.ok(err.command.endsWith(command));
+        return true;
+      }
+    );
+  }
+});
+
+test('按主助手的实际账户和轮换顺序区分同一前缀下的会员与按量模型', async () => {
+  const { kimi, xai, openai } = FALLBACK_MODEL_BY_PROVIDER;
+  const paidAccount = { id: 'xai:metered', provider: 'xai', type: 'api_key' };
+  const paidPin = xai + '@xai:metered';
+  const memberPin = xai + '@xai:member';
+  for (const scenario of [
+    { profiles: [memberProfiles[0], memberProfiles[1], paidAccount], keep: [] },
+    { profiles: [...memberProfiles, paidAccount], orders: { xai: ['xai:member', 'xai:metered'] }, keep: [] },
+    { profiles: [...memberProfiles, paidAccount], auth: { order: { xai: ['xai:member'] } }, keep: [xai, memberPin] },
+    { profiles: [...memberProfiles, paidAccount], orders: { xai: ['xai:metered'] },
+      auth: { order: { xai: ['xai:member'] } }, keep: [] },
+    { profiles: [...memberProfiles, paidAccount], orders: { xai: ['xai:member'] }, keep: [xai, memberPin] },
+    { profiles: [...memberProfiles, paidAccount], orders: { xai: ['xai:member'] }, keep: [xai, memberPin],
+      sources: memberProfiles.map(({ provider }) => ({ provider, effective: { kind: 'profiles',
+        ...(provider === 'xai' && { detail: paidAccount.id }) } })) },
+    { profiles: [...memberProfiles, paidAccount],
+      auth: { profiles: { 'xai:member': { provider: 'xai', mode: 'oauth' } } }, keep: [xai, memberPin] },
+    { profiles: [...memberProfiles, paidAccount], orders: { xai: ['xai:removed'] }, keep: [] },
+    { profiles: memberProfiles, providers: { XAI: { apiKey: 'configured-key' } }, keep: [] },
+    { profiles: memberProfiles, providers: { xai: { models: [{ id: 'grok-4.7', request: { auth: { mode: 'header' } } }] } }, keep: [] },
+    { profiles: memberProfiles, env: { XAI_API_KEY: 'env-key' }, keep: [memberPin] },
+  ]) {
+    const config = { auth: scenario.auth, models: { providers: scenario.providers }, agents: {
+      defaults: { model: { primary: kimi, fallbacks: [xai, memberPin, paidPin, openai] } }, entries: { home: {} },
+    } };
+    const { calls, exec } = createConfigExec(config, { routing: scenario });
+    const asked = scriptedConfirm(['']);
+    await stepConfigureFallbacks({ exec, env: scenario.env ?? {}, io: createIo().io, confirm: asked.confirm });
+    assert.deepEqual(config.agents.defaults.model.fallbacks, [...scenario.keep, openai]);
+    assert.equal(asked.prompts.length, 1);
+    assert.ok(asked.prompts[0].includes(paidPin));
+    assert.ok(calls.filter((c) => c.args[0] === 'models' && ['auth', 'status'].includes(c.args[1]))
+      .every((c) => c.args.includes('--agent') && c.args.at(-1) === 'home'));
+  }
+});
+
+test('仅有 OpenAI 按量账户、Kimi 非会员端点或来源不明时不能确认主模型只用会员', async () => {
+  const { kimi, openai } = FALLBACK_MODEL_BY_PROVIDER;
+  for (const [primary, routing, providers] of [
+    [openai, { profiles: [{ id: 'openai:paid', provider: 'openai', type: 'api_key' }] }, {}],
+    [kimi, {}, { kimi: { baseUrl: 'https://api.moonshot.ai/v1' } }],
+    [kimi, { profiles: [] }, {}],
+    [kimi, { sources: [{ provider: 'kimi', effective: { kind: 'models.json' }, modelsJson: { source: 'models.json' } }] }, {}],
+  ]) {
+    const config = { agents: { defaults: { model: { primary } } }, models: { providers } };
+    const { calls, exec } = createConfigExec(config, { routing });
+    await assert.rejects(stepConfigureFallbacks({ exec, env: {}, io: createIo().io, confirm: scriptedConfirm(['']).confirm }),
+      (err) => err instanceof SetupStepError && err.rawOutput.includes('主聊天模型'));
+    assert.ok(!calls.some((call) => call.args[1] === 'patch'));
+  }
+});
+
+test('只用会员时一并处理字符串与对象形式的辅助和媒体模型，选否时保留', async () => {
+  const { kimi, xai, deepseek } = FALLBACK_MODEL_BY_PROVIDER;
+  for (const shape of ['entries', 'list']) {
+    for (const answer of ['y', 'n']) {
+      const other = { id: 'other', utilityModel: deepseek };
+      const main = { tools: { deny: ['canvas'] }, subagents: { model: deepseek }, utilityModel: { primary: deepseek },
+        pdfModel: deepseek, imageModel: { primary: deepseek, timeoutMs: 8000, fallbacks: [kimi, xai] },
+        mediaModels: { video: { primary: deepseek, fallbacks: [deepseek] } } };
+      const defaults = { systemAgent: { agentId: 'home' }, model: kimi, subagents: { model: { primary: deepseek } },
+        utilityModel: deepseek, imageModel: deepseek, pdfModel: { primary: deepseek, fallbacks: [xai, deepseek] },
+        voiceModel: { primary: kimi, fallbacks: [deepseek] }, mediaModels: { image: deepseek, music: kimi } };
+      const config = { agents: { defaults, ...(shape === 'list' ? { list: [other, { id: 'home', ...main }] } :
+        { entries: { home: main, other: { utilityModel: deepseek } } }) } };
+      const before = structuredClone(config);
+      const { exec } = createConfigExec(config);
+      const asked = scriptedConfirm([answer]);
+      await stepConfigureFallbacks({ exec, io: createIo().io, env: {}, confirm: asked.confirm });
+      assert.equal(asked.prompts.length, 1);
+      if (answer === 'n') {
+        assert.deepEqual(config, before);
+        continue;
+      }
+      const owner = config.agents.entries?.home ?? config.agents.list[1];
+      assert.equal(owner.subagents.model, kimi);
+      assert.deepEqual(owner.utilityModel, { primary: kimi });
+      assert.deepEqual(defaults.subagents.model, { primary: kimi });
+      assert.equal(defaults.utilityModel, kimi);
+      assert.equal(owner.pdfModel, undefined);
+      assert.deepEqual(owner.imageModel, { primary: kimi, timeoutMs: 8000, fallbacks: [xai] });
+      assert.deepEqual(owner.mediaModels.video, { fallbacks: [] });
+      assert.equal(defaults.imageModel, undefined);
+      assert.deepEqual(defaults.pdfModel, { primary: xai, fallbacks: [] });
+      assert.deepEqual(defaults.voiceModel, { primary: kimi, fallbacks: [] });
+      assert.deepEqual(defaults.mediaModels, { music: kimi });
+      assert.deepEqual(owner.tools.deny, ['canvas', 'image_generate', 'video_generate']);
+      assert.equal((config.agents.entries?.other ?? config.agents.list[0]).utilityModel, deepseek);
+      await stepConfigureFallbacks({ exec, io: createIo().io, env: {}, confirm: scriptedConfirm([]).confirm });
+    }
+  }
+});
+
+test('保存后核对辅助主模型、媒体模型和账户路由，任一项不符就停止', async () => {
+  const { kimi, xai, deepseek } = FALLBACK_MODEL_BY_PROVIDER;
+  for (const failure of ['utilityModel', 'pdfModel', 'auth', 'mediaModels']) {
+    const defaults = { model: { primary: kimi, fallbacks: [xai] }, utilityModel: deepseek, pdfModel: deepseek };
+    const routing = { profiles: [...memberProfiles] };
+    const fake = createConfigExec({ agents: { defaults } }, { routing });
+    const exec = (bin, args, options) => {
+      const result = fake.exec(bin, args, options);
+      if (args[1] === 'patch') {
+        if (failure === 'auth') routing.profiles.push({ id: 'xai:paid', provider: 'xai', type: 'api_key' });
+        else if (failure === 'mediaModels') defaults.mediaModels = { video: deepseek };
+        else defaults[failure] = deepseek;
+      }
+      return result;
+    };
+    await assert.rejects(stepConfigureFallbacks({ exec, env: {}, io: createIo().io, confirm: scriptedConfirm(['']).confirm }),
+      (err) => err instanceof SetupStepError && (failure === 'auth' ? err.rawOutput.includes(xai) :
+        failure === 'mediaModels' ? err.rawOutput.includes(deepseek) : err.command.includes(failure)));
+  }
+});
+
+test('会员别名和邮箱账户按完整编号匹配，带按量账户的别名也会被清理', async () => {
+  const { xai, kimi } = FALLBACK_MODEL_BY_PROVIDER;
+  const emailId = 'xai:me@example.com';
+  const routing = { profiles: [...memberProfiles, { id: emailId, provider: 'xai', type: 'oauth' },
+    { id: 'xai:paid', provider: 'xai', type: 'api_key' }], orders: { xai: [emailId] },
+    aliases: { Chat: kimi, Grok: xai, Paid: xai + '@xai:paid' }, resolvedDefault: kimi };
+  const model = { primary: 'Chat', fallbacks: ['Grok@' + emailId, 'Paid'] };
+  const { exec } = createConfigExec({ agents: { defaults: { model } } }, { routing });
+  await stepConfigureFallbacks({ exec, env: {}, io: createIo().io, confirm: scriptedConfirm(['']).confirm });
+  assert.deepEqual(model.fallbacks, ['Grok@' + emailId]);
+});
+
+test('无法解析别名时停止，已报告账户路由问题的具体模型不能作会员备用', async () => {
+  const { kimi, xai } = FALLBACK_MODEL_BY_PROVIDER;
+  const unknown = createConfigExec({ agents: { defaults: { model: 'unknown-alias' } } });
+  await assert.rejects(stepConfigureFallbacks({ exec: unknown.exec, env: {}, io: createIo().io }),
+    (err) => err instanceof SetupStepError && err.rawOutput.includes('unknown-alias'));
+  assert.ok(!unknown.calls.some((call) => call.args[1] === 'patch'));
+
+  const other = 'xai/model-with-route-issue';
+  const model = { primary: kimi, fallbacks: [xai, other] };
+  const routing = { modelRouteIssues: [{ provider: 'xai', model: 'model-with-route-issue', kind: 'missing-auth' }] };
+  const { exec } = createConfigExec({ agents: { defaults: { model } } }, { routing });
+  await stepConfigureFallbacks({ exec, env: {}, io: createIo().io, confirm: scriptedConfirm(['']).confirm });
+  assert.deepEqual(model.fallbacks, [xai]);
+});
+
+test('隐式主模型和环境变量主模型按 OpenClaw 实际解析的会员账户处理', async () => {
+  const { kimi, deepseek } = FALLBACK_MODEL_BY_PROVIDER;
+  for (const model of [undefined, '${VIVIC_CHAT_MODEL}']) {
+    const defaults = { model, utilityModel: deepseek };
+    const { exec } = createConfigExec({ agents: { defaults } }, { routing: { resolvedDefault: kimi } });
+    await stepConfigureFallbacks({ exec, env: {}, io: createIo().io, confirm: scriptedConfirm(['']).confirm });
+    assert.equal(defaults.utilityModel, kimi);
+    assert.equal(defaults.model, model);
+  }
+  const { xai } = FALLBACK_MODEL_BY_PROVIDER;
+  const defaults = { model: '${VIVIC_CHAT_MODEL}@xai:metered', utilityModel: deepseek };
+  const routing = { resolvedDefault: xai, orders: { xai: ['xai:member'] },
+    profiles: [...memberProfiles, { id: 'xai:metered', provider: 'xai', type: 'api_key' }] };
+  const { exec } = createConfigExec({ agents: { defaults } }, { routing });
+  await assert.rejects(stepConfigureFallbacks({ exec, env: {}, io: createIo().io, confirm: scriptedConfirm(['']).confirm }),
+    (err) => err instanceof SetupStepError && err.rawOutput.includes('@xai:metered'));
+});
+
+test('实效凭据和运行时路由优先于服务名前缀，Kimi Code 官方会员端点支持环境密钥', async () => {
+  const { openai, kimi } = FALLBACK_MODEL_BY_PROVIDER;
+  for (const effectiveKind of ['env', 'models.json', 'synthetic']) {
+    const routing = { profiles: [memberProfiles[1]], sources: [
+      { provider: 'openai', effective: { kind: 'profiles' } },
+      { provider: 'kimi', effective: { kind: 'env' }, env: { source: 'env: KIMI_API_KEY' } },
+    ], runtimeAuthRoutes: [{ provider: 'openai', effective: { kind: effectiveKind } }] };
+    const defaults = { model: kimi, utilityModel: openai };
+    const { exec } = createConfigExec({ agents: { defaults } }, { routing });
+    await stepConfigureFallbacks({ exec, env: {}, io: createIo().io, confirm: scriptedConfirm(['']).confirm });
+    assert.equal(defaults.utilityModel, kimi);
+  }
+});
+
+test('清空最后一个图片模型后阻止图片和 PDF 工具自行选付费提供方，并核对停用生效', async () => {
+  const { kimi, deepseek } = FALLBACK_MODEL_BY_PROVIDER;
+  for (const ignoreDeny of [false, true]) {
+    const config = { agents: { defaults: { model: kimi, imageModel: deepseek }, entries: { main: {}, other: {} } } };
+    const { exec: cli } = createConfigExec(config);
+    const exec = (bin, args, options) => {
+      const result = cli(bin, args, options);
+      if (ignoreDeny && args[1] === 'patch') delete config.agents.entries.main.tools;
+      return result;
+    };
+    const run = stepConfigureFallbacks({ exec, env: {}, io: createIo().io, confirm: scriptedConfirm(['']).confirm });
+    if (ignoreDeny) await assert.rejects(run, (err) => err instanceof SetupStepError && err.rawOutput.includes('媒体工具'));
+    else {
+      await run;
+      assert.deepEqual(config.agents.entries.main.tools.deny, ['image', 'pdf']);
+      assert.deepEqual(config.agents.entries.other, {});
+    }
+  }
+});
+
+test('OpenAI 原生模型路由及主助手账户顺序决定环境密钥是否可用', async () => {
+  const meter = { id: 'openai:meter', provider: 'openai', type: 'api_key' };
+  const account = memberProfiles.find((p) => p.provider === 'openai');
+  const all = [account, meter];
+  const env = { OPENAI_API_KEY: 'another-program-only' };
+  const mediaOff = Object.fromEntries(['image', 'audio', 'video'].map((key) => [key, { enabled: false }]));
+  for (const [primary, profiles, orders, providers] of [
+    ['openai/gpt-5.3-codex-spark', all, {}, {}],
+    ['openai/gpt-6.2-astra', all, {}, { openai: { api: 'openai-chatgpt-responses', baseUrl: 'https://chatgpt.com/backend-api/codex' } }],
+    ['openai/gpt-6.2-astra', all, { openai: [account.id] }, {}],
+    ['openai/gpt-6.2-astra', [account], {}, {}],
+    ['openai/gpt-6-astra@openai:member', all, {}, {}],
+  ]) {
+    const defaults = { model: primary, utilityModel: 'deepseek/paid' };
+    const config = { agents: { defaults }, tools: { media: mediaOff }, models: { providers } };
+    const routing = { profiles, orders, sources: [{ provider: 'openai', effective: { kind: 'profiles' }, env: { source: 'OPENAI_API_KEY' } }] };
+    const asked = scriptedConfirm(['']);
+    const { exec } = createConfigExec(config, { routing });
+    await stepConfigureFallbacks({ exec, env, confirm: asked.confirm, io: createIo().io });
+    assert.equal(defaults.utilityModel, primary);
+    assert.equal(asked.prompts.length, 1);
+    assert.ok(asked.prompts[0].includes('（deepseek/paid）'));
+  }
+  for (const ref of ['openai/gpt-5.6', 'openai/gpt-6-astra@openai:meter', 'openai/gpt-6-astra']) {
+    const config = { agents: { defaults: { model: ref } }, tools: { media: mediaOff } };
+    const { exec, calls } = createConfigExec(config, { routing: { profiles: all } });
+    await assert.rejects(stepConfigureFallbacks({ exec, env, confirm: scriptedConfirm(['']).confirm, io: createIo().io }),
+      (err) => err instanceof SetupStepError && err.rawOutput.includes(ref));
+    assert.ok(!calls.some((c) => c.args[1] === 'patch'));
+  }
+});
+
+test('附件共用列表按能力过滤，按量转写和决策只询问一次，保留本地命令和同用途会员设置', async () => {
+  const { kimi, openai } = FALLBACK_MODEL_BY_PROVIDER;
+  const local = { type: 'cli', command: '/opt/bin/whisper-cli', capabilities: ['audio'], args: ['-f', '{{MediaPath}}'] };
+  const image = { provider: 'openai', model: 'gpt-6-astra', capabilities: ['image'], profile: 'openai:member' };
+  for (const answer of ['y', 'n']) {
+    const config = { agents: { defaults: { model: kimi, decisionModel: 'google/gemini-decision-1', compaction: { model: 'deepseek/paid' } },
+      entries: { main: { decisionModel: 'openai/gpt-6-luna', tts: { summaryModel: 'deepseek/paid' } },
+        sibling: { decisionModel: 'google/other' } } }, tools: { media: { concurrency: 3,
+        models: [{ provider: 'deepgram', model: 'nova-3' }, image, local, { provider: 'google', model: 'gemini-video', capabilities: ['video'] }],
+        audio: { enabled: true, language: 'zh' }, video: { maxChars: 500 }, image: { preferredModel: openai } } } };
+    const original = structuredClone(config);
+    const { exec } = createConfigExec(config);
+    const asked = scriptedConfirm([answer]);
+    await stepConfigureFallbacks({ exec, env: {}, confirm: asked.confirm, io: createIo().io });
+    assert.equal(asked.prompts.length, 1);
+    for (const ref of ['deepgram/nova-3', 'google/gemini-video', 'google/gemini-decision-1', 'openai/gpt-6-luna']) assert.ok(asked.prompts[0].includes(ref));
+    if (answer === 'n') { assert.deepEqual(config, original); continue; }
+    assert.deepEqual(config.tools.media.models, [image, local]);
+    assert.deepEqual(config.tools.media.video, { maxChars: 500, enabled: false });
+    assert.deepEqual(config.tools.media.audio, original.tools.media.audio);
+    assert.deepEqual(config.tools.media.image, original.tools.media.image);
+    assert.equal(config.tools.media.concurrency, 3);
+    assert.equal(config.agents.defaults.decisionModel, '');
+    assert.equal(config.agents.defaults.compaction.model, kimi);
+    assert.deepEqual(config.agents.entries.main, { decisionModel: '', tts: { summaryModel: kimi } });
+    assert.deepEqual(config.agents.entries.sibling, original.agents.entries.sibling);
+    await stepConfigureFallbacks({ exec, env: {}, confirm: scriptedConfirm([]).confirm, io: createIo().io });
+  }
+});
+
+test('附件自动发现环境或账户里的按量凭据，清理后读回启用状态、列表和决策模型', async () => {
+  const { kimi } = FALLBACK_MODEL_BY_PROVIDER;
+  for (const failure of [null, 'enabled', 'models', 'decisionModel', 'credentials']) {
+    const config = { agents: { defaults: { model: kimi }, list: [{ id: 'home', decisionModel: 'google/decision' }] },
+      tools: { media: { models: [{ provider: 'deepgram', model: 'nova-3' }], audio: { echoTranscript: true } } } };
+    const routing = { profiles: [...memberProfiles] };
+    const fake = createConfigExec(config, { routing });
+    const exec = (bin, args, options) => {
+      const result = fake.exec(bin, args, options);
+      if (args[1] === 'patch') {
+        if (failure === 'enabled') config.tools.media.audio.enabled = true;
+        if (failure === 'models') config.tools.media.models.push({ provider: 'deepgram' });
+        if (failure === 'decisionModel') config.agents.list[0].decisionModel = 'google/paid';
+        if (failure === 'credentials') routing.profiles.push({ provider: 'google', id: 'google:paid', type: 'api_key' });
+      }
+      return result;
+    };
+    const run = stepConfigureFallbacks({ exec, env: { DEEPGRAM_API_KEY: 'test' }, confirm: scriptedConfirm(['']).confirm, io: createIo().io });
+    if (failure) await assert.rejects(run, (err) => err instanceof SetupStepError);
+    else {
+      await run;
+      assert.deepEqual(config.tools.media, { models: [], audio: { enabled: false, echoTranscript: true } });
+      assert.equal(config.agents.list[0].decisionModel, '');
+    }
+  }
+  const implicit = { agents: { defaults: { model: kimi } } };
+  const { exec } = createConfigExec(implicit);
+  const asked = scriptedConfirm(['']);
+  await stepConfigureFallbacks({ exec, env: { DEEPGRAM_API_KEY: 'test' }, confirm: asked.confirm, io: createIo().io });
+  assert.match(asked.prompts[0], /deepgram\/nova-3/);
+  assert.deepEqual(implicit.tools.media, { audio: { enabled: false } });
+});
+
+test('保留本机记忆嵌入，清除它的按量备用，远程嵌入单独停用', async () => {
+  const { kimi } = FALLBACK_MODEL_BY_PROVIDER;
+  for (const provider of ['local', 'openai']) {
+    const search = { provider, model: 'embedding-1', fallback: 'google' };
+    const config = { agents: { defaults: { model: kimi }, entries: { home: { memory: { search } } } } };
+    const { exec } = createConfigExec(config);
+    const asked = scriptedConfirm(['']);
+    await stepConfigureFallbacks({ exec, env: {}, confirm: asked.confirm, io: createIo().io });
+    assert.match(asked.prompts[0], /google\/embedding/);
+    if (provider === 'local') assert.deepEqual(search, { provider, model: 'embedding-1', fallback: 'none' });
+    else assert.equal(search.enabled, false);
+  }
+});
+
+test('未注册能力的会员条目不会挡住宿主自动选择按量转写，失效的首选条目同时移除', async () => {
+  const media = { models: [{ provider: 'kimi', model: 'kimi-for-coding' }, { provider: 'deepgram', model: 'nova-3' }],
+    audio: { preferredModel: 'deepgram/nova-3', language: 'zh' } };
+  const config = { agents: { defaults: { model: FALLBACK_MODEL_BY_PROVIDER.kimi } }, tools: { media } };
+  const { exec } = createConfigExec(config);
+  await stepConfigureFallbacks({ exec, env: { DEEPGRAM_API_KEY: 'test' }, confirm: scriptedConfirm(['']).confirm, io: createIo().io });
+  assert.deepEqual(media.audio, { enabled: false, language: 'zh' });
+  assert.deepEqual(media.models, [{ provider: 'kimi', model: 'kimi-for-coding' }]);
+});
+
+test('附件按显式 type 选择执行方式，仅启用自动发现且只有本地处理时保留设置', async () => {
+  const primary = FALLBACK_MODEL_BY_PROVIDER.kimi;
+  const media = { audio: { enabled: true } };
+  const config = { agents: { defaults: { model: primary } }, tools: { media } };
+  const routing = { profiles: [memberProfiles[0]] };
+  const { exec } = createConfigExec(config, { routing });
+  await stepConfigureFallbacks({ exec, env: {}, io: createIo().io, confirm: scriptedConfirm([]).confirm });
+  assert.deepEqual(media.audio, { enabled: true });
+  media.models = [{ type: 'provider', command: 'whisper', provider: 'deepgram', model: 'nova-3', capabilities: ['audio'] }];
+  await stepConfigureFallbacks({ exec, env: {}, io: createIo().io, confirm: scriptedConfirm(['']).confirm });
+  assert.deepEqual(media.models, []);
+  assert.equal(media.audio.enabled, false);
+});
+
+test('按模型与显式账户顺序判定会员，供应商汇总里的环境来源用于其他模型时保留聊天', async () => {
+  const chat = 'openai/gpt-6.2-astra';
+  const defaults = { model: chat, utilityModel: 'other/paid' };
+  const routing = { profiles: [...memberProfiles, { id: 'openai:meter', provider: 'openai', type: 'api_key' }],
+    orders: { openai: ['openai:member'] },
+    sources: [{ provider: 'openai', effective: { kind: 'env', detail: 'OPENAI_API_KEY' }, env: { source: 'OPENAI_API_KEY' } }] };
+  const config = { agents: { defaults }, tools: { media: {
+    image: { enabled: false }, audio: { enabled: false }, video: { enabled: false },
+  } } };
+  const { exec } = createConfigExec(config, { routing });
+  const asked = scriptedConfirm(['']);
+  await stepConfigureFallbacks({ exec, env: { OPENAI_API_KEY: 'test' }, io: createIo().io, confirm: asked.confirm });
+  assert.match(asked.prompts[0], /（other\/paid）/);
+  assert.equal(defaults.utilityModel, chat);
+});
+
+test('附件转写的固定会员账户和可轮换的首选账户按不同规则处理', async () => {
+  const safe = { provider: 'openai', model: 'gpt-transcribe', capabilities: ['audio'], profile: 'openai:member' };
+  const preferred = { ...safe, profile: undefined, preferredProfile: 'openai:member' };
+  const media = { models: [safe, preferred] };
+  const routing = { profiles: [...memberProfiles, { id: 'openai:meter', type: 'api_key', provider: 'openai' }] };
+  const config = { agents: { defaults: { model: FALLBACK_MODEL_BY_PROVIDER.kimi } }, tools: { media } };
+  const { exec } = createConfigExec(config, { routing });
+  await stepConfigureFallbacks({ exec, env: {}, confirm: scriptedConfirm(['']).confirm, io: createIo().io });
+  assert.deepEqual(media.models, [safe]);
+  assert.equal(media.audio?.enabled, undefined);
+});
+
+test('本机 OpenClaw 官方转写按音频接口选凭据，聊天顺序和 preferredProfile 均挡不住平台密钥', (t) => {
+  const state = tempState(t);
+  const dir = join(state, 'agents', 'main', 'agent');
+  mkdirSync(dir, { recursive: true });
+  const result = spawnSync(process.execPath, ['--input-type=module'], {
+    cwd: REPO_ROOT, encoding: 'utf8', timeout: 20_000,
+    env: { PATH: process.env.PATH, HOME: state, TMPDIR: state, OPENCLAW_HOME: state, OPENCLAW_STATE_DIR: state,
+      OPENCLAW_AGENT_DIR: dir, OPENCLAW_OFFLINE: '1', OPENAI_API_KEY: 'fixture-platform' },
+    input: `
+      import { replaceRuntimeAuthProfileStoreSnapshotsAsync } from 'openclaw/plugin-sdk/agent-runtime';
+      const { isOpenAiAudioConfigured } = await import(new URL('../extensions/openai/audio-transcription.js',
+        import.meta.resolve('openclaw/plugin-sdk/model-ref-parse')));
+      const agentDir = process.env.OPENCLAW_AGENT_DIR;
+      const profile = 'openai:member';
+      const credential = { provider: 'openai', type: 'oauth', access: 'fixture-member', expires: Date.now() + 86400000 };
+      await replaceRuntimeAuthProfileStoreSnapshotsAsync([{ agentDir, store: { version: 1, profiles: { [profile]: credential } } }]);
+      const request = { agentDir, cfg: { auth: { order: { openai: [profile] } } }, model: 'gpt-transcribe' };
+      // 原生预检在 OAuth 分支会拒绝自定义请求头，平台密钥分支接受。预检完全不发送音频。
+      const headers = { 'X-Test': 'local' };
+      const results = [];
+      for (const entry of [{ headers }, { headers, preferredProfile: profile }, { headers, profile }, { profile }]) {
+        results.push(await isOpenAiAudioConfigured({ ...request, ...entry }));
+      }
+      console.log(JSON.stringify(results));
+    `,
+  });
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1)), [true, true, false, true]);
+});
+
+test('聊天锁定会员时，附件转写单独检查环境、配置和账户，选择只用会员后关闭按量自动转写', async () => {
+  const transcribe = { provider: 'openai', model: 'gpt-transcribe', capabilities: ['audio'] };
+  const member = memberProfiles[1];
+  for (const source of ['shell', 'gateway-config', 'service-file', 'status', 'provider-key', 'implicit', 'decline']) {
+    const chat = source === 'provider-key' ? 'openai/gpt-5.3-codex-spark' : 'openai/gpt-6.2-astra';
+    const media = { models: [transcribe, { ...transcribe, preferredProfile: member.id }], audio: { language: 'zh' } };
+    if (source === 'implicit') delete media.models;
+    const config = { agents: { defaults: { model: chat } }, tools: { media } };
+    if (source === 'gateway-config') config.env = { vars: { OPENAI_API_KEY: 'test-only' } };
+    if (source === 'provider-key') {
+      config.models = { providers: { openai: { apiKey: { source: 'env', provider: 'default', id: 'TRANSCRIPTION_KEY' } } } };
+    }
+    const routing = { profiles: [member], orders: { openai: [member.id] },
+      sources: [{ provider: 'openai', effective: { kind: 'profiles' },
+        ...(source === 'status' && { env: { source: 'env: OPENAI_API_KEY' } }) }] };
+    if (source === 'service-file') {
+      routing.gateway = { service: { command: { environmentValueSources: { OPENAI_API_KEY: 'file' } } } };
+    }
+    const original = structuredClone(config);
+    const asked = scriptedConfirm([source === 'decline' ? 'n' : '']);
+    const env = ['shell', 'implicit', 'decline'].includes(source) ? { OPENAI_API_KEY: 'test-only' } : {};
+    const { exec } = createConfigExec(config, { routing });
+    await stepConfigureFallbacks({ exec, env, confirm: asked.confirm, io: createIo().io });
+    assert.equal(asked.prompts.length, 1, source);
+    assert.match(asked.prompts[0], /openai\/gpt-transcribe/);
+    assert.ok(!asked.prompts[0].includes(chat));
+    if (source === 'decline') { assert.deepEqual(config, original); continue; }
+    assert.deepEqual(media.audio, { language: 'zh', enabled: false });
+    assert.deepEqual(media.models, source === 'implicit' ? undefined : []);
+    assert.equal(config.agents.defaults.model, chat);
+    await stepConfigureFallbacks({ exec, env, confirm: scriptedConfirm([]).confirm, io: createIo().io });
+  }
+});
+
+test('官方转写保留锁定的会员账户，共用音视频条目按实际接口拆分', async () => {
+  const member = memberProfiles[1];
+  const audio = { provider: 'openai', model: 'gpt-transcribe', profile: member.id, capabilities: ['audio'] };
+  const shared = { ...audio, baseUrl: 'https://api.openai.com/', capabilities: ['audio', 'video'] };
+  const paused = { ...audio, profile: 'openai:unavailable' };
+  const lockedImage = { provider: 'openai', model: 'gpt-6-astra', profile: member.id, capabilities: ['image'] };
+  const local = { type: 'cli', command: 'whisper', capabilities: ['audio'] };
+  const invalid = [
+    { ...audio, profile: 'openai:unknown' }, { ...audio, profile: 'openai:meter' },
+    { ...audio, profile: 'openai:sharing' },
+    { ...audio, profile: undefined, model: 'gpt-transcribe@openai:member' },
+    { ...audio, request: { proxy: { mode: 'env-proxy' } } },
+    { ...audio, baseUrl: 'https://example.org/v1' },
+    { provider: 'openai', model: 'gpt-5.6', profile: member.id, capabilities: ['image'] },
+    { provider: 'xai', profile: 'xai:member', capabilities: ['audio'] },
+  ];
+  const media = { models: [shared, lockedImage, local, paused, ...invalid], audio: { enabled: true } };
+  const config = { agents: { defaults: { model: 'openai/gpt-5.3-codex-spark' } }, tools: { media } };
+  const routing = { profiles: [...memberProfiles, { ...member, id: 'openai:meter', type: 'api_key' },
+    { ...member, id: 'openai:unavailable', disabledUntil: '2099-01-01' },
+    { ...member, id: 'openai:sharing', authFlow: 'chatgpt-token-sharing' }], orders: { openai: [member.id] } };
+  const asked = scriptedConfirm(['']);
+  const { exec } = createConfigExec(config, { routing });
+  await stepConfigureFallbacks({ exec, env: { OPENAI_API_KEY: 'test-only', XAI_API_KEY: 'test-only' },
+    confirm: asked.confirm, io: createIo().io });
+  assert.equal(asked.prompts.length, 1);
+  assert.deepEqual(media.models, [{ ...shared, capabilities: ['audio'] }, lockedImage, local, paused]);
+  assert.equal(media.video.enabled, false);
+  assert.deepEqual(media.audio, { enabled: true });
+  assert.equal(media.image, undefined);
+});
+
+test('保持现有设置再选只用会员，清除 DeepSeek 并完整保留绑定过期会员账户的转写和模型槽位', async () => {
+  const member = { ...memberProfiles[1], expiresAt: '2000-01-01T00:00:00Z' };
+  const { openai, deepseek } = FALLBACK_MODEL_BY_PROVIDER;
+  const imageModel = 'gpt-6-astra';
+  const imageRef = `openai/${imageModel}@${member.id}`;
+  for (const health of [undefined, 'expired', 'missing']) {
+    const config = {
+      auth: { profiles: { [member.id]: { provider: 'openai', mode: 'oauth' } } },
+      agents: { defaults: { model: { primary: openai, fallbacks: [deepseek] }, imageModel: imageRef } },
+      tools: { media: {
+        models: [
+          { provider: 'openai', model: 'gpt-transcribe', profile: member.id, capabilities: ['audio'],
+            baseUrl: 'https://api.openai.com/v1', prompt: '专有词拼写：Vivic、小星。' },
+          { provider: 'openai', model: imageModel, profile: member.id, capabilities: ['image'] },
+        ],
+        audio: { enabled: true, echoTranscript: true, language: 'zh', preferredModel: 'openai/gpt-transcribe' },
+      } },
+    };
+    const expected = structuredClone(config);
+    expected.agents.defaults.model.fallbacks = [];
+    const { exec } = createConfigExec(config, { routing: {
+      profiles: [member],
+      oauth: health && { profiles: [{ profileId: member.id, status: health }] },
+      modelRouteIssues: [{ provider: 'openai', model: imageModel, ...(health === 'missing'
+        ? { kind: 'indeterminate' } : { kind: 'missing-auth', authRequirement: 'subscription' }) }],
+    } });
+    const asked = scriptedConfirm(['0', '', '']);
+    const options = { exec, io: createIo().io, confirm: asked.confirm, env: { OPENAI_API_KEY: 'fixture-platform-key' } };
+    const onboard = await stepRunOnboard(options);
+    assert.equal(onboard.kept, true);
+    await stepConfigureModels({ ...options, keepModels: onboard.kept });
+    await stepConfigureFallbacks(options);
+    assert.equal(asked.prompts.at(-1), `检测到按量计费模型（${deepseek}），要只用会员额度、不把按量计费模型设为备用吗？[Y/n] `);
+    assert.deepEqual(config, expected);
+  }
+});
+
+test('看图指定会员账户后仍按可轮换的凭据判断计费，官方转写保持锁定', async () => {
+  const member = { ...memberProfiles[1], cooldownUntil: '2099-01-01T00:00:00Z', cooldownReason: 'rate_limit' };
+  const paid = { id: 'openai:paid', provider: 'openai', type: 'api_key' };
+  const sharing = { ...memberProfiles[1], id: 'openai:sharing', authFlow: 'chatgpt-token-sharing' };
+  const image = { provider: 'openai', model: 'gpt-6-astra', profile: member.id, capabilities: ['image'] };
+  const audio = { provider: 'openai', model: 'gpt-transcribe', profile: member.id, capabilities: ['audio'], prompt: 'Vivic' };
+  const imageRef = `openai/${image.model}@${member.id}`;
+  for (const { extra, order, providerConfig, authoredKey, env = {}, metered } of [
+    { extra: paid, metered: true },
+    { extra: paid, order: [member.id, paid.id], metered: true },
+    { extra: paid, order: ['openai:removed'], metered: true },
+    { extra: sharing, metered: true },
+    { providerConfig: { apiKey: { source: 'env', provider: 'default', id: 'VISION_KEY' } },
+      env: { VISION_KEY: 'fixture-platform' }, metered: true },
+    { metered: false },
+    { env: { OPENAI_API_KEY: 'fixture-platform' }, metered: false },
+    { providerConfig: { apiKey: 'fixture-inline' }, metered: false },
+    { providerConfig: { apiKey: '__OPENCLAW_REDACTED__' }, authoredKey: 'fixture-inline', metered: false },
+    { providerConfig: { apiKey: '__OPENCLAW_REDACTED__' }, authoredKey: { source: 'env', provider: 'default', id: 'VISION_KEY' },
+      env: { VISION_KEY: 'fixture-platform' }, metered: true },
+    { extra: paid, order: [member.id], env: { OPENAI_API_KEY: 'fixture-platform' }, metered: false },
+    { extra: paid, providerConfig: { api: 'openai-chatgpt-responses' }, metered: false },
+  ]) {
+    const media = { models: [image, audio], image: { enabled: true }, audio: { enabled: true, language: 'zh' } };
+    const config = { agents: { defaults: { model: { primary: FALLBACK_MODEL_BY_PROVIDER.kimi, fallbacks: ['deepseek/paid'] } } },
+      tools: { media }, ...(providerConfig && { models: { providers: { openai: providerConfig } } }) };
+    const { exec } = createConfigExec(config, { routing: {
+      profiles: [memberProfiles[0], member, ...(extra ? [extra] : [])], orders: { openai: order },
+    } });
+    const asked = scriptedConfirm(['y']);
+    const readServiceEnvSources = () => ({ config: { models: { providers: { openai: { apiKey: authoredKey } } } } });
+    await stepConfigureFallbacks({ exec, env, readServiceEnvSources, confirm: asked.confirm, io: createIo().io });
+    assert.equal(asked.prompts.length, 1);
+    assert.equal(asked.prompts[0].includes(imageRef), metered, asked.prompts[0]);
+    assert.ok(!asked.prompts[0].includes(audio.model));
+    assert.deepEqual(config.agents.defaults.model.fallbacks, []);
+    assert.deepEqual(media.models, metered ? [audio] : [image, audio]);
+    assert.deepEqual(media.image, { enabled: !metered });
+    assert.deepEqual(media.audio, { enabled: true, language: 'zh' });
+  }
+});
+
+test('转写账户顺序可排除库里的按量账户，有平台密钥时只有固定会员转写仍可使用', async () => {
+  const member = memberProfiles[1];
+  const transcribe = { provider: 'openai', model: 'gpt-transcribe', capabilities: ['audio'] };
+  const routing = { profiles: [member, { ...member, id: 'openai:paid', type: 'api_key' }], orders: { openai: [member.id] } };
+  for (const fixed of [false, true]) {
+    const media = { models: [fixed ? { ...transcribe, profile: member.id } : transcribe], image: { enabled: false } };
+    const config = { agents: { defaults: { model: 'openai/gpt-5.3-codex-spark' } }, tools: { media } };
+    if (fixed) config.models = { providers: { openai: { apiKey: 'fixture-platform' } } };
+    const { exec } = createConfigExec(config, { routing });
+    const original = structuredClone(config);
+    await stepConfigureFallbacks({ exec, env: fixed ? { OPENAI_API_KEY: 'fixture-platform' } : {},
+      confirm: scriptedConfirm([]).confirm, io: createIo().io });
+    assert.deepEqual(config, original);
+  }
+  const media = { models: [{ ...transcribe, profile: 'openai:paid' }], audio: { language: 'zh' } };
+  const config = { agents: { defaults: { model: 'openai/gpt-6.2-astra' } }, tools: { media } };
+  const { exec } = createConfigExec(config, { routing });
+  await stepConfigureFallbacks({ exec, env: {}, confirm: scriptedConfirm(['']).confirm, io: createIo().io });
+  assert.deepEqual(media, { models: [], audio: { language: 'zh' } });
+});
+
+test('运行中的网关单独继承平台密钥时关闭自动转写，日志和补丁均不包含密钥值', async (t) => {
+  const key = 'private-gateway-test-value';
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], {
+    env: { OPENAI_API_KEY: key }, stdio: 'ignore',
+  });
+  await once(child, 'spawn');
+  t.after(async () => {
+    const exited = once(child, 'exit');
+    child.kill();
+    await exited;
+  });
+  const member = memberProfiles[1];
+  const gateway = { service: { runtime: { status: 'running', pid: child.pid } } };
+  const config = { agents: { defaults: { model: 'openai/gpt-6.2-astra' } },
+    tools: { media: { image: { enabled: false }, video: { enabled: false } } } };
+  const { exec, calls } = createConfigExec(config, { routing: { profiles: [member], orders: { openai: [member.id] }, gateway } });
+  const asked = scriptedConfirm(['']);
+  const { logs, io } = createIo();
+  await stepConfigureFallbacks({ exec, env: {}, confirm: asked.confirm, io });
+  assert.equal(asked.prompts.length, 1);
+  assert.match(asked.prompts[0], /openai\/gpt-transcribe/);
+  assert.deepEqual(config.tools.media.audio, { enabled: false });
+  assert.ok(!JSON.stringify([logs, asked.prompts, calls]).includes(key));
+});
+
+test('自动看图核对提供方配置的首个视觉模型，网关环境无法读取时保留固定会员和本地条目', async () => {
+  const member = memberProfiles[1];
+  const image = { provider: 'openai', model: 'gpt-6-astra', capabilities: ['image'], profile: member.id };
+  const local = { type: 'cli', command: 'whisper', capabilities: ['audio'] };
+  for (const automatic of [false, true]) {
+    const media = automatic ? { video: { enabled: false } } : { models: [image, local] };
+    const config = { agents: { defaults: { model: 'openai/gpt-5.3-codex-spark' } }, tools: { media },
+      models: { providers: { openai: { models: [{ id: 'gpt-5.6', input: ['text', 'image'] }] } } } };
+    const gateway = automatic ? { service: { command: { environmentValueSources: { OPENAI_API_KEY: 'inline' } } } } :
+      { service: { runtime: { status: 'running' } } };
+    const { exec } = createConfigExec(config, { routing: { profiles: [member], orders: { openai: [member.id] }, gateway } });
+    const asked = scriptedConfirm(['']);
+    await stepConfigureFallbacks({ exec, env: {}, confirm: asked.confirm, io: createIo().io });
+    assert.equal(asked.prompts.length, 1);
+    if (automatic) {
+      assert.match(asked.prompts[0], /openai\/gpt-5\.6/);
+      assert.deepEqual(media.image, { enabled: false });
+      assert.deepEqual(media.audio, { enabled: false });
+    } else {
+      assert.deepEqual(media, { models: [image, local], video: { enabled: false } });
+    }
+  }
+});
+
+test('读回重新检查附件凭据，新出现的按量密钥或失效的固定账户使核对失败', async () => {
+  for (const change of ['env', 'gateway', 'profile', 'enabled', 'image-order']) {
+    const member = { ...memberProfiles[1] };
+    const entry = { provider: 'openai', model: 'gpt-transcribe', capabilities: ['audio'] };
+    if (change === 'profile') entry.profile = member.id;
+    const media = { models: [entry] };
+    const config = { agents: { defaults: { model: 'openai/gpt-5.3-codex-spark', utilityModel: 'deepseek/paid' } }, tools: { media } };
+    const env = change === 'enabled' ? { OPENAI_API_KEY: 'test-only' } : {};
+    const routing = { profiles: [member], orders: { openai: [member.id] } };
+    if (change === 'image-order') {
+      media.models.push({ provider: 'openai', model: 'gpt-6-astra', profile: member.id, capabilities: ['image'] });
+      routing.profiles.push({ provider: 'openai', type: 'api_key', id: 'openai:paid' });
+    }
+    const fake = createConfigExec(config, { routing });
+    const exec = (bin, args, options) => {
+      const result = fake.exec(bin, args, options);
+      if (args[1] === 'patch' && !args.includes('--dry-run')) {
+        if (change === 'env') config.env = { OPENAI_API_KEY: 'new-key' };
+        if (change === 'gateway') routing.gateway = { service: { command: { environmentValueSources: { OPENAI_API_KEY: 'inline' } } } };
+        if (change === 'profile') member.authFlow = 'chatgpt-identity';
+        if (change === 'enabled') media.audio.enabled = true;
+        if (change === 'image-order') routing.orders.openai.push('openai:paid');
+      }
+      return result;
+    };
+    await assert.rejects(stepConfigureFallbacks({ exec, env, confirm: scriptedConfirm(['']).confirm, io: createIo().io }),
+      (err) => err instanceof SetupStepError && err.rawOutput.includes(change === 'image-order' ? 'gpt-6-astra@openai:member' : '附件'), change);
+  }
 });
 
 test('stepShowOwnerQr handles existing mobile owner and TLS-downgraded owner QR accurately', async () => {
@@ -1188,9 +2212,7 @@ test('runSetup --dry-run works even without TTY and prints planned commands with
   const gatewayStart = logs.findIndex((line) => line.startsWith('第 10/11 步'));
   assert.deepEqual(logs.slice(fallbackStart + 1, gatewayStart).map((line) => line.split('  #')[0]), [
     '[dry-run] openclaw models list --all --json',
-    '[dry-run] openclaw config get agents.defaults.model --json',
-    '[dry-run] openclaw config get agents.defaults.subagents.model --json',
-    '[dry-run] openclaw config get agents.defaults.utilityModel --json',
+    '[dry-run] openclaw config get agents --json',
     '[dry-run] openclaw config patch --stdin',
   ]);
   assert.match(output, /\[dry-run\] openclaw gateway restart --wait 30s/);
