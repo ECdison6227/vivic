@@ -662,3 +662,277 @@ test('asking "查到了吗" before search results arrive does not cancel the ans
     assert.ok(h.find('output.transcript.done').some(e => e.data.text.includes('北京今天晴')), 'result still spoken');
   } finally { globalThis.fetch = realSearch; h.session.close(); }
 });
+
+test('custom persona name replaces hardcoded Vivic in voice rules and validates persona and cue fields atomically', async t => {
+  const h = harness({ llm: () => llmTool('sw', 'change_voice', '{"target":"云舟","spoken_reply":"[cue:highlight:ignored]{{hl ignored}}换好啦，我们继续看题。"}') });
+  t.after(() => h.session.close());
+
+  // Invalid updates fail without mutating persona or cues/marks.
+  for (const bad of [
+    { persona: [] },
+    { persona: { name: 123 } },
+    { persona: { name: '师'.repeat(65) } },
+    { persona: { aliases: [1] } },
+    { cues: 'yes' },
+    { marks: 'yes' },
+    { cues: true, marks: false },
+  ]) {
+    h.send({ action: 'session.update', session: bad });
+    assert.ok(h.find('session.updated').at(-1).data.error);
+  }
+
+  // Default session.updated without cues/marks omits both fields for strict backward compatibility.
+  h.send({ action: 'session.update', session: {
+    persona: { name: '林老师\n串行', aliases: ['数学老师'], prompt: '你是一对一几何讲题老师。' },
+  } });
+  const updated = h.find('session.updated').at(-1).data;
+  assert.deepEqual(updated, { error: '', tools: [] });
+
+  h.send({ action: 'session.update', session: { cues: true } });
+  assert.deepEqual(h.find('session.updated').at(-1).data, { error: '', tools: [], cues: true, marks: true });
+
+  h.asr.say('老师换个男生声音', true);
+  const [done] = await h.waitFor('response.audio.done');
+  const sys = String(h.requests[0].messages[0].content);
+  assert.match(sys, /你是「林老师 串行」/);
+  assert.match(sys, /用户也可能叫你数学老师/);
+  assert.match(sys, /换声后你依然叫「林老师 串行」/);
+  assert.match(sys, /\[cue:动作:参数\]/);
+  assert.ok(!sys.includes('Vivic'), `unexpected hardcoded Vivic in system prompt: ${sys}`);
+  assert.deepEqual(h.ttsRequests.map(r => r.text), ['换好啦，我们继续看题。']);
+  h.send({ action: 'playback.completed', ...done.data });
+});
+
+test('inline [cue:...] works out of the box without extra flags, aligns response.cue before audio chunks, preserves history and strips from delegation context', async t => {
+  let turn = 0;
+  const scripted = [
+    llmText('[cue:highlight:tri_AOB,seg_BD@2]你看线段AD，[cue:morph:tri_equal_from→tri_equal_to]再看三角形ABD，它们共高。[cue:row:2]'),
+    llmTool('dlg_1', 'delegate_task', '{"objective":"生成课后巩固题"}', '[cue:pulse:tri_AOB]'),
+    llmText('{{hl brace_compat}}补充一句。'),
+  ];
+  const h = harness({ llm: () => scripted[turn++] ?? llmText('好的。'), ttsChunks: 2 });
+  t.after(() => h.session.close());
+
+  // Standard session.update without cues/marks (matches Pointalk VivicLiveClient).
+  h.send({ action: 'session.update', session: { persona: { name: '林老师' }, instructions: '一对一讲燕尾定理。' } });
+  h.asr.say('这道燕尾定理怎么看', true);
+  const [done1] = await h.waitFor('response.audio.done');
+  h.send({ action: 'playback.completed', ...done1.data });
+  await h.waitFor('response.ended');
+
+  // TTS and transcripts never see [cue:...] markers.
+  assert.deepEqual(h.ttsRequests.map(r => r.text), ['你看线段AD，', '再看三角形ABD，', '它们共高。']);
+  assert.equal(h.find('output.transcript.done')[0].data.text, '你看线段AD，再看三角形ABD，它们共高。');
+
+  const cues = h.find('response.cue').map(e => e.data);
+  assert.deepEqual(cues.map(c => ({ seq: c.seq, cue: c.cue, cues: c.cues, offset: c.offset, char_offset: c.char_offset })), [
+    { seq: 1, cue: 'highlight:tri_AOB,seg_BD@2', cues: ['highlight:tri_AOB,seg_BD@2'], offset: 0, char_offset: 0 },
+    { seq: 2, cue: 'morph:tri_equal_from->tri_equal_to', cues: ['morph:tri_equal_from->tri_equal_to'], offset: 7, char_offset: 7 },
+    { seq: 3, cue: 'row:2', cues: ['row:2'], offset: 21, char_offset: 21 },
+  ]);
+  assert.ok(cues.every(c => typeof c.chunk_id === 'string' && c.chunk_id.startsWith(done1.data.run_id + '_c')));
+  // Every cue precedes its corresponding response.audio.context frame.
+  for (const c of cues.slice(0, 2)) {
+    const mIdx = h.events.findIndex(e => e.action === 'response.cue' && e.data.seq === c.seq);
+    const cIdx = h.events.findIndex(e => e.action === 'response.audio.context' && e.data.chunk_id === c.chunk_id);
+    assert.ok(mIdx >= 0 && mIdx < cIdx, `cue seq=${c.seq} must precede audio.context ${c.chunk_id}`);
+  }
+
+  // Turn 2: history retains canonical [cue:...] for the tutor LLM, while cue-only + tool still speaks ack filler and delegation context strips cues.
+  h.asr.say('给我出一道类似的巩固题', true);
+  const [created] = await h.waitFor('session.delegation.created');
+  const [, done2] = await h.waitFor('response.audio.done', 2);
+  const assistantHistory = h.requests[1].messages.find((m: any) => m.role === 'assistant');
+  assert.equal(
+    assistantHistory.content,
+    '[cue:highlight:tri_AOB,seg_BD@2]你看线段AD，[cue:morph:tri_equal_from->tri_equal_to]再看三角形ABD，它们共高。[cue:row:2]',
+  );
+  assert.equal(h.ttsRequests.at(-1)!.text, '好的，我这就去办，有结果马上告诉你。');
+  assert.equal(h.find('response.cue').at(-1)!.data.cue, 'pulse:tri_AOB');
+  assert.ok(created.data.context.every((m: any) => !String(m.content).includes('[cue:')), 'delegation context strips board cues');
+  h.send({ action: 'playback.completed', ...done2.data });
+  await h.waitFor('response.ended', 2);
+
+  // Explicit marks:true alias enables {{...}} compatibility as well.
+  h.send({ action: 'session.update', session: { marks: true } });
+  h.asr.say('再补一句', true);
+  const [, , done3] = await h.waitFor('response.audio.done', 3);
+  assert.equal(h.ttsRequests.at(-1)!.text, '补充一句。');
+  assert.equal(h.find('response.cue').at(-1)!.data.cue, 'hl brace_compat');
+  h.send({ action: 'playback.completed', ...done3.data });
+  await h.waitFor('response.ended', 3);
+});
+
+test('interrupted cued speech emits response.cue.cut without cue/cues fields and reconciles exact playhead with history', async t => {
+  let n = 0;
+  const h = harness({
+    // 2 segments x 200ms = 400ms <= LEAD_MS (500ms), so both cues are pushed immediately, then user interrupts at ~110ms.
+    llm: () => ++n === 1
+      ? llmText('[cue:highlight:seg_AD]你看左边这条线段，[cue:highlight:region_ACD]再看右边这块面积。')
+      : llmText('好，我们先讲燕尾定理。'),
+    ttsChunks: 2,
+    ttsDelayMs: 5,
+  });
+  t.after(() => h.session.close());
+
+  h.asr.say('讲一下这题', true);
+  await h.waitFor('response.cue', 2);
+  await sleep(110);
+  h.asr.say('等一下', false);
+  const [interrupted] = await h.waitFor('response.interrupted');
+  const cutsAfterBarge = h.find('response.cue.cut').map(e => e.data);
+  assert.equal(cutsAfterBarge.length, 1);
+  assert.equal(cutsAfterBarge[0].kept_seq, 1);
+  assert.deepEqual(cutsAfterBarge[0].revoked, [2]);
+  assert.equal(cutsAfterBarge[0].char_offset, interrupted.data.text.length);
+  assert.equal(cutsAfterBarge[0].exact, false);
+  assert.equal('cue' in cutsAfterBarge[0], false);
+  assert.equal('cues' in cutsAfterBarge[0], false);
+  assert.ok(!interrupted.data.text.includes('[cue:'));
+
+  // Client reports exact playhead = 0ms (stopped before speaker output): cut refines to kept_seq=0, exact=true.
+  h.send({ action: 'playback.stopped', run_id: interrupted.data.run_id, turn_id: interrupted.data.turn_id, played_audio_ms: 0 });
+  const exactCut = h.find('response.cue.cut').at(-1).data;
+  assert.deepEqual(exactCut, {
+    run_id: interrupted.data.run_id,
+    turn_id: interrupted.data.turn_id,
+    kept_seq: 0,
+    revoked: [1, 2],
+    heard_audio_ms: 0,
+    char_offset: 0,
+    exact: true,
+  });
+
+  h.asr.say('燕尾定理是什么', true);
+  await h.waitFor('response.audio.done', 1);
+  const interruptedMsg = h.requests[1].messages.find((m: any) => m.role === 'assistant');
+  assert.equal(interruptedMsg.content, '……（被用户打断）');
+});
+
+test('silent cue-only response emits standalone response.cue without audio; cues:false disables extraction', async t => {
+  let n = 0;
+  const h = harness({
+    llm: () => ++n === 1 ? llmText('[cue:check:f_bd_dc][[SILENT]]') : llmText('[cue:highlight:raw_text]你好。'),
+  });
+  t.after(() => h.session.close());
+
+  h.asr.say('因为BD比DC是2比3', true);
+  await h.waitFor('response.ended');
+  assert.equal(h.ttsRequests.length, 0);
+  assert.deepEqual(h.find('response.cue').map(e => ({ cue: e.data.cue, cues: e.data.cues, chunk_id: e.data.chunk_id, audio_ms: e.data.audio_ms, char_offset: e.data.char_offset })), [
+    { cue: 'check:f_bd_dc', cues: ['check:f_bd_dc'], chunk_id: null, audio_ms: 0, char_offset: 0 },
+  ]);
+
+  h.send({ action: 'session.update', session: { cues: false } });
+  assert.deepEqual(h.find('session.updated').at(-1).data, { error: '', tools: [], cues: false, marks: false });
+  h.asr.say('再来一句', true);
+  const [done] = await h.waitFor('response.audio.done');
+  assert.equal(h.find('response.cue').length, 1, 'no new response.cue when cues:false');
+  h.send({ action: 'playback.completed', ...done.data });
+});
+
+test('mid-sentence cues bind to the exact chunk containing their target audio_ms even when 400ms TTS close frame arrives late', async t => {
+  let ttsCall = 0;
+  const h = harness({
+    llm: () => llmText('你看[cue:highlight:seg_left]左边，[cue:highlight:seg_right]再看右边。'),
+  });
+  // Segment 1 streams 4 chunks (400ms, target audio_ms = 160ms in chunk 2 [100..200ms]) then delays EOF 65ms; segment 2 streams 2 chunks.
+  const baseFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: any) => {
+    if (init?.method === 'HEAD' || String(url).includes('/chat/completions')) return baseFetch(url, init);
+    const callIdx = ++ttsCall;
+    const body = JSON.parse(init.body);
+    h.ttsRequests.push(body.req_params);
+    const pcm = Buffer.alloc(9600, 1).toString('base64');
+    const enc = new TextEncoder();
+    const nChunks = callIdx === 1 ? 4 : 2;
+    return new Response(new ReadableStream<Uint8Array>({
+      async start(c) {
+        for (let i = 0; i < nChunks; i++) c.enqueue(enc.encode(`data: ${JSON.stringify({ code: 0, data: pcm })}\n\n`));
+        if (callIdx === 1) await sleep(65);
+        c.enqueue(enc.encode(`data: ${JSON.stringify({ code: 20000000 })}\n\n`));
+        c.close();
+      },
+    }), { status: 200 });
+  }) as typeof fetch;
+  t.after(() => h.session.close());
+
+  h.asr.say('左右两边怎么比', true);
+  const [done] = await h.waitFor('response.audio.done');
+  const cues = h.find('response.cue').map(e => e.data);
+  assert.deepEqual(cues.map(c => ({ seq: c.seq, cue: c.cue, audio_ms: c.audio_ms, chunk_id: c.chunk_id })), [
+    { seq: 1, cue: 'highlight:seg_left', audio_ms: 160, chunk_id: `${done.data.run_id}_c2` },
+    { seq: 2, cue: 'highlight:seg_right', audio_ms: 400, chunk_id: `${done.data.run_id}_c5` },
+  ]);
+  const contexts = h.find('response.audio.context').map(e => e.data);
+  let startMs = 0;
+  const ranges = new Map<string, [number, number]>();
+  for (const ctx of contexts) {
+    ranges.set(ctx.chunk_id, [startMs, startMs + ctx.duration_ms]);
+    startMs += ctx.duration_ms;
+  }
+  for (const c of cues) {
+    const [lo, hi] = ranges.get(c.chunk_id)!;
+    assert.ok(c.audio_ms >= lo && c.audio_ms <= hi, `cue seq=${c.seq} audio_ms=${c.audio_ms} must fall within ${c.chunk_id} [${lo}, ${hi}]`);
+    const mIdx = h.events.findIndex(e => e.action === 'response.cue' && e.data.seq === c.seq);
+    const cIdx = h.events.findIndex(e => e.action === 'response.audio.context' && e.data.chunk_id === c.chunk_id);
+    assert.ok(mIdx >= 0 && mIdx < cIdx, `cue seq=${c.seq} must precede its own audio.context ${c.chunk_id}`);
+  }
+  h.send({ action: 'playback.completed', ...done.data });
+});
+
+test('literal {{template_var}} and unextracted [cue:...] survive intact in delegation context; failed TTS reconciles playback.stopped', async t => {
+  let turn = 0;
+  const h = harness({
+    llm: () => {
+      const idx = ++turn;
+      if (idx === 1) return llmText('邮件模板里用 {{customer_name}} 和 [cue:literal_tag]。');
+      if (idx === 2) return llmTool('dlg_tpl', 'delegate_task', '{"objective":"生成邮件模板"}');
+      if (idx === 3) return llmText('[cue:highlight:seg_AD]先看左边，[cue:highlight:seg_BD]再看右边。');
+      return llmText('继续。');
+    },
+    ttsChunks: 2,
+    ttsDelayMs: 5,
+  });
+  const baseFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: any) => {
+    if (init?.method !== 'HEAD' && !String(url).includes('/chat/completions')) {
+      const body = JSON.parse(init.body);
+      if (String(body.req_params?.text).includes('再看右边')) return new Response('tts_down', { status: 500 });
+    }
+    return baseFetch(url, init);
+  }) as typeof fetch;
+  t.after(() => h.session.close());
+
+  h.send({ action: 'session.update', session: { cues: false } });
+  h.asr.say('变量名用什么', true);
+  const [done1] = await h.waitFor('response.audio.done', 1);
+  h.send({ action: 'playback.completed', ...done1.data });
+  await h.waitFor('response.ended', 1);
+
+  h.asr.say('按刚才的变量生成邮件模板，保留 {{order_id}}', true);
+  const [created] = await h.waitFor('session.delegation.created');
+  const [, done2] = await h.waitFor('response.audio.done', 2);
+  assert.deepEqual(created.data.context.slice(0, 3), [
+    { role: 'user', content: '变量名用什么' },
+    { role: 'assistant', content: '邮件模板里用 {{customer_name}} 和 [cue:literal_tag]。' },
+    { role: 'user', content: '按刚才的变量生成邮件模板，保留 {{order_id}}' },
+  ]);
+  h.send({ action: 'playback.completed', ...done2.data });
+  await h.waitFor('response.ended', 2);
+
+  // Re-enable cues: turn 3 synthesizes segment 1 and fails on segment 2, then client reports played_audio_ms: 0.
+  h.send({ action: 'session.update', session: { cues: true } });
+  h.asr.say('讲一下图形', true);
+  const [stopped] = await h.waitFor('response.audio.stop');
+  await h.waitFor('response.ended', 3);
+  h.send({ action: 'playback.stopped', run_id: stopped.data.run_id, turn_id: stopped.data.turn_id, played_audio_ms: 0 });
+  const exactCut = h.find('response.cue.cut').at(-1)!.data;
+  assert.equal(exactCut.kept_seq, 0);
+  assert.equal(exactCut.exact, true);
+
+  h.asr.say('重来', true);
+  await h.waitFor('response.audio.done', 3);
+  const failedAssistant = h.requests[3].messages.filter((m: any) => m.role === 'assistant').at(-1);
+  assert.equal(failedAssistant.content, '……（语音中断）');
+});
