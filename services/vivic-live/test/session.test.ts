@@ -1,11 +1,48 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { harness, llmText, llmTool, sleep } from './helpers.ts';
 import { resolveVoice } from '../src/tools/voice.ts';
 
 const vivi = 'zh_female_vv_uranus_bigtts';
 const xiaohe = 'zh_female_xiaohe_uranus_bigtts';
 const yunzhou = 'zh_male_m191_uranus_bigtts';
+
+test('session usage charges cloud LLM rates only for non-loopback addresses', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'vivic-usage-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const usage = { prompt_tokens: 20_000, prompt_cache_hit_tokens: 10_000, completion_tokens: 10_000 };
+  for (const [baseUrl, expectedCost] of [
+    ['http://127.0.0.1:8000/v1', 0],
+    ['http://LOCALHOST:8000/v1', 0],
+    ['http://[::1]:8000/v1', 0],
+    ['https://localhost.example/v1', 0.1004],
+    ['invalid base URL', 0.1004],
+  ] as const) {
+    await t.test(baseUrl, async t => {
+      const usageLog = join(dir, 'usage.jsonl');
+      const h = harness({ llm: () => [`data: ${JSON.stringify({ usage })}\n\n`, ...llmText('[[SILENT]]')] },
+        { env: { LIVE_LLM_BASE_URL: baseUrl, LIVE_USAGE_LOG: usageLog } });
+      t.after(() => h.session.close());
+      h.asr.say('记一下本次用量', true);
+      assert.equal((await h.waitFor('response.ended'))[0]?.data.status, 'completed');
+      h.session.close();
+      const record = await t.waitFor(async () => {
+        const lines = (await readFile(usageLog, 'utf8')).trim().split('\n');
+        const entry = JSON.parse(lines.at(-1)!);
+        assert.equal(entry.session, h.session.id);
+        return entry;
+      });
+      assert.equal(record.llmPrompt, usage.prompt_tokens);
+      assert.equal(record.llmCached, usage.prompt_cache_hit_tokens);
+      assert.equal(record.llmCompletion, usage.completion_tokens);
+      assert.equal(record.costYuan.llm, expectedCost);
+      assert.equal(record.costYuan.total, expectedCost);
+    });
+  }
+});
 
 test('spoken voice requests switch before the very first synthesis, without a filler or follow-up', async t => {
   for (const [voiceOnly, question, target, id, label, preamble] of [

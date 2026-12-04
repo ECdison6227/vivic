@@ -29,6 +29,9 @@
 | --- | --- | --- |
 | `PORT`、`HOST` | 监听地址 | `18790`、`127.0.0.1` |
 | `LIVE_API_KEYS` | 允许的密钥，逗号分隔；对外开放时必须设置 | 空 |
+| `LIVE_PREVIOUS_API_KEYS` | 升级前完整的环境密钥列表，逗号分隔。服务启动或执行 `legacy migrate` 时用于核实旧数据归属 | 空 |
+| `LIVE_TARGET_API_KEY` | 逐项恢复文件或记忆时指定的目标环境密钥 | 取 `LIVE_API_KEYS` 中唯一的密钥 |
+| `LIVE_ROLLBACK_API_KEY` | 回退目标，必须与 `LIVE_API_KEYS` 中仅保留的原密钥一致 | 取 `LIVE_API_KEYS` 中唯一的密钥 |
 | `VOLC_API_KEY`（或分开的 `VOLC_ASR_API_KEY`、`VOLC_TTS_API_KEY`） | 火山引擎语音识别和合成 | — |
 | `LIVE_LLM_BASE_URL`、`LIVE_LLM_API_KEY`、`LIVE_LLM_MODEL` | 对话模型 | DeepSeek、`deepseek-flash` |
 | `DEEPSEEK_API_KEY` | DeepSeek 的搜索、识别、合成工具 | — |
@@ -48,6 +51,34 @@ node src/admin.ts keys list
 node src/admin.ts keys disable <租户编号>
 node src/admin.ts usage [租户编号]
 ```
+
+### 从共享 default 租户升级
+
+管理命令在本服务目录执行，`LIVE_DATA_DIR` 须指向服务实际使用的数据目录。普通密钥首次访问时，如有旧数据，会在该目录留存数据库快照 `duplex-live.pre-tenant-migration.db`。文件内容继续保存在原有的 `files/` 目录。当前仅剩一把密钥时，该密钥仍只能读取自己租户的记录。
+
+1. 从升级前的部署配置核实当时使用的**完整**密钥列表，包括升级时停用的密钥。通过部署环境注入 `LIVE_PREVIOUS_API_KEYS` 和当前的 `LIVE_API_KEYS`。无法核实历史列表时，留空 `LIVE_PREVIOUS_API_KEYS`，旧数据继续隔离。升级前先等旧版在途会话结算并停止旧版写入，再让新版接管数据目录。
+2. 配置了历史列表时，新版服务启动会自动核实归属，也可手动执行 `node src/admin.ts legacy migrate`。历史上只有一把密钥且当前仍启用时，结果为 `migrated`，旧文件、用量和目标租户尚未记录的用户记忆归入该租户。同一用户已有新版记忆时，新版继续使用原记录，旧记忆留在 `default`。管理命令列出仍待处理的用户名，供管理员逐项确认。唯一旧密钥已停用时，数据继续隔离。
+3. 历史上有多把密钥时，结果为 `quarantined_multi_key`。即使以后缩短列表，共享记录仍保留在 `default`。核实某个文件或某位用户的记忆属于哪把密钥后，把目标密钥放入 `LIVE_TARGET_API_KEY`，再执行对应命令。共享用量继续留在 `default`。
+
+```sh
+node src/admin.ts legacy assign-file <文件编号>
+node src/admin.ts legacy assign-memory <用户标识>
+```
+
+逐项恢复只处理仍在 `default` 的指定记录。如果目标租户已有同名用户的记忆，命令会提示冲突，两份记录均保留。确认后，在 `assign-memory <用户标识>` 末尾加一个选项再执行：
+
+- `--merge` 先取目标租户条目，再补入旧条目，按文本去重，最多保留 100 条。
+- `--keep-target` 只保留目标租户的记忆。
+- `--use-legacy` 用旧记忆替换目标租户的记忆。
+
+选定策略并成功写入后，命令会移除 `default` 中该用户的旧行。如果曾运行过按当前单把密钥自动迁移的候选版本，且已执行的迁移与核实出的历史归属冲突，先按下述回退条件将原迁移目标归回 `default`，再按核实后的历史列表迁移或隔离。
+
+### 保留升级期间数据的回退
+
+1. 切换旧版前，停止接入新会话，等待最后一笔用量和记忆写入完成并停下新版服务。移除新版启动配置中的 `LIVE_PREVIOUS_API_KEYS`，保持同一份 `LIVE_DATA_DIR` 和 `files/`，使用新版管理工具执行回退。
+2. 在旧版服务将实际使用的部署配置中，将 `LIVE_API_KEYS` 收窄为原唯一密钥，并让回退命令读取同一配置。若设置了 `LIVE_ROLLBACK_API_KEY`，两者须为同一把密钥。其他已停用密钥的文件、记忆和用量继续保存在各自的 `env_*` 租户中。
+3. 执行 `node src/admin.ts legacy rollback`，将目标租户的文件、记忆和用量迁回 `default`，包括升级后新增的记录。文件编号和内容原样保留。同一用户取更新时间较晚的记忆，时间相同时取升级版租户的记录。
+4. 旧版会向有效环境密钥开放整个 `default`。若其中仍有归属未明的历史共享记录，保持服务离线，直至确认原密钥有权读取全部记录。以同一数据目录和仅含原密钥的配置启动旧版，用原密钥验证旧附件和新增附件的下载，并确认已停用的乙密钥访问同一下载地址返回 401。直接用升级前快照覆盖数据库会丢失升级后的记录。
 
 ## 线上部署
 

@@ -11,7 +11,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { loadConfig } from './config.ts';
+import { isLoopbackUrl, list, loadConfig } from './config.ts';
 import { RealtimeSession } from './session.ts';
 import { Store, type Tenant } from './store.ts';
 import { Trials, TRIAL_SECONDS } from './trial.ts';
@@ -20,7 +20,7 @@ const cfg = loadConfig();
 const required: [string, string][] = [];
 if (cfg.asr.provider === 'volc') required.push(['VOLC ASR key', cfg.asr.apiKey]);
 if (cfg.tts.provider === 'volc') required.push(['VOLC TTS key', cfg.tts.apiKey]);
-if (!/^http:\/\/(127\.0\.0\.1|localhost)/.test(cfg.llm.baseUrl)) required.push(['LLM key', cfg.llm.apiKey]); // a local llama.cpp needs no key
+if (!isLoopbackUrl(cfg.llm.baseUrl)) required.push(['LLM key', cfg.llm.apiKey]);
 for (const [name, value] of required) {
   if (!value) { console.error(`missing ${name}`); process.exit(1); }
 }
@@ -29,6 +29,9 @@ const loopback = ['127.0.0.1', 'localhost', '::1'].includes(cfg.host);
 // Keyless mode only on explicit opt-in: a loopback bind can still be exposed through a reverse tunnel.
 const openDev = process.env.LIVE_DEV_OPEN === '1' && !cfg.apiKeys.length && !(store.listKeys() as unknown[]).length;
 if (openDev && !loopback) { console.error('API keys are required when binding to a non-loopback host'); process.exit(1); }
+
+const previousKeys = list(process.env.LIVE_PREVIOUS_API_KEYS);
+if (previousKeys.length) console.log('旧租户迁移', store.migrateLegacyDefault(previousKeys, cfg.apiKeys).mode);
 
 const MAX_SESSIONS = Number(process.env.LIVE_MAX_SESSIONS || 10); // Volcengine ASR default concurrency
 const MAX_PER_TENANT = Number(process.env.LIVE_MAX_SESSIONS_PER_KEY || 5);
@@ -200,7 +203,12 @@ server.on('upgrade', (req, socket, head) => {
     if (!trials.redeem(trialToken)) return reject(socket, '401 Unauthorized');
     return wss.handleUpgrade(req, socket, head, ws => { trials.active++; attach(ws, { id: 'trial', name: 'website trial' }, undefined, true); });
   }
-  const tenant = tenantOf(req);
+  let tenant: Tenant | null;
+  try { tenant = tenantOf(req); }
+  catch (err) {
+    console.error('tenant lookup failed', err);
+    return reject(socket, '500 Internal Server Error');
+  }
   if (!tenant) return reject(socket, '401 Unauthorized');
   const user = url.searchParams.get('user') || undefined;
   if (user && user.length > 128) return reject(socket, '400 Bad Request');

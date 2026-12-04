@@ -20,7 +20,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import type { Config } from './config.ts';
+import { isLoopbackUrl, type Config } from './config.ts';
 import { VolcStreamingAsr, type AsrUtterance } from './providers/volcAsr.ts';
 import { DeepSeekChunkedAsr } from './providers/deepseekAsr.ts';
 import { LocalStreamingAsr, synthesizeLocal } from './providers/localSpeech.ts';
@@ -1534,7 +1534,7 @@ export class RealtimeSession {
     const cost = {
       asr: (this.usage.asrMs / 3600000) * asrPerHour + this.searchCalls * perSearch,
       tts: (this.cfg.tts.provider === 'local' ? 0 : (this.usage.ttsChars / 10000) * 3) + (this.usage.ttsBillingDeepSeek / 10000) * 3,
-      llm: ((this.usage.llmPrompt - this.usage.llmCached) * 2 + this.usage.llmCached * 0.04 + this.usage.llmCompletion * 8) / 1e6,
+      llm: isLoopbackUrl(this.cfg.llm.baseUrl) ? 0 : ((this.usage.llmPrompt - this.usage.llmCached) * 2 + this.usage.llmCached * 0.04 + this.usage.llmCompletion * 8) / 1e6,
     };
     const total = cost.asr + cost.tts + cost.llm;
     const sorted = [...this.latencies].sort((a, b) => a - b);
