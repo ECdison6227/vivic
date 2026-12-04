@@ -265,8 +265,10 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
     "附件：XFD1048577/`12`", "附件：ZZZ1/`12`", "附件：A0/`12`",
     "附件：=rc1/Receipts/`December`/Archive",
     "附件：amount/`SUM(C100000:XFE1048576)`",
+    "归档配置：output = receipts/2026/`Q4`", "归档配置：output = receipts/2026/`Q4`_final.pdf",
+    "归档配置：=receipts/2026/`Q4`_final.pdf",
   ]) {
-    cases.push({ source, markdown: source.replace(/[\\`*]/g, "\\$&"), text: source });
+    cases.push({ source, markdown: source.replace(/[\\`*_]/g, "\\$&"), text: source });
   }
   for (const source of ["核对（=B2/`12`）", "核对 =B2/`12`", "核对：=B2/`12`."]) {
     cases.push({ source, markdown: source, text: source.replaceAll("`", "") });
@@ -288,6 +290,12 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
     ["。", "分摊按`=B2/C2`（元/人）", "分摊按=B2/C2（元/人）"],
     ["。", "分摊按`=B2/C2` (USD/person) 核对", "分摊按=B2/C2 (USD/person) 核对"],
     ["。", "分摊按`=B2/C2`（以 USD/人计）见明细.xlsx", "分摊按=B2/C2（以 USD/人计）见明细.xlsx"],
+    ["。", "分摊按`=B2/C2`核对脚本reconcile.applescript", "分摊按=B2/C2核对脚本reconcile.applescript"],
+    ["。", "查询`SELECT total`核对脚本reconcile.applescript", "查询SELECT total核对脚本reconcile.applescript"],
+    ["。", "备注`dry run`核对脚本reconcile.applescript", "备注dry run核对脚本reconcile.applescript"],
+    ["。", "请加`--dry-run`(USD/person)", "请加--dry-run(USD/person)"],
+    ["。", "字段：`code`(USD/person)", "字段：code(USD/person)"],
+    ["。", "字段：`code`核对脚本reconcile.applescript", "字段：code核对脚本reconcile.applescript"],
   ]) {
     const head = "id=123" + separator;
     cases.push({ source: receipt + head + clause, markdown: escapedReceipt + head + clause, text: receipt + head + plain });
@@ -295,7 +303,7 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
   for (const query of [
     "file=2026，批次`12`", "file=Dec2026，批次`12`", "batch=归档，批次`12`",
     "memo=已审核；待归档&batch=归档，`12`", "batch=归档)批次`12`",
-    "file=2026。批次`12`.ofx", "file=2026；分摊按`=B2/C2`&key=1",
+    "file=2026。批次`12`.ofx", "file=2026；分摊按`=B2/C2`&key=1", "file=2026；分摊按`=B2/C2`?key=1",
     "file=2026，字段：`code`.qif",
     ...["月.pdf&download=1", "月.pdf", "月&download=1", "月?key=1", "月/原件", "月#原件",
       "月`第。1版`.pdf", "（最终版）.pdf", "（最终版）&download=1"].map(tail => "file=已付款。批次`12`" + tail),
@@ -303,7 +311,8 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
     cases.push({ source: receipt + query, markdown: escapedReceipt + query.replaceAll("`", "\\`"), text: receipt + query });
   }
   const configUrl = "https://docs.example.com/download?file=生产。配置`12`.properties";
-  for (const source of [configUrl, configUrl + "&download=1"]) {
+  const signedUrl = "https://docs.example.com/download?file=财务。回单`12`";
+  for (const source of [configUrl, configUrl + "&download=1", signedUrl + "(signed/2026)", signedUrl + "(signed/2026)版", signedUrl + "(signed)"]) {
     cases.push({ source, markdown: source.replace("https:", "https\\:").replaceAll("`", "\\`"), text: source });
   }
   cases.push({
@@ -320,6 +329,7 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
     "=B100000/`C2`", "B100000/`C2`", "=XFD1048576/`C2`", "XFD1048576/`C2`",
     "=b100000/`C2`", "=$b$100000/`C2`", "=YTD1/`C2`", "=XFE1048576/`12`",
     "=Revenue.YTD/`C2`/b100000", "=B2*Revenue.YTD/`C2`",
+    "=YTD1/`C2`/MonthsInPeriod",
     "=B2/`$XFD$1048576`", "B2/`$XFD$1048576`", "amount/`SUM(C100000:XFD1048576)`",
   ]) {
     const source = "每人应付：" + formula;
@@ -350,7 +360,15 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
     const source = "附件：/Users/shared/December." + ext + " `Archive` ledger.csv";
     cases.push({ source, markdown: source, text: source.replaceAll("`", "") });
   }
+  for (const source of [
+    "附件：/Users/shared/财务/预算.R `2026` 终版",
+    "附件：/Users/shared/财务/预算.R `--draft` 终版.xlsx",
+    "运行：python reconcile.py /Users/shared/ledger `December` invoices.csv",
+  ]) {
+    cases.push({ source, markdown: source, text: source.replaceAll("`", "") });
+  }
   for (const filename of [
+    "财务/预算.R `2026` 终版.xlsx",
     ...["v2", "rev2", "ver2", "rc1", "r2", "part1"].map(tag => "Receipts/December." + tag + " `12` Final.pdf"),
     ...["No", "Nr", "Num", "ID", "Ref", "Pt", "Vol3", "Ch", "Sec", "Fig", "Ed", "Co", "Inc", "Ltd", "Corp", "St", "Mr", "Dr"]
       .map(tag => "Receipts/回单." + tag + " `12` Final.pdf"),
@@ -360,11 +378,15 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
     cases.push({ source, markdown: source.replaceAll("`", "\\`"), text: source });
   }
   for (const quote of ["'", '"']) {
+    for (const prefix of ["附件：", "运行：curl -c ", "运行：bash -e ", "bash -c echo；curl -c "]) {
+      const source = prefix + quote + "/Users/shared/Receipts/December `--draft` Final.pdf" + quote;
+      cases.push({ source, markdown: source.replaceAll("`", "\\`"), text: source });
+    }
     const file = "运行：python reconcile.py " + quote + "/Users/shared/Receipts/December `--output` backup.csv" + quote;
     cases.push({ source: file, markdown: file.replaceAll("`", "\\`"), text: file });
     const command = "运行：" + quote + "./bin/check-receipt `--dry-run` receipt.pdf" + quote;
     cases.push({ source: command, markdown: command, text: command.replaceAll("`", "") });
-    for (const shell of ["bash -c ", "sh -lc ", "fish --command ", ""]) {
+    for (const shell of ["bash -c ", "sh -lc ", "fish --command ", "bash -ce ", "bash -ec ", "/bin/bash -ce ", ""]) {
       const run = "运行：" + shell + quote + "/opt/vivic/check-receipt `--dry-run` receipt.pdf" + quote;
       cases.push({ source: run, markdown: run, text: run.replaceAll("`", "") });
       const args = "运行：" + shell + quote + "python reconcile.py /Users/shared/ledger `--output` ledger.csv" + quote;

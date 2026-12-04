@@ -40,13 +40,14 @@ const FORMULA_BOUNDARY_BEFORE_RE = /[\s:：,，。;；!！?？、(（\[【「『
 const PATH_CONTINUATION_RE = /^(?:[/\\]|\.[A-Za-z0-9])/;
 const NUMERIC_OPERAND_SEG_RE = /^\d+(?:\.\d+)?%?$/;
 
-function followsCommandOption(text: string, quote: number): boolean {
+function followsCommandOption(text: string, quote: number, head: string): boolean {
   let end = quote;
   while (end > 0 && /\s/.test(text[end - 1])) end--;
   if (end === quote) return false;
   let start = end;
   while (start > 0 && !/[\s，。；！？、:：;|]/.test(text[start - 1])) start--;
-  return /^(?:-[A-Za-z]*c|--command)$/.test(text.slice(start, end));
+  return /^(?:-(?=[A-Za-z]*c)[A-Za-z]+|--command)$/.test(text.slice(start, end)) &&
+    /^(?:(?:[.~]*\/|\/)(?:[\w.-]+\/)*)?(?:sh|bash|zsh|dash|ksh|ash|csh|tcsh|fish|pwsh|powershell)$/i.test(head);
 }
 
 function escapePlainSegment(segment: string, atLineStart: boolean): string {
@@ -109,6 +110,7 @@ function indexLine(text: string) {
   let commandQuote = "";
   const commandArgs = new Uint8Array(text.length);
   let commandWordStart = -1;
+  let head = "";
   let hasCommand = false;
   let checkedCommand = false;
   for (let i = 0; i < text.length; i++) {
@@ -118,11 +120,12 @@ function indexLine(text: string) {
     commandArgs[i] = Number(hasCommand || !!commandQuote);
     if (!commandQuote && /[，。；！？、:：;|]/.test(ch)) {
       commandWordStart = -1;
+      head = "";
       checkedCommand = hasCommand = false;
     } else if (!commandQuote && !checkedCommand) {
       if (/\s/.test(ch)) {
         if (commandWordStart >= 0) {
-          const head = text.slice(commandWordStart, i);
+          head = text.slice(commandWordStart, i).replace(/^["'](?=[A-Za-z_])/, "");
           hasCommand = /^(?:[A-Za-z_][\w.-]*|[.~]*\/[^\s]+)$/.test(head) &&
             !/^(?:see|with|from|via|in|on|at|to|for|by|the|this|please)$/i.test(head);
           checkedCommand = true;
@@ -142,9 +145,13 @@ function indexLine(text: string) {
     if (close === ch) {
       if (quotes.delete(ch)) {
         if (ch === commandQuote) commandQuote = "";
+        if (text[commandWordStart] === ch) {
+          hasCommand = false;
+          head = "";
+        }
       } else {
         quotes.add(ch);
-        if (!commandQuote && (commandWordStart === i || followsCommandOption(text, i))) {
+        if (!commandQuote && followsCommandOption(text, i, head)) {
           commandQuote = ch;
           commandQuotes.add(i);
         }
@@ -270,7 +277,11 @@ function formulaOperandEnd(text: string, start: number, line: LineIndex, equals:
   if (!equals && text[start] === "\\") return start;
   if (text[start] === "`") {
     const hit = line.codeAt(start);
-    return hit.span ? start + hit.span.length : start;
+    if (!hit.span) return start;
+    const codeEnd = start + hit.span.length;
+    // A sentence-ending period is punctuation, even after a quoted operand.
+    if (text[codeEnd] === "." && isPathRightBoundary(text, codeEnd + 1)) return codeEnd;
+    return /[\w$.]/.test(text[codeEnd] ?? "") ? start : codeEnd;
   }
   const atom = /^(?:\$?[A-Za-z_\\][\w.$]*|\d+(?:\.\d+)?%?)/.exec(text.slice(start))?.[0] ?? "";
   const end = start + atom.length;
@@ -286,6 +297,11 @@ function spreadsheetFormulaEnd(text: string, start: number, line: LineIndex): nu
   if ((start > 0 && !FORMULA_BOUNDARY_BEFORE_RE.test(text[start - 1])) || (!equals && line.triedOperands.has(start))) {
     return start;
   }
+  if (equals && start > 0 && /\s/.test(text[start - 1])) {
+    let keyEnd = start;
+    while (keyEnd > 0 && /\s/.test(text[keyEnd - 1])) keyEnd--;
+    if (/[A-Za-z0-9_.-]/.test(text[keyEnd - 1] ?? "")) return start;
+  }
   let pos = equals ? start + /^=\s*[+-]?\s*/.exec(text.slice(start))![0].length : start;
   let end = formulaOperandEnd(text, pos, line, equals);
   if (end === pos) return start;
@@ -295,13 +311,13 @@ function spreadsheetFormulaEnd(text: string, start: number, line: LineIndex): nu
   while (end < text.length) {
     const op = /^\s*[+*/^&-]\s*/.exec(text.slice(end));
     if (!op) break;
+    // A bare word after an attached slash can continue a path such as v2/`12`/Archive.
+    const pathSegment = op[0] === "/" && (revisionHead || (text[pos] === "`" && /^`+\d+`+$/.test(text.slice(pos, end))));
     pos = end + op[0].length;
     if (!equals && text[pos] === "`") {
       const hit = line.codeAt(pos);
       if (!hit.span || !isDivisionOperandSegment(hit.span.slice(hit.skip, -hit.skip))) return start;
     }
-    // A bare word after an attached slash can continue a path such as v2/`12`/Archive.
-    const pathSegment = op[0] === "/" && (revisionHead || text[end - 1] === "`");
     const next = formulaOperandEnd(text, pos, line, equals, equals && !pathSegment);
     if (next === pos) break;
     // If a trailing filename invalidates this chain, its operand starts have
@@ -321,7 +337,9 @@ function computeFallbackUrlLen(trimmed: string, index: number, line: LineIndex):
   let checkedGroupEnd = index;
   // Only probe when a span could start prose. Stop at the next clause or space
   // (also inside a later code span), so successive probes do not rescan a long URL.
-  function hasContinuationAfter(start: number): boolean {
+  function hasContinuationAfter(start: number, inner: string, clauseLead: boolean): boolean {
+    const codeLike = INLINE_CODE_RE.test(inner) || /\s/.test(inner);
+    const continuation = codeLike ? /^[&?][\w.%~-]+=/ : URL_CONTINUATION_RE;
     let nested = depth;
     let suffixStart = start;
     let p = start;
@@ -340,15 +358,19 @@ function computeFallbackUrlLen(trimmed: string, index: number, line: LineIndex):
         // A parenthetical note can contain whitespace that already ended the bare URL.
         if (group.end > checkedGroupEnd && /\s/.test(trimmed.slice(Math.max(p, checkedGroupEnd), group.end))) return false;
         checkedGroupEnd = Math.max(checkedGroupEnd, group.end);
+        if (!codeLike && !clauseLead && ch === "(" &&
+            (group.end === trimmed.length || /[\s，。；！？、]/.test(trimmed[group.end]) ||
+             trimmed[group.end] === closePair || trimmed.slice(p, group.end).includes("/"))) return true;
         suffixStart = group.end;
         p = group.end - 1;
       } else if (ch === openChar) {
         nested++;
-      } else if (URL_CONTINUATION_RE.test(trimmed.slice(p))) {
+      } else if (continuation.test(trimmed.slice(p))) {
         return true;
       }
     }
-    return /\.[A-Za-z][A-Za-z0-9]*$/.test(trimmed.slice(suffixStart, p));
+    const suffix = trimmed.slice(suffixStart, p);
+    return !codeLike && /\.[A-Za-z][A-Za-z0-9]*$/.test(suffix) && !/[\u4e00-\u9fff][a-z]|[a-z][\u4e00-\u9fff]/i.test(suffix);
   }
   let seenQuery = false;
   let seenEquals = false;
@@ -366,15 +388,16 @@ function computeFallbackUrlLen(trimmed: string, index: number, line: LineIndex):
       const end = k + hit.span.length;
       const inner = hit.span.slice(hit.skip, -hit.skip);
       const boundary = strongSeparator >= 0 ? strongSeparator : separator;
+      const hasBoundary = boundary >= 0 && boundary + 1 < k;
+      const clauseLead = hasBoundary && CLAUSE_LEAD_RE.test(trimmed.slice(boundary + 1, k));
       let breakAt = /\s/.test(inner) ? k : -1;
-      if (boundary >= 0 && boundary + 1 < k) {
-        const between = trimmed.slice(boundary + 1, k);
-        if (strongSeparator >= 0 || CLAUSE_LEAD_RE.test(between) || INLINE_CODE_RE.test(inner) ||
+      if (hasBoundary) {
+        if (strongSeparator >= 0 || clauseLead || INLINE_CODE_RE.test(inner) ||
             (!seenQuery && (end === trimmed.length || /^[\s，。；！？、)）\]】」』》”’"']/.test(trimmed[end])))) {
           breakAt = boundary;
         }
       }
-      if (breakAt >= 0 && !hasContinuationAfter(end)) {
+      if (breakAt >= 0 && !hasContinuationAfter(end, inner, clauseLead)) {
         // A confirmed prose introduction cannot start a bare filename across the next space.
         if (breakAt === boundary) line.scannedBareStarts.fill(1, boundary + 1, k + 1);
         return breakAt - index;
@@ -426,6 +449,8 @@ function computeFallbackPathLen(trimmed: string, index: number, line: LineIndex)
 
   const { openChar, closePair } = line.enclosingAt(index);
   const quotedPath = Boolean(openChar) && openChar === closePair && !line.commandQuotes.has(index - 1);
+  const quotedInvocation = quotedPath && isExplicitPath && !line.commandArgs[index] &&
+    (index === 1 || /(?:运行|执行)[:：]$/.test(trimmed.slice(0, index - 1).trimEnd()));
   let hasSeenSep = false;
   let totalBackticks = 0;
   let hasPlainPathPart = false;
@@ -629,11 +654,13 @@ function computeFallbackPathLen(trimmed: string, index: number, line: LineIndex)
     if (/\s/.test(ch)) {
       if (wordHasPlain && wordHasBacktick) segHasAttachedBacktick = true;
       recordCheckpoint(k);
+      if (!quotedPath && line.commandArgs[index]) break;
       const curSeg = trimmed.slice(segStart, k);
+      const ext = fileExtension(trimmed, segStart, k);
       if (
         ch === " " &&
         !disallowSpaceInSeg &&
-        !endsWithFinalFileExt(fileExtension(trimmed, segStart, k)) &&
+        (ext.length === 1 || !endsWithFinalFileExt(ext)) &&
         k + 1 < trimmed.length &&
         !/[\s，。；！？、:：;；=*|"<>]/.test(trimmed[k + 1])
       ) {
@@ -643,10 +670,9 @@ function computeFallbackPathLen(trimmed: string, index: number, line: LineIndex)
         const nextArg = hit?.span ? hit.span.slice(hit.skip, -hit.skip) : nextSlice;
         const afterArg = hit?.span ? trimmed[k + 1 + hit.span.length] : undefined;
         const independentOption = (!afterArg || /[\s，。；！？、;]/.test(afterArg)) && CLI_OPTION_RE.test(nextArg);
-        if (independentOption) {
-          const commandName = (relativeRoot || underExecutableDir) && /^[a-z][\w-]*$/.test(curSeg);
-          if ((!quotedPath && line.commandArgs[index]) || (spacesInSeg === 0 && (executableDir || commandName))) break;
-        }
+        const commandName = (relativeRoot || underExecutableDir || quotedInvocation) && /^[a-z][\w-]*$/.test(curSeg);
+        if (ext.length === 1 && (independentOption || executableDir || commandName)) break;
+        if (independentOption && spacesInSeg === 0 && (executableDir || commandName)) break;
         if (nextSlice[0] !== "`") {
           const wordMatch = /^[^\s/\\`.,，。；！？、:：;；()（）[\]【】]+/.exec(nextSlice);
           if (wordMatch) {
