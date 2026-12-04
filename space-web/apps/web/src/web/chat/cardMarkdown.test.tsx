@@ -238,341 +238,48 @@ it("preserves multiline detail lines and escapes literal checkbox markers so rec
   expect(reparsed.items[1].text).toContain("[ ]\n回单编号：待回传");
 });
 
-it("escapes link definitions and GFM tables inside detail lines so TodoCard refresh retains receipt URLs and amounts", async () => {
+function normalized(source: string) {
+  return source.replace(/\r\n?/g, "\n").split("\n").map(part => part.trim()).join("\n").trim().replace(/\n\n+/g, "\n\n");
+}
+
+it("refreshes a TodoCard from the literal titles, fields and details of the exported checklist", async () => {
   const { openCards } = await import("../../../../../../plugins/space/lib/cards.js");
   const { createPanelRefresh } = await import("../../../../../../plugins/space/lib/refresh.js");
-
-  // Each detail has an exact wire representation and an exact refreshed value.
-  const cases: { source: string; markdown: string; text: string }[] = [];
-  const url = "https://pay.example.com/receipt?id=123";
-  const escapedUrl = "https\\://pay.example.com/receipt?id=123";
-  for (const [source, markdown] of [
-    ["（详见 " + url + "）内部_归档_版", "（详见 " + escapedUrl + "）内部\\_归档\\_版"],
-    ["（详见 " + url + "）", "（详见 " + escapedUrl + "）"],
-    ["【" + url + "】*归档*", "【" + escapedUrl + "】\\*归档\\*"],
-    ["原件：" + url + " 内部_归档_版", "原件：" + url + " 内部\\_归档\\_版"],
-    ["原件：" + url, "原件：" + url],
-  ]) {
-    cases.push({ source, markdown, text: source });
-  }
-  for (const source of [
-    "参数：dir=v2/`12`/Archive", "附件：=v2/`12`/Archive", "附件：rc1/`12`",
-    "附件：dec12/`12`", "附件：dir=B2/`12`", "附件：dir=SUM(B2)/`12`",
-    "附件：=B2/`12`/Archive", "附件：=B2/`12`\\Archive", "附件：=B2/`12`.pdf",
-    "附件：=SUM(B2)/`12`/Archive", "附件：=B2/`12`/12Archive", "附件：receipts/`Archive(2026)`",
-    "附件：dir=(B2/`12`).pdf", "附件：=ROUND(B2*`12`,2).pdf",
-    "运行：python check.py dir=v2/`12`/Archive", "运行：python check.py --dir=rc1/`12`.pdf",
-    "附件：XFD1048577/`12`", "附件：ZZZ1/`12`", "附件：A0/`12`",
-    "附件：=rc1/Receipts/`December`/Archive",
-    "附件：amount/`SUM(C100000:XFE1048576)`",
-    "归档配置：output = receipts/2026/`Q4`", "归档配置：output = receipts/2026/`Q4`_final.pdf",
-    "归档配置：=receipts/2026/`Q4`_final.pdf",
-    "归档配置：=receipts/`Q4`/final.pdf", "路径： =receipts/`Q4`/Archive",
-    "参数：=reports/`Q4`/pending", "目录：=B2/`12`/Pending",
-    "明细：=receipts/`Q4`/final.xlsx", "明细：=B2/`12`/final.ofx",
-    "明细：=receipts/final.CSV/`Q4`", "明细：=receipts/`Q4`/final.custom2",
-    "明细：=report.txt/`Q4`/C2",
-    "原件：Excel =receipts/`Q4`/final.pdf",
-    "明细：=receipts/`Q4`/FINAL.PARQUET", "明细：=receipts/`Q4`/FINAL.XML",
-    ...["PARQUET", "XML", "YML", "PROPERTIES", "BAK", "SQL", "MD", "HTML", "JPEG", "7Z", "MP3", "MP4", "TS"]
-      .map(ext => "明细：=ledger/`Q4`/batch." + ext),
-    "明细：=ledger/source.YAML/`Q4`", "明细：=receipts/`Q4`/final",
-    "明细：=Ledger/`Q4`/Backups", "明细：=Ledger/SHARED/`Q4`",
-    ...["备份", "存档", "位置", "地址", "文件夹", "输出", "输入", "来源", "目标", "Attachment", "PATH"]
-      .map(label => label + ": =Ledger/`Q4`/Quarter"),
-  ]) {
-    cases.push({ source, markdown: source.replace(/[\\`*_]/g, "\\$&"), text: source });
-  }
-  for (const source of [
-    "核对（=B2/`12`）", "核对 =B2/`12`", "核对：=B2/`12`.",
-    "对账公式 Excel =SUM(B2:B12)/`C2`", "公式：Excel = -ROUND(B2/`C2`,2)",
-    "公式：Excel = SUM(B2:B12)/`C2`", "对账公式 Excel = -B2/`C2`",
-    ...["+", "*", "^"].map(op => "公式 Excel = B2" + op + "D2/`C2`"),
-    "对账公式 Excel = B2:B12/`C2`", "每人每月应付：=YTD1/`12`/MonthsInPeriod",
-    "每人每月应付：=B2/`12`/MonthsInPeriod",
-    "明细：=SUM(B2)/`12`/Pending", "明细：=B2:B12/`12`/Data",
-    "明细：=$B$2/`12`/Reports", "明细：=Reports/`$C$2`/D2",
-    "明细：=Reports/`SUM(C2:C12)`", "明细：=B2/`12`+Data",
-  ]) {
-    cases.push({ source, markdown: source.replaceAll("*", "\\*"), text: source.replaceAll("`", "") });
-  }
-  const receipt = "原件：https://pay.example.com/receipt?";
-  const escapedReceipt = "原件：https\\://pay.example.com/receipt?";
-  for (const [separator, clause, plain] of [
-    ...[..."。；！？"].map(mark => [mark, "分摊按`=B2/C2`计算", "分摊按=B2/C2计算"]),
-    ["。", "参照`单据`核对", "参照单据核对"],
-    ["，", "分摊按`=B2/C2`计算", "分摊按=B2/C2计算"],
-    ["，", "查询``SELECT `order` FROM invoices``核对", "查询SELECT `order` FROM invoices核对"],
-    ["，", "请加`--dry-run`运行", "请加--dry-run运行"],
-    ["，", "字段：`amount`核对", "字段：amount核对"],
-    ["，", "请使用`amount`核对", "请使用amount核对"],
-    ["，", "注`--dry-run`运行", "注--dry-run运行"],
-    ["。", "分摊按`=B2/C2`计算，另存a.pdf", "分摊按=B2/C2计算，另存a.pdf"],
-    ["。", "分摊按`=B2/C2`参照`a/b.pdf`核对", "分摊按=B2/C2参照a/b.pdf核对"],
-    ["。", "分摊按`=B2/C2`计算 另存a.pdf", "分摊按=B2/C2计算 另存a.pdf"],
-    ["。", "分摊按`=B2/C2`（元/人）", "分摊按=B2/C2（元/人）"],
-    ["。", "分摊按`=B2/C2` (USD/person) 核对", "分摊按=B2/C2 (USD/person) 核对"],
-    ["。", "分摊按`=B2/C2`（以 USD/人计）见明细.xlsx", "分摊按=B2/C2（以 USD/人计）见明细.xlsx"],
-    ["。", "分摊按`=B2/C2`核对脚本reconcile.applescript", "分摊按=B2/C2核对脚本reconcile.applescript"],
-    ["。", "查询`SELECT total`核对脚本reconcile.applescript", "查询SELECT total核对脚本reconcile.applescript"],
-    ["。", "备注`dry run`核对脚本reconcile.applescript", "备注dry run核对脚本reconcile.applescript"],
-    ["。", "请加`--dry-run`(USD/person)", "请加--dry-run(USD/person)"],
-    ["。", "字段：`code`(USD/person)", "字段：code(USD/person)"],
-    ["。", "字段：`code`核对脚本reconcile.applescript", "字段：code核对脚本reconcile.applescript"],
-    ["。", "回单`12`另存copy.pdf", "回单12另存copy.pdf"],
-    ["。", "单价`6.5`(元/件)", "单价6.5(元/件)"],
-    ["。", "金额`100`(元)", "金额100(元)"],
-    ["。", "单价`6.5`(USD/pc)", "单价6.5(USD/pc)"],
-    ["。", "汇率`7.2`(USD/CNY)", "汇率7.2(USD/CNY)"],
-    ["。", "合计`12`(items)", "合计12(items)"],
-    ["。", "备注`12`(CNY/pc)", "备注12(CNY/pc)"],
-    ["。", "备注`12`(件)", "备注12(件)"],
-    ["。", "实付`6.5`(USD)", "实付6.5(USD)"],
-    ["。", "税率`6%`(VAT)", "税率6%(VAT)"],
-    ...["应付", "已付", "未付", "待付", "预付", "尾款", "原价", "现价", "均价", "差价", "费率", "利率", "折合", "共计"]
-      .map(label => ["。", label + "`12`(net)", label + "12(net)"]),
-    ...["6.5", "6%", "7.25%"].map(value => ["。", "备注`" + value + "`(net)", "备注" + value + "(net)"]),
-    ...["USD", "VAT", "tax", "SGD/pc", "kg", "mins", "items", "cost/person", "cost/kg"]
-      .map(unit => ["。", "备注`12`(" + unit + ")", "备注12(" + unit + ")"]),
-    ...["另存为copy.pdf", "保存至backup.pdf", "导出到out.csv", "见附件a.pdf", "打开报表Q4.xlsx", "参考清单A.csv"]
-      .map(tail => ["。", "回单`12`" + tail, "回单12" + tail]),
-  ]) {
-    const head = "id=123" + separator;
-    cases.push({ source: receipt + head + clause, markdown: escapedReceipt + head + clause, text: receipt + head + plain });
-  }
-  for (const query of [
-    "file=2026，批次`12`", "file=Dec2026，批次`12`", "batch=归档，批次`12`",
-    "memo=已审核；待归档&batch=归档，`12`", "batch=归档)批次`12`",
-    "file=2026。批次`12`.ofx", "file=2026；分摊按`=B2/C2`&key=1", "file=2026；分摊按`=B2/C2`?key=1",
-    "file=2026，字段：`code`.qif",
-    ...["月.pdf&download=1", "月.pdf", "月&download=1", "月?key=1", "月/原件", "月#原件",
-      "月`第。1版`.pdf", "（最终版）.pdf", "（最终版）&download=1"].map(tail => "file=已付款。批次`12`" + tail),
-  ]) {
-    cases.push({ source: receipt + query, markdown: escapedReceipt + query.replaceAll("`", "\\`"), text: receipt + query });
-  }
-  const configUrl = "https://docs.example.com/download?file=生产。配置`12`.properties";
-  const signedUrl = "https://docs.example.com/download?file=财务。回单`12`";
-  const receiptFilename = "https://docs.example.com/download?file=付款。回单`12`";
-  for (const source of [configUrl, configUrl + "&download=1", signedUrl + "(signed/2026)", signedUrl + "(signed/2026)版", signedUrl + "(signed)",
-    receiptFilename + "最终版v2.pdf", receiptFilename + "正式版final.pdf"]) {
-    cases.push({ source, markdown: source.replace("https:", "https\\:").replaceAll("`", "\\`"), text: source });
-  }
-  const noQuery = "原件：https://docs.example.com/receipt。备注`12`(signed)";
-  cases.push({ source: noQuery, markdown: noQuery.replace("https:", "https\\:"), text: noQuery.replaceAll("`", "") });
-  cases.push({
-    source: "（" + url + "。分摊按`=B2/C2`计算）另存a.pdf",
-    markdown: "（" + escapedUrl + "。分摊按`=B2/C2`计算）另存a.pdf",
-    text: "（" + url + "。分摊按=B2/C2计算）另存a.pdf",
-  });
-  const wrappedFile = "（" + url + "。批次`12`月.pdf）已归档";
-  cases.push({ source: wrappedFile, markdown: wrappedFile.replace(url, escapedUrl).replaceAll("`", "\\`"), text: wrappedFile });
-  for (const formula of [
-    "=ROUND(B2/`AVERAGE(C2:C6)`,2)", "=IFERROR(B2/`SUM(C2:C6)`, 0)", "=(B2+D2)/`COUNT(C2:C6)`",
-    "`SUM(B2:B10)`/`COUNT(C2:C10)`", "B2/`AVERAGE(C2:C6)`", "b2/`average(c2:c6)`", "(B2+D2)/`COUNT(C2:C6)`",
-    "= -ROUND((B2+D2)/`AVERAGE(C2:C6)`, 2)", "B2/`(C2+D2)`", "=ROUND((B2*D2)/`IF(C2=0,1,C2)`, 2)", "=IF(B2,`)`,ROUND(C2/`D2`,2))",
-    "=B100000/`C2`", "B100000/`C2`", "=XFD1048576/`C2`", "XFD1048576/`C2`",
-    "=b100000/`C2`", "=$b$100000/`C2`", "=YTD1/`C2`", "=XFE1048576/`12`",
-    "=Revenue.YTD/`C2`/b100000", "=Revenue.ytd/`C2`/b100000", "=B2*Revenue.YTD/`C2`",
-    "=YTD1/`C2`/MonthsInPeriod",
-    "=B2/`$XFD$1048576`", "B2/`$XFD$1048576`", "amount/`SUM(C100000:XFD1048576)`",
-  ]) {
-    const source = "每人应付：" + formula;
-    cases.push({ source, markdown: source.replaceAll("*", "\\*"), text: source.replaceAll("`", "") });
-  }
-  cases.push({
-    source: "=ROUND(B2*`SUM(C2*C3,D2)`,2) 附件：/Users/shared/Dec`12`.ofx",
-    markdown: "\\=ROUND(B2\\*`SUM(C2*C3,D2)`,2) 附件：/Users/shared/Dec\\`12\\`.ofx",
-    text: "=ROUND(B2*SUM(C2*C3,D2),2) 附件：/Users/shared/Dec`12`.ofx",
-  });
-  for (const executable of [
-    "./bin/check-receipt", "../bin/check-receipt", "~/bin/check-receipt", "scripts/check-receipt",
-    "./tools/check-receipt", "/Users/shared/project/bin/check-receipt", "./check-receipt",
-    "../jobs/check-receipt", "scripts/accounting/check-receipt",
-  ]) {
-    for (const arg of ["`--dry-run`", "`-n`", "`KEY=val`", "--dry-run", "-n", "KEY=val"]) {
-      const source = "检查：" + executable + " " + arg + (arg.startsWith("`") ? " receipt.pdf" : " `receipt` receipt.pdf");
-      cases.push({ source, markdown: source.replace("~", "\\~"), text: source.replaceAll("`", "") });
-    }
-  }
-  for (const file of ["December.ofx", "December.qif", "December.parquet", "December.bak", "ledger"]) {
-    for (const arg of ["`--output`", "-o `ledger`"]) {
-      const source = "运行：python reconcile.py /Users/shared/" + file + " " + arg + " ledger.csv";
-      cases.push({ source, markdown: source, text: source.replaceAll("`", "") });
-    }
-  }
-  for (const ext of ["ofx", "qif", "parquet", "bak", "properties", "sh", "pdf"]) {
-    const source = "附件：/Users/shared/December." + ext + " `Archive` ledger.csv";
-    cases.push({ source, markdown: source, text: source.replaceAll("`", "") });
-  }
-  for (const source of [
-    "附件：/Users/shared/财务/预算.R `2026` 终版",
-    "运行：python reconcile.py /Users/shared/ledger `December` invoices.csv",
-    "检查：./reconcile.R `--draft` ledger.xlsx", "运行：\"/opt/vivic/reconcile.R `--draft` ledger.xlsx\"",
-    "检查：./Reconcile.R `--draft` ledger.xlsx",
-    "原件：pdf -q /Users/shared/ledger `December` invoices.csv",
-    "运行：R CMD /Users/shared/ledger `December` invoices.csv",
-    "运行：PowerShell reconcile.PS1 /Users/shared/ledger `December` invoices.csv",
-    "运行：Pwsh reconcile.ps1 /Users/shared/ledger `December` invoices.csv",
-    "运行：PDF -q /Users/shared/ledger `December` invoices.csv",
-  ]) {
-    cases.push({ source, markdown: source, text: source.replaceAll("`", "") });
-  }
-  for (const filename of [
-    "财务/预算.R `2026` 终版.xlsx",
-    "财务/预算.R `--draft` 终版.xlsx",
-    ...["v2", "rev2", "ver2", "rc1", "r2", "part1"].map(tag => "Receipts/December." + tag + " `12` Final.pdf"),
-    ...["No", "Nr", "Num", "ID", "Ref", "Pt", "Vol3", "Ch", "Sec", "Fig", "Ed", "Co", "Inc", "Ltd", "Corp", "St", "Mr", "Dr"]
-      .map(tag => "Receipts/回单." + tag + " `12` Final.pdf"),
-    "Receipts/December `--draft` Final.pdf", "project/bin/Install `Archive` Notes.txt", "project/bin/Install `--draft`.txt",
-  ]) {
-    const source = "附件：/Users/shared/" + filename;
-    cases.push({ source, markdown: source.replaceAll("`", "\\`"), text: source });
-  }
-  for (const quote of ["'", '"']) {
-    for (const prefix of ["附件：", "运行：curl -c ", "运行：bash -e ", "bash -c echo；curl -c ",
-      "运行：env curl -c ", "运行：echo bash -c ", "运行：bash -l curl -c ", "运行：sudo nonwrapper bash -c ",
-      "运行：sudo -u bash -c ", "运行：-E bash -c ", "运行：bash deploy.sh -c ",
-      "运行：bash -o errexit deploy.sh -c ", "运行：bash +e stray -c ", "运行：bash -- -c ",
-      "运行：sudo -uroot deploy.sh bash -c ", "运行：bash -o -c "]) {
-      const source = prefix + quote + "/Users/shared/Receipts/December `--draft` Final.pdf" + quote;
-      cases.push({ source, markdown: source.replaceAll("`", "\\`"), text: source });
-    }
-    const draft = "附件：" + quote + "/Users/shared/财务/预算.R `--draft` 终版.xlsx" + quote;
-    cases.push({ source: draft, markdown: draft.replaceAll("`", "\\`"), text: draft });
-    const innerQuote = quote === "'" ? '"' : "'";
-    const nested = "运行：env VAR=1 /bin/bash -l -c " + quote + "python reconcile.py " + innerQuote +
-      "/Users/shared/Receipts/December `--draft` Final.pdf" + innerQuote + quote;
-    cases.push({ source: nested, markdown: nested.replaceAll("`", "\\`"), text: nested });
-    const file = "运行：python reconcile.py " + quote + "/Users/shared/Receipts/December `--output` backup.csv" + quote;
-    cases.push({ source: file, markdown: file.replaceAll("`", "\\`"), text: file });
-    const command = "运行：" + quote + "./bin/check-receipt `--dry-run` receipt.pdf" + quote;
-    cases.push({ source: command, markdown: command, text: command.replaceAll("`", "") });
-    for (const shell of ["bash -c ", "sh -lc ", "fish --command ", "bash -ce ", "bash -ec ", "/bin/bash -ce ", "",
-      "env bash -c ", "env VAR=1 /bin/bash -lc ", "sudo -E bash -ce ", "bash -l -c ",
-      "sudo -Eu root bash -c ", "env -iu VAR bash -c ", "bash -o pipefail -c ", "bash +e -c ",
-      "sudo -uroot bash -c ", "env -iuSTATUS bash -c ",
-      "bash -eo errexit +O extglob -lc ", "env -iu VAR sudo -Eu root /bin/bash +o pipefail --command ",
-      "env VAR=1 sudo -u root command /bin/zsh -l -c ", "nohup time nice -n 5 exec dash --command ",
-      "MODE=check ksh -c ", "echo done && env ash -c "]) {
-      const run = "运行：" + shell + quote + "/opt/vivic/check-receipt `--dry-run` receipt.pdf" + quote;
-      cases.push({ source: run, markdown: run, text: run.replaceAll("`", "") });
-      const args = "运行：" + shell + quote + "python reconcile.py /Users/shared/ledger `--output` ledger.csv" + quote;
-      cases.push({ source: args, markdown: args, text: args.replaceAll("`", "") });
-    }
-  }
-  const quotedInput = "运行：sh -lc 'python reconcile.py \"/Users/shared/Receipts/December `--draft` Final.pdf\"'";
-  cases.push({ source: quotedInput, markdown: quotedInput.replaceAll("`", "\\`"), text: quotedInput });
-  for (const dir of ["bin", "libexec"]) {
-    for (const option of ["-I/opt/homebrew/include", "-L/usr/local/lib", "-DDEBUG=1", "-Wl,-rpath,/opt/lib", "-o/tmp/out",
-      "-DVERSION='\"beta\"'", '--sysroot="/opt/sdk"']) {
-      const command = "编译：/usr/" + dir + "/clang `" + option + "` main.c";
-      cases.push({ source: command, markdown: command, text: command.replaceAll("`", "") });
-    }
-  }
-  const script = "运行：Rscript /Users/shared/reconcile.R `December` invoices.csv";
-  cases.push({ source: script, markdown: script, text: script.replaceAll("`", "") });
-  const bareOption = "编译：/usr/bin/clang -I/opt/homebrew/include `main` main.c";
-  cases.push({ source: bareOption, markdown: bareOption, text: bareOption.replaceAll("`", "") });
-
-  for (const label of ["原件：PDF", "附件：CSV", "格式：  pdf", "原件：pdf", "CSV", "XLSX", "See", "File", "Excel"]) {
-    const source = label + " /Users/shared/Receipts/December `12` Final.pdf";
-    cases.push({ source, markdown: source.replaceAll("`", "\\`"), text: source });
-  }
-  for (const label of ["MP4", "A4", "UTF8", "UTF-8", "Ver.2", "Attachment: pdf", "FILE: pdf",
-    "Path: pdf", "original: pdf", "receipt: pdf", "invoice: pdf", "format: pdf", "type: pdf", "formula: pdf"]) {
-    const source = label + " /Users/shared/Receipts/December `12` Final.mp4";
-    cases.push({ source, markdown: source.replaceAll("`", "\\`"), text: source });
-  }
-  for (const label of ["See", "PDF", "R", "Tool reconcile.py", "File CMD"]) {
-    const source = label + " /Users/shared/财务/预算.R `--draft` 终版.xlsx";
-    cases.push({ source, markdown: source.replaceAll("`", "\\`"), text: source });
-  }
-  const genericHead = "运行：Tool reconcile.py /Users/shared/ledger `December` invoices.csv";
-  cases.push({ source: genericHead, markdown: genericHead.replaceAll("`", "\\`"), text: genericHead });
-  const documentInProse = "See /Users/shared/Receipts/December `--draft` Final.pdf";
-  cases.push({ source: documentInProse, markdown: documentInProse.replaceAll("`", "\\`"), text: documentInProse });
-
-  const displayProps = CoreCardSchema.shape.displayProps.parse({
-    title: "十二月付款待办",
-    kind: "pinned",
-    blocks: [
-      {
-        type: "list",
-        items: [
-          {
-            id: "rent",
-            title: "工位租金",
-            value: "¥3,000",
-            tag: "已付款",
-            done: true,
-            lines: [
-              "付款成功\n\n[电子回单]: https://example.com/receipts/RC-2026-01",
-              "| 收款方 |\n| --- |\n| 科技园物业 | ¥3,000 |",
-              "\\[备用回单]: https://example.com/receipts/RC-2026-02",
-              "查询回单：https://example.com/receipts?ids[]=RC-2026-01",
-              "核算公式：`=B2*C2*D2`",
-              "电子回单：[打开原件](https://example.com/receipts/RC-2026-01)",
-              "本地归档：C:\\_archive\\receipts",
-              "开头分隔符 `\n结尾分隔符 `",
-              "内网回单：http://nas:5000/invoices/receipt_2026.pdf",
-              "围栏标记 ``` 行内标记 `",
-              "大写门户：WWW.EXAMPLE.COM/_archive_/receipt.pdf",
-              "收件邮箱：_finance_@example.com",
-              "反引号参数回单：https://pay.example.com/receipt?file=dec`12`.pdf",
-              "中文标点反引号回单：https://pay.example.com/receipt?file=归档，`12`月.pdf",
-              "门户反引号回单：www.pay.example.com/receipt?file=dec`12`.pdf",
-              "本地反引号文件：C:\\_archive\\dec`12`.pdf",
-              "相对路径反引号回单：receipts/dec`12`.pdf",
-              "全角冒号参数回单：https://pay.example.com/receipt?file=归档：`12`月.pdf&download=1",
-              "带空格路径回单：/Users/shared/Receipts/Dec`12 final`.pdf",
-              "反引号后空格路径回单：/Users/shared/Receipts/Dec`12` Final.pdf",
-              "双侧空格路径回单：/Users/shared/Receipts/Dec `12` Final Report.pdf",
-              "段首反引号带空格路径：/Users/shared/Receipts/`Dec 12` Final.pdf",
-              "相对带空格路径回单：receipts/Dec`12` Final.pdf",
-              "反斜杠紧接反引号路径：C:\\_archive\\`12` Final.pdf",
-              "方括号包裹含右括号反引号路径：【/Users/shared/Receipts/报告`第1】版`.pdf】",
-              "内嵌括号反引号文件名：/Users/shared/报告（`第1版`）.pdf",
-              "长空格英文路径回单：/Users/shared/Receipts/2026 December Office Electricity Receipt `12` Final.pdf",
-              "外层括号附注路径与查询：（详见 /Users/shared/Receipts/Dec`12` Final.pdf）查询``SELECT `order` FROM invoices``",
-              "目录后括号内嵌代码与附件：上传至 /Users/shared/dir（含`README`与a.pdf）",
-              "相对目录包裹全名反引号：receipts/`dec12.pdf`",
-              "相对目录含反引号无扩展名：receipts/`2026`/December",
-              "中文相对目录含反引号：财务/回单`12`/电子版",
-              "相对目录数字段含反引号：receipts/`12`/Archive",
-              "查询参数句尾逗号反引号：https://pay.example.com/receipt?batch=归档，批次`12`",
-              "跨查询参数分号反引号：https://pay.example.com/receipt?memo=已审核；待归档&batch=归档，`12`",
-              "网址后句号另起公式：原件：https://pay.example.com/receipt?id=123。分摊按`=B2/C2`",
-              "查询参数单独右括号反引号：https://pay.example.com/receipt?batch=归档)批次`12`",
-              "版本号加括号反引号路径：/Users/shared/Receipts/December.v2(批次`12`).pdf",
-              "版本号加空格反引号路径：/Users/shared/Receipts/December.v2 `12` Final.pdf",
-              "修订号加空格反引号路径：/Users/shared/Receipts/December.rev2 `12` Final.pdf",
-              "文件名内嵌短横标记反引号：/Users/shared/Receipts/December `--draft` Final.pdf",
-              "项目bin目录带空格文档：/Users/shared/project/bin/Install `Archive` Notes.txt",
-              "脚本加命令选项与文件：/usr/local/bin/check-receipt.sh `--dry-run` receipt.pdf",
-              "无后缀命令加选项与文件：/usr/local/bin/check-receipt `--dry-run` receipt.pdf",
-              "裸文件名带空格反引号：Dec`12` Final.pdf",
-              "查询SQL``SELECT `order` FROM invoices``",
-              "原件：https://example.com/receipt，查询``SELECT `order` FROM invoices``",
-              "比例核算：A/B=`净额`/`税率`",
-              "月人均金额：B2/`C2`/12",
-              "月均分摊：total/`headcount`/12",
-              "请在财务系统核对本月物业电费和办公室租金的付款记录再把电子回单上传到共享文件夹",
-            ],
-          },
-          {
-            id: "net",
-            title: "专线宽带",
-            value: "¥450",
-            tag: "待付款",
-            done: false,
-          },
-          { id: "boundaries", title: "明细核对", done: false, lines: cases.map(entry => entry.source) },
-        ],
-      },
-    ],
-  });
-
-  const md = cardMarkdown(displayProps);
+  const details = [
+    "`已核对`、``含 ` 反引号``、```未关闭``、孤立的 `",
+    "=B2*C2*D2", "=YTD1/`12`/MonthsInPeriod",
+    "本地：C:\\财务 归档\\\"Dec `12` Final\"\\_回单_.pdf",
+    "运行：bash -c 'printf \"%s\\n\" `date` | tee \"a b\"' && echo $HOME",
+    "https://pay.example/r_(中文)?ids[]=1&file=十二`月`.pdf",
+    "HTTP://nas:5000/回单_(已付)?id=12 ftp://files.example/旧_(账)?q=a_b",
+    "mailto:_finance_@example.com?subject=付款_(核对) XMPP:账务@example.com",
+    "www.example.com/_archive_/(回单)?a=b&c=d _finance_@example.com",
+    "| 金额 | 日期 |\n| :--- | ---: |\n| ¥300 | 12月 |", "单列表头\n:---:",
+    "[x]: https://pay.example/回单", "![alt](url) [a](b) \\[备用回单]",
+    "<b>原文</b> <https://pay.example> <!--注释-->\n<!--",
+    "&amp; &#65; &#x41; &#X1f600; &NotEqualTilde; \\&amp; &unknown;",
+    "- [x] 已付\n+ [ ] 待付\n* 新条目\n1) 顺序\n12. 顺序",
+    "# 标题\n> 引用\n---\n***\n___\n===\n~~~\n```",
+    " \t 首行  \r\n\t\r\n　\n\n  末行\\  \r",
+  ];
+  const fields = {
+    value: "  *¥3,000*  ", day: "2026-12-01", tag: " ~付~ ",
+    note: "\t[x]: url\n   <!--   ", date: "2026-12-01 09:30",
+  };
+  const titles = ["  `工位租金` \n # 账单 ", " [x](y)\r\n\n\n ![z](a) "];
+  const md = cardMarkdown(CoreCardSchema.shape.displayProps.parse({
+    title: "十二月费用", kind: "pinned", blocks: [{
+      type: "list", title: "核对 <!--", items: [
+        { title: titles[0], ...fields, done: true, lines: details },
+        { title: titles[1], ...fields, url: "https://example.com/receipts", done: false },
+        { title: "　", done: true, lines: ["仅有明细"] },
+      ],
+    }],
+  }));
+  const { marked } = await import("marked");
+  const template = document.createElement("template");
+  template.innerHTML = await marked.parse(md);
+  expect([...template.content.querySelectorAll("a")].map(link => link.href)).toEqual(["https://example.com/receipts"]);
   const kv = new Map<string, unknown>();
   const store = {
     async entries() { return [...kv].map(([key, value]) => ({ key, value })); },
@@ -608,78 +315,79 @@ it("escapes link definitions and GFM tables inside detail lines so TodoCard refr
 
   const refresh = createPanelRefresh(cards, panelHost, () => (clock += 1000));
   try {
-    expect(md).toContain("https://example.com/receipts?ids[]=RC-2026-01");
-    expect(md).toContain("`=B2*C2*D2`");
-    const res = await refresh.refreshNow(created.id);
-    expect(res.refreshStatus).toBe("ok");
-    expect(res.updated).toBe(true);
+    const result = await refresh.refreshNow(created.id);
+    expect(result).toMatchObject({ refreshStatus: "ok", updated: true });
     const stored = kv.get(created.id) as {
       data: { record: { displayProps: { items: { text: string; done: boolean }[] } } };
     };
-    const items = stored.data.record.displayProps.items;
-    expect(items).toHaveLength(3);
-    expect(md.split("- [ ] 明细核对\n")[1]?.trimEnd().split("\n")).toEqual(cases.map(entry => "  - " + entry.markdown));
-    expect(items[2].text.split("\n")).toEqual(["明细核对", ...cases.map(entry => "- " + entry.text)]);
-    expect(items[0].done).toBe(true);
-    expect(items[0].text).toContain("[电子回单]: https://example.com/receipts/RC-2026-01");
-    expect(items[0].text).toContain("| 科技园物业 | ¥3,000 |");
-    expect(items[0].text).toContain("\\[备用回单]: https://example.com/receipts/RC-2026-02");
-    expect(items[0].text).toContain("https://example.com/receipts?ids[]=RC-2026-01");
-    expect(items[0].text).toContain("=B2*C2*D2");
-    expect(items[0].text).toContain("电子回单：[打开原件](https://example.com/receipts/RC-2026-01)");
-    expect(items[0].text).toContain("本地归档：C:\\_archive\\receipts");
-    expect(items[0].text).toContain("开头分隔符 `\n结尾分隔符 `");
-    expect(items[0].text).toContain("内网回单：http://nas:5000/invoices/receipt_2026.pdf");
-    expect(items[0].text).toContain("围栏标记 ``` 行内标记 `");
-    expect(items[0].text).toContain("大写门户：WWW.EXAMPLE.COM/_archive_/receipt.pdf");
-    expect(items[0].text).toContain("收件邮箱：_finance_@example.com");
-    expect(items[0].text).toContain("反引号参数回单：https://pay.example.com/receipt?file=dec`12`.pdf");
-    expect(items[0].text).toContain("中文标点反引号回单：https://pay.example.com/receipt?file=归档，`12`月.pdf");
-    expect(items[0].text).toContain("门户反引号回单：www.pay.example.com/receipt?file=dec`12`.pdf");
-    expect(items[0].text).toContain("本地反引号文件：C:\\_archive\\dec`12`.pdf");
-    expect(items[0].text).toContain("相对路径反引号回单：receipts/dec`12`.pdf");
-    expect(items[0].text).toContain("全角冒号参数回单：https://pay.example.com/receipt?file=归档：`12`月.pdf&download=1");
-    expect(items[0].text).toContain("带空格路径回单：/Users/shared/Receipts/Dec`12 final`.pdf");
-    expect(items[0].text).toContain("反引号后空格路径回单：/Users/shared/Receipts/Dec`12` Final.pdf");
-    expect(items[0].text).toContain("双侧空格路径回单：/Users/shared/Receipts/Dec `12` Final Report.pdf");
-    expect(items[0].text).toContain("段首反引号带空格路径：/Users/shared/Receipts/`Dec 12` Final.pdf");
-    expect(items[0].text).toContain("相对带空格路径回单：receipts/Dec`12` Final.pdf");
-    expect(items[0].text).toContain("反斜杠紧接反引号路径：C:\\_archive\\`12` Final.pdf");
-    expect(items[0].text).toContain("方括号包裹含右括号反引号路径：【/Users/shared/Receipts/报告`第1】版`.pdf】");
-    expect(items[0].text).toContain("内嵌括号反引号文件名：/Users/shared/报告（`第1版`）.pdf");
-    expect(items[0].text).toContain("长空格英文路径回单：/Users/shared/Receipts/2026 December Office Electricity Receipt `12` Final.pdf");
-    expect(items[0].text).toContain("外层括号附注路径与查询：（详见 /Users/shared/Receipts/Dec`12` Final.pdf）查询SELECT `order` FROM invoices");
-    expect(items[0].text).toContain("目录后括号内嵌代码与附件：上传至 /Users/shared/dir（含README与a.pdf）");
-    expect(items[0].text).toContain("相对目录包裹全名反引号：receipts/`dec12.pdf`");
-    expect(items[0].text).toContain("相对目录含反引号无扩展名：receipts/`2026`/December");
-    expect(items[0].text).toContain("中文相对目录含反引号：财务/回单`12`/电子版");
-    expect(items[0].text).toContain("相对目录数字段含反引号：receipts/`12`/Archive");
-    expect(items[0].text).toContain("查询参数句尾逗号反引号：https://pay.example.com/receipt?batch=归档，批次`12`");
-    expect(items[0].text).toContain("跨查询参数分号反引号：https://pay.example.com/receipt?memo=已审核；待归档&batch=归档，`12`");
-    expect(items[0].text).toContain("网址后句号另起公式：原件：https://pay.example.com/receipt?id=123。分摊按=B2/C2");
-    expect(items[0].text).toContain("查询参数单独右括号反引号：https://pay.example.com/receipt?batch=归档)批次`12`");
-    expect(items[0].text).toContain("版本号加括号反引号路径：/Users/shared/Receipts/December.v2(批次`12`).pdf");
-    expect(items[0].text).toContain("版本号加空格反引号路径：/Users/shared/Receipts/December.v2 `12` Final.pdf");
-    expect(items[0].text).toContain("修订号加空格反引号路径：/Users/shared/Receipts/December.rev2 `12` Final.pdf");
-    expect(items[0].text).toContain("文件名内嵌短横标记反引号：/Users/shared/Receipts/December `--draft` Final.pdf");
-    expect(items[0].text).toContain("项目bin目录带空格文档：/Users/shared/project/bin/Install `Archive` Notes.txt");
-    expect(items[0].text).toContain("脚本加命令选项与文件：/usr/local/bin/check-receipt.sh --dry-run receipt.pdf");
-    expect(md).toContain("`=B2/C2`");
-    expect(items[0].text).toContain("无后缀命令加选项与文件：/usr/local/bin/check-receipt --dry-run receipt.pdf");
-    expect(items[0].text).toContain("裸文件名带空格反引号：Dec`12` Final.pdf");
-    expect(items[0].text).toContain("查询SQLSELECT `order` FROM invoices");
-    expect(items[0].text).toContain("原件：https://example.com/receipt，查询SELECT `order` FROM invoices");
-    expect(items[0].text).toContain("比例核算：A/B=净额/税率");
-    expect(items[0].text).toContain("月人均金额：B2/C2/12");
-    expect(items[0].text).toContain("月均分摊：total/headcount/12");
-    expect(md).toContain("`--dry-run`");
-    expect(md).toContain("B2/`C2`/12");
-    expect(items[0].text).toContain("请在财务系统核对本月物业电费和办公室租金的付款记录再把电子回单上传到共享文件夹");
-    expect(md).toContain("A/B=`净额`/`税率`");
-    expect(items[1].done).toBe(false);
-    expect(items[1].text).toContain("专线宽带 · ¥450 · 待付款");
+    const mainText = (title: string) => [title, ...Object.values(fields)].map(normalized).join(" · ");
+    expect(stored.data.record.displayProps.items.map(({ text, done }) => ({ text, done }))).toEqual([
+      { done: true, text: [mainText(titles[0]), ...details.map(detail => "- " + normalized(detail))].join("\n") },
+      { done: false, text: mainText(titles[1]) },
+      { done: true, text: "- 仅有明细" },
+    ]);
   } finally {
     refresh.stop();
+  }
+});
+
+it("renders one clickable link for each linked list or links item and keeps its entire literal label", async () => {
+  const { marked } = await import("marked");
+  const { parsePanelSource } = await import("../../../../../../plugins/space/lib/todo-markdown.js");
+  const items = [
+    { title: "![x](y) [a](b) \\[] `a`", url: "https://e.test/a)b(?(x)=1&amp;b=2" },
+    { title: " &amp; &#65; &#x41; &#X1f600; ", url: "https://e.test/a%20b?q=1&#65;" },
+    { title: "www.x.io _a_@x.io HTTPS://x.io", url: "https://e.test/中文_(a)?q=\"a b\"" },
+    { title: "\n 第  一行 \n \t\n\r\n <!-- | \\ \t", url: "https://e.test/<>?q=<x>" },
+    { title: "方括号和查询参数", url: "http://[::1]:8080/回单?q[]=a|b^{c}" },
+    { title: "反斜杠和换行", url: "https://e.test\\@other.test/?q=\\a\r\nb" },
+  ];
+  for (const type of ["list", "links"] as const) {
+    const markdown = cardMarkdown(CoreCardSchema.shape.displayProps.parse({
+      title: "回单", kind: "pinned", blocks: [{
+        type, title: "票据 <!-- ###", items: type === "list" ? items.map(item => ({ ...item, done: true })) : items,
+      }],
+    }));
+    const template = document.createElement("template");
+    template.innerHTML = await marked.parse(markdown);
+    const links = [...template.content.querySelectorAll("a")];
+    expect(links.map(link => [link.textContent, link.href])).toEqual(items.map(item => [normalized(item.title), new URL(item.url).href]));
+    expect(template.content.querySelector("img")).toBeNull();
+    const labels = items.map(item => normalized(item.title));
+    expect(parsePanelSource(markdown, true, true)).toEqual(type === "list"
+      ? { items: labels.map(text => ({ text, done: true })) }
+      : { content: "回单\n\n票据 <!-- ###\n\n" + labels.map(text => "- " + text).join("\n") });
+  }
+});
+
+it("round-trips 640 seeded combinations of literal punctuation, entities, URLs and multiline text", async () => {
+  const { parsePanelSource } = await import("../../../../../../plugins/space/lib/todo-markdown.js");
+  let seed = 0xc0ffee;
+  function pick<T>(choices: readonly T[]) {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+    return choices[Math.floor(seed / 2 ** 32 * choices.length)];
+  }
+  const punctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+  const tokens = [
+    ...punctuation, "`", "``", "```", "````", "账单", "Report", " x  y ", "　", "\t", "\n", "\r", "\r\n", "\n　\n\n",
+    "http://", "HTTPS://", "ftp:", "mailto:", "xmpp:", "WWW.", "@x.test", "/中文_(x)?a=1&",
+    "&amp;", "&#65;", "&#x41;", "&#X1f600;", "&#91;", "<!--", "[x](url)", "![x](y)", ":---:", "[ ]", "\\",
+  ];
+  function sample(index: number, length: number) {
+    return punctuation[index % punctuation.length] + Array.from({ length }, () => pick(tokens)).join("");
+  }
+  for (let i = 0; i < 640; i++) {
+    const title = sample(i, 7).slice(0, 40);
+    const detail = sample(i + 1, 14) + pick(["\n", "\r\n", "\n\t\n\n"]) + sample(i + 2, 8);
+    const done = i % 2 === 0;
+    const md = cardMarkdown(CoreCardSchema.shape.displayProps.parse({
+      title: "原文", kind: "reply", blocks: [{
+        type: "list", items: [{ title, done, url: "https://example.com/receipt/" + i, lines: [detail] }],
+      }],
+    }));
+    expect(parsePanelSource(md, true, true), "样本 " + i).toEqual({
+      items: [{ done, text: normalized(title) + "\n- " + normalized(detail) }],
+    });
   }
 });
 
@@ -710,8 +418,8 @@ it("exports long prose and pathological punctuation/backtick checklist lines in 
   const md = cardMarkdown(displayProps);
   const elapsedMs = performance.now() - start;
   expect(elapsedMs).toBeLessThan(50);
-  expect(md).toContain("把 /Users/shared/dir 里的 `readme` 备份到 backup.zip");
-  expect(md).toContain("查看 /Users/shared/dir（见`README`）");
+  expect(md).toContain("把 /Users/shared/dir 里的 \\`readme\\` 备份到 backup.zip");
+  expect(md).toContain("查看 /Users/shared/dir（见\\`README\\`）");
 });
 
 it("scales with line length across URLs, formulas, command arguments and unmatched delimiters", () => {
@@ -722,15 +430,13 @@ it("scales with line length across URLs, formulas, command arguments and unmatch
     const command = "运行：python run.py /Users/shared/ledger `--output` ledger.csv；" +
       "运行：env VAR=1 /bin/bash -l -c 'python run.py /Users/shared/ledger `--output` ledger.csv'；";
     const archive = "归档配置：=receipts/`Q4`/final.pdf；原件：PDF /Users/shared/预算.R `--draft` 终版.xlsx；";
-    // Later apparent invocations are arguments to echo or to the script.
     const argumentsWithQuotes = " bash -c '/opt/vivic/December `12` Final.pdf'".repeat(repeats) + "；";
     const quotedFiles = "运行：" + "env ".repeat(repeats) + "echo" + argumentsWithQuotes +
       "运行：bash " + "-o pipefail ".repeat(repeats) + "deploy.sh" + argumentsWithQuotes;
     const prefix = "word,".repeat(repeats) + "sum(".repeat(repeats);
     const wrapped = "(https://p.test/r)".repeat(repeats) + "`code`";
     const detail = prefix + (receipt + price + formula + command + archive).repeat(repeats) + quotedFiles + wrapped;
-    const expectedClause = (receipt + price).replaceAll("https:", "https\\:") + formula + command + archive.replaceAll("`", "\\`");
-    const expected = prefix + expectedClause.repeat(repeats) + quotedFiles.replaceAll("`", "\\`") + wrapped.replaceAll("https:", "https\\:");
+    const expected = detail.replaceAll("`", "\\`").replaceAll("https:", "https\\:");
     const card = CoreCardSchema.shape.displayProps.parse({
       title: "长行", kind: "reply", blocks: [{ type: "list", items: [{ title: "核对", done: false, lines: [detail] }] }],
     });
