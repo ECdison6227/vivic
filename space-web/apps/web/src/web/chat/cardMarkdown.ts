@@ -27,9 +27,11 @@ const EXPLICIT_PATH_START_RE = /^(?:[A-Za-z]:[/\\]|\\\\[A-Za-z0-9._-]+\\|~[/\\]|
 const REVISION_SUFFIX_RE = /^(?:(?:v|r|rc)\d+|(?:ver|rev|part|pt|vol|no|nr|num|id|ref|ch|sec|fig|ed|co|inc|ltd|corp|st|mr|dr)\d*)$/i;
 const CLI_OPTION_RE = /^(?:(?:--[A-Za-z0-9][\w.-]*(?:=[^\s，。；！？、;`]*)?|-[A-Za-z0-9][^\s，。；！？、;`]*)(?=[\s，。；！？、;]|$)|[A-Za-z_]\w*=)/;
 const EXECUTABLE_DIR_RE = /^(?:s?bin|libexec|scripts|tools)$/i;
-const CLAUSE_LEAD_RE = /[:：]|请|^(?:查询|运行|执行|使用|核对|然后)|(?:按|参照|参考|采用)$/;
+const CLAUSE_LEAD_RE = /[:：]|请|^(?:查询|运行|执行|使用|核对|然后)|(?:按|参照|参考|采用|单价|总价|金额|税率|税额|汇率|数量|人数|合计|总计|小计|净额|运费|押金|余额|比例|系数|实付|应付|已付|未付|待付|预付|尾款|原价|现价|均价|差价|费率|利率|折合|共计)$/;
 const INLINE_CODE_RE = /^(?:=|--?[A-Za-z]|(?:SELECT|WITH|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP)\b)/i;
 const URL_CONTINUATION_RE = /^(?:[&?][\w.%~-]+=|\.[A-Za-z][A-Za-z0-9]*(?=[&?#])|[/#])/;
+const UNIT_NOTE_RE = /^(?:USD|CNY|RMB|EUR|GBP|JPY|HKD|TWD|SGD|AUD|CAD|VAT|tax|pcs?|items?|units?|kg|g|km|m|cm|mm|hr?s?|mins?|secs?)(?:\/[A-Za-z]+)?$/i;
+const PROSE_FILENAME_RE = /(?:见|看|另存|转存|保存|导出|上传|下载|打开|运行|执行|调用|脚本|参照|参考|详见)(?:为|至|到|成|文件|附件|表格|报表|清单|脚本)?[A-Za-z0-9_]/;
 const PROSE_LEAD_VERB_RE = /^(?:run|use|call|exec|execute|open|edit|see|check|view|read|write|copy|move|pass|set|add|load|test|try|with|from|via|in|on|at|to|for|by|of|as|and|or)$/i;
 const PROSE_DIR_BREAK_WORD_RE = /^(?:into|onto|from|via|then|see|run|use|call|exec|execute|check|open|edit|view)$/i;
 const UNIT_NUM_SEG_RE = /^\d+(?:\.\d+)?(?:元|块|角|分|万|亿|%|度|吨|千克|克|米|千米|件|次|人|户|笔|份|套|台|个|天|日|周|月|季|年|小时|分钟|秒|[A-Za-z]{1,4})$/;
@@ -39,15 +41,91 @@ const CELL_RANGE_RE = /(?:^|[^A-Za-z0-9_])(\$?[A-Z]{1,3}\$?[1-9]\d{0,6}):(\$?[A-
 const FORMULA_BOUNDARY_BEFORE_RE = /[\s:：,，。;；!！?？、(（\[【「『《"'“‘<·|]/;
 const PATH_CONTINUATION_RE = /^(?:[/\\]|\.[A-Za-z0-9])/;
 const NUMERIC_OPERAND_SEG_RE = /^\d+(?:\.\d+)?%?$/;
+const FILE_EXT_RE = /^(?:pdf|xlsx?|csv|ofx|txt|qif|docx?|tsv|json|zip|xml|ya?ml|parquet|properties|bak|conf|ini|cfg|log|sql|md|html?|png|jpe?g|webp|svg|gz|tar|7z|rar|sh|py|js|ts|mp[34])$/i;
+const DIRECTORY_WORD_RE = /^(?:users|home|var|opt|etc|tmp|shared|receipts?|invoices?|bills?|reports?|archives?|backups?|files?|docs?|output|input|config|data|logs?|attachments?|drafts?|finals?|pending|signed)$/i;
+const DOCUMENT_LABEL_RE = /(?:原件|附件|文件|回单|单据|发票|账单|报表|归档|路径|目录|位置|格式|类型|表格|公式|\b(?:attachment|file|path|original|receipt|invoice|format|type|formula))$/i;
+const PATH_LABEL_RE = /(?:归档配置|配置|参数|附件|原件|文件|路径|目录|备份|存档|位置|地址|文件夹|输出|输入|来源|目标|\b(?:attachment|file|path|original|receipt|invoice|backup|archive|location|address|directory|folder|output|input|source|target))$/i;
 
-function followsCommandOption(text: string, quote: number, head: string): boolean {
-  let end = quote;
+const COMMAND_SEPARATOR_RE = /[，。；！？、:：;|&]/;
+const SHELL_RE = /^(?:sh|bash|zsh|dash|ksh|ash|csh|tcsh|fish|pwsh|powershell)$/i;
+// A short option consumes the next word only if the first value-taking
+// letter ends the cluster: sudo -Eu root, but sudo -uroot.
+const WRAPPER_VALUE_OPTIONS: Record<string, RegExp> = {
+  env: /^(?:-[^uCS-]*[uCS]|--unset|--chdir|--split-string)$/,
+  sudo: /^(?:-[^ugChpRrTtD-]*[ugChpRrTtD]|--user|--group|--host|--prompt|--chroot|--role|--type|--chdir|--command-timeout|--close-from)$/,
+  exec: /^-[^a-]*a$/,
+  time: /^(?:-[^fo-]*[fo]|--format|--output)$/,
+  nice: /^(?:-[^n-]*n|--adjustment)$/,
+};
+
+// Find the first command after assignments and wrappers.
+function commandReceiverStart(text: string, clause: number): number {
+  const word = /\s*((?:[^\s"'，。；！？、:：;|&]+|"[^"]*"|'[^']*')+)/y;
+  word.lastIndex = clause;
+  let wrapper = "";
+  let needsValue = false;
+  for (let match; (match = word.exec(text));) {
+    const token = match[1];
+    if (needsValue) {
+      needsValue = false;
+    } else if (/^[A-Za-z_]\w*=/.test(token)) {
+      continue;
+    } else if (wrapper && token.startsWith("-")) {
+      needsValue = (token.startsWith("--") || /^-[A-Za-z]+$/.test(token)) && (WRAPPER_VALUE_OPTIONS[wrapper]?.test(token) ?? false);
+    } else {
+      const name = token.slice(token.lastIndexOf("/") + 1);
+      if (!/^(?:env|sudo|command|exec|nohup|time|nice)$/.test(name)) return word.lastIndex - token.length;
+      wrapper = name;
+    }
+  }
+  return -1;
+}
+
+function shellCommandQuote(text: string, clause: number): number {
+  const start = commandReceiverStart(text, clause);
+  if (start < 0) return -1;
+  const word = /([^\s"'，。；！？、:：;|&]+)\s+/y;
+  word.lastIndex = start;
+  const receiver = word.exec(text)?.[1];
+  if (!receiver || !SHELL_RE.test(receiver.slice(receiver.lastIndexOf("/") + 1))) return -1;
+  let needsOptionName = false;
+  for (let match; (match = word.exec(text));) {
+    const token = match[1];
+    if (needsOptionName) {
+      if (!/^[A-Za-z][\w-]*$/.test(token)) return -1;
+      needsOptionName = false;
+    } else {
+      if (token === "--" || !/^[-+][A-Za-z-]+$/.test(token)) return -1;
+      if (/^(?:-(?=[A-Za-z]*c)[A-Za-z]+|--command)$/.test(token) && /["']/.test(text[word.lastIndex] ?? "")) {
+        return word.lastIndex;
+      }
+      needsOptionName = /^[-+][A-Za-z]*[oO]$/.test(token);
+    }
+  }
+  return -1;
+}
+
+// Inspect only the adjacent label and its whitespace.
+function followsLabel(text: string, start: number, label: RegExp): boolean {
+  let end = start;
   while (end > 0 && /\s/.test(text[end - 1])) end--;
-  if (end === quote) return false;
-  let start = end;
-  while (start > 0 && !/[\s，。；！？、:：;|]/.test(text[start - 1])) start--;
-  return /^(?:-(?=[A-Za-z]*c)[A-Za-z]+|--command)$/.test(text.slice(start, end)) &&
-    /^(?:(?:[.~]*\/|\/)(?:[\w.-]+\/)*)?(?:sh|bash|zsh|dash|ksh|ash|csh|tcsh|fish|pwsh|powershell)$/i.test(head);
+  if (!end || !/[:：]/.test(text[end - 1])) return false;
+  let pos = end - 1;
+  while (pos > 0 && /[\w\u4e00-\u9fff]/.test(text[pos - 1])) pos--;
+  return label.test(text.slice(pos, end - 1));
+}
+
+function isCommandHead(text: string, start: number, end: number): boolean {
+  const head = text.slice(start, end).replace(/^["'](?=[A-Za-z_])/, "");
+  if (!/^(?:[A-Za-z_][\w.-]*|[.~]*\/[^\s]+)$/.test(head)) return false;
+  if (head.includes("/")) return true;
+  const next = /^\s*([^\s，。；！？、:：;|&]+)/.exec(text.slice(end))?.[1] ?? "";
+  if (!next.startsWith("-") && followsLabel(text, start, DOCUMENT_LABEL_RE)) return false;
+  if (/^[A-Za-z][\w.-]*$/.test(head) && /[A-Z]/.test(head)) {
+    return head === "Rscript" || next.startsWith("-") || (/^r$/i.test(head) && next === "CMD") ||
+      (/^(?:pwsh|powershell)$/i.test(head) && /\.ps1\b/i.test(next));
+  }
+  return !/^(?:see|with|from|via|in|on|at|to|for|by|the|this|please)$/i.test(head);
 }
 
 function escapePlainSegment(segment: string, atLineStart: boolean): string {
@@ -100,17 +178,23 @@ function indexLine(text: string) {
   // Match brackets outside code. Keep the nearest opener of each kind so a
   // stray closer doesn't walk the stack. Every opener is popped at most once.
   const enclosing = new Int32Array(text.length);
-  const groups = new Map<number, { end: number; hasCode: boolean; pathBreak: boolean }>();
+  const groups = new Map<number, {
+    end: number; hasCode: boolean; pathBreak: boolean; hasSpace: boolean; hasHan: boolean; hasSlash: boolean;
+  }>();
   let lastCode = -1;
   let lastPathBreak = -1;
+  let lastSpace = -1;
+  let lastHan = -1;
+  let lastSlash = -1;
   const stack: number[] = [];
   const openCounts = new Map<string, number>();
-  const quotes = new Set<string>();
+  const quotes = new Map<string, number>();
+  const shellQuoteByClause = new Map<number, number>();
+  let clauseStart = 0;
   const commandQuotes = new Set<number>();
   let commandQuote = "";
   const commandArgs = new Uint8Array(text.length);
   let commandWordStart = -1;
-  let head = "";
   let hasCommand = false;
   let checkedCommand = false;
   for (let i = 0; i < text.length; i++) {
@@ -118,24 +202,29 @@ function indexLine(text: string) {
     const prev = text[i - 1];
     enclosing[i] = quotes.has(prev) ? i : (stack[stack.length - 1] ?? -1) + 1;
     commandArgs[i] = Number(hasCommand || !!commandQuote);
-    if (!commandQuote && /[，。；！？、:：;|]/.test(ch)) {
+    const separator = COMMAND_SEPARATOR_RE.test(ch);
+    if (separator) clauseStart = i + 1;
+    if (!commandQuote && separator) {
       commandWordStart = -1;
-      head = "";
       checkedCommand = hasCommand = false;
     } else if (!commandQuote && !checkedCommand) {
       if (/\s/.test(ch)) {
         if (commandWordStart >= 0) {
-          head = text.slice(commandWordStart, i).replace(/^["'](?=[A-Za-z_])/, "");
-          hasCommand = /^(?:[A-Za-z_][\w.-]*|[.~]*\/[^\s]+)$/.test(head) &&
-            !/^(?:see|with|from|via|in|on|at|to|for|by|the|this|please)$/i.test(head);
+          hasCommand = isCommandHead(text, commandWordStart, i);
           checkedCommand = true;
         }
       } else if (commandWordStart < 0) {
         commandWordStart = i;
       }
     }
-    if (ch === "`") {
-      const hit = codeAt(i);
+    const hit = ch === "`" ? codeAt(i) : null;
+    if (stack.length) {
+      const chunk = hit?.span ?? ch;
+      if (/\s/.test(chunk)) lastSpace = i;
+      if (/[\u4e00-\u9fff]/.test(chunk)) lastHan = i;
+      if (chunk.includes("/")) lastSlash = i;
+    }
+    if (hit) {
       if (hit.span) lastCode = i;
       i += (hit.span?.length ?? hit.skip) - 1;
       continue;
@@ -143,18 +232,25 @@ function indexLine(text: string) {
     if (/[。；！？:：;=*|"<>]/.test(ch)) lastPathBreak = i;
     const close = closingDelimiterFor(ch);
     if (close === ch) {
-      if (quotes.delete(ch)) {
+      const outerClause = quotes.get(ch);
+      if (outerClause !== undefined) {
+        quotes.delete(ch);
+        clauseStart = outerClause;
         if (ch === commandQuote) commandQuote = "";
         if (text[commandWordStart] === ch) {
           hasCommand = false;
-          head = "";
         }
       } else {
-        quotes.add(ch);
-        if (!commandQuote && followsCommandOption(text, i, head)) {
-          commandQuote = ch;
-          commandQuotes.add(i);
+        quotes.set(ch, clauseStart);
+        if (!commandQuote && i > clauseStart && /\s/.test(prev)) {
+          // Later quoted arguments in this clause share the same option scan.
+          if (!shellQuoteByClause.has(clauseStart)) shellQuoteByClause.set(clauseStart, shellCommandQuote(text, clauseStart));
+          if (shellQuoteByClause.get(clauseStart) === i) {
+            commandQuote = ch;
+            commandQuotes.add(i);
+          }
         }
+        clauseStart = i + 1;
       }
     } else if (close) {
       stack.push(i);
@@ -166,7 +262,10 @@ function indexLine(text: string) {
         const expected = closingDelimiterFor(text[open]);
         openCounts.set(expected, openCounts.get(expected)! - 1);
       } while (closingDelimiterFor(text[open]) !== ch);
-      groups.set(open, { end: i + 1, hasCode: lastCode > open, pathBreak: lastPathBreak > open });
+      groups.set(open, {
+        end: i + 1, hasCode: lastCode > open, pathBreak: lastPathBreak > open,
+        hasSpace: lastSpace > open, hasHan: lastHan > open, hasSlash: lastSlash > open,
+      });
     }
   }
   function enclosingAt(pos: number) {
@@ -283,7 +382,7 @@ function formulaOperandEnd(text: string, start: number, line: LineIndex, equals:
     if (text[codeEnd] === "." && isPathRightBoundary(text, codeEnd + 1)) return codeEnd;
     return /[\w$.]/.test(text[codeEnd] ?? "") ? start : codeEnd;
   }
-  const atom = /^(?:\$?[A-Za-z_\\][\w.$]*|\d+(?:\.\d+)?%?)/.exec(text.slice(start))?.[0] ?? "";
+  const atom = /^(?:\$?[A-Za-z_\\][\w$]*(?:\.[\w$]+)*|\d+(?:\.\d+)?%?)/.exec(text.slice(start))?.[0] ?? "";
   const end = start + atom.length;
   if (text[end] === "(") return line.groups.get(end)?.end ?? start;
   // A number must consume the whole operand, including in names such as "12Archive".
@@ -297,36 +396,56 @@ function spreadsheetFormulaEnd(text: string, start: number, line: LineIndex): nu
   if ((start > 0 && !FORMULA_BOUNDARY_BEFORE_RE.test(text[start - 1])) || (!equals && line.triedOperands.has(start))) {
     return start;
   }
-  if (equals && start > 0 && /\s/.test(text[start - 1])) {
-    let keyEnd = start;
-    while (keyEnd > 0 && /\s/.test(text[keyEnd - 1])) keyEnd--;
-    if (/[A-Za-z0-9_.-]/.test(text[keyEnd - 1] ?? "")) return start;
-  }
+  const pathLabel = equals && followsLabel(text, start, PATH_LABEL_RE);
   let pos = equals ? start + /^=\s*[+-]?\s*/.exec(text.slice(start))![0].length : start;
   let end = formulaOperandEnd(text, pos, line, equals);
   if (end === pos) return start;
   // Without "=", leave filenames and simple division to the path classifier.
   if (!equals && (text[end - 1] !== ")" || text[end] !== "/")) return start;
   const revisionHead = equals && /^(?:v|ver|rev|r|rc|part)\d+$/i.test(text.slice(pos, end));
-  while (end < text.length) {
-    const op = /^\s*[+*/^&-]\s*/.exec(text.slice(end));
+  const firstEnd = end;
+  let hasBarePathWord = false;
+  let hasDirectory = false;
+  let onlySlashes = true;
+  for (;;) {
+    const op = /^\s*([+*/^&:-])\s*/.exec(text.slice(end));
+    if (equals && text[end - 1] !== ")") {
+      // Dotted workbook names can be operands, but a filename in any
+      // component invalidates the entire chain, even before the last slash.
+      const hit = text[pos] === "`" ? line.codeAt(pos) : null;
+      const atom = hit?.span ? hit.span.slice(hit.skip, -hit.skip) : text.slice(pos, end);
+      const ext = fileExtension(atom, 0, atom.length);
+      if (ext && (FILE_EXT_RE.test(ext) ||
+          ((!op || text[pos - 1] === "/") && /^[a-z][a-z0-9]*$/.test(ext)))) return start;
+      if (pathLabel && !hit && /^[A-Za-z_]/.test(atom) && !isCellReference(atom.toUpperCase())) hasBarePathWord = true;
+      hasDirectory ||= DIRECTORY_WORD_RE.test(atom);
+    }
     if (!op) break;
-    // A bare word after an attached slash can continue a path such as v2/`12`/Archive.
-    const pathSegment = op[0] === "/" && (revisionHead || (text[pos] === "`" && /^`+\d+`+$/.test(text.slice(pos, end))));
+    if (op[1] === ":" && !(equals && isCellReference(text.slice(pos, end).toUpperCase()))) break;
     pos = end + op[0].length;
     if (!equals && text[pos] === "`") {
       const hit = line.codeAt(pos);
       if (!hit.span || !isDivisionOperandSegment(hit.span.slice(hit.skip, -hit.skip))) return start;
     }
-    const next = formulaOperandEnd(text, pos, line, equals, equals && !pathSegment);
+    const next = formulaOperandEnd(text, pos, line, equals, equals && !(revisionHead && op[0] === "/"));
     if (next === pos) break;
     // If a trailing filename invalidates this chain, its operand starts have
     // already been tried. Don't scan the same chain again after each space.
     if (!equals) line.triedOperands.add(pos);
+    onlySlashes &&= op[1] === "/";
     end = next;
   }
   // A directory separator or file extension makes the whole candidate a path.
-  if (PATH_CONTINUATION_RE.test(text.slice(end))) return start;
+  if (PATH_CONTINUATION_RE.test(text.slice(end)) || (onlySlashes && hasBarePathWord)) return start;
+  // A directory name also occurs in formulas. Only an unadorned slash chain
+  // is path evidence without an explicit attachment or configuration label.
+  if (onlySlashes && hasDirectory && end > firstEnd && !/^\s*[+-]|[(:$]/.test(text.slice(start + 1, end))) return start;
+  if (equals && start > 0 && /\s/.test(text[start - 1]) && /\s/.test(text[start + 1])) {
+    let keyEnd = start;
+    while (keyEnd > 0 && /\s/.test(text[keyEnd - 1])) keyEnd--;
+    const rhs = text.slice(start + 1, end);
+    if (/[A-Za-z0-9_.-]/.test(text[keyEnd - 1] ?? "") && !/^\s*[+-]|[(:+*^]/.test(rhs)) return start;
+  }
   return end;
 }
 
@@ -334,11 +453,11 @@ function computeFallbackUrlLen(trimmed: string, index: number, line: LineIndex):
   if (!SCHEME_OR_WWW_START_RE.test(trimmed.slice(index))) return 0;
   const { openChar, closePair } = line.enclosingAt(index);
   let depth = 0;
-  let checkedGroupEnd = index;
   // Only probe when a span could start prose. Stop at the next clause or space
   // (also inside a later code span), so successive probes do not rescan a long URL.
   function hasContinuationAfter(start: number, inner: string, clauseLead: boolean): boolean {
     const codeLike = INLINE_CODE_RE.test(inner) || /\s/.test(inner);
+    const measuredValue = /^\d+\.\d+$|^\d+(?:\.\d+)?%$/.test(inner);
     const continuation = codeLike ? /^[&?][\w.%~-]+=/ : URL_CONTINUATION_RE;
     let nested = depth;
     let suffixStart = start;
@@ -356,11 +475,16 @@ function computeFallbackUrlLen(trimmed: string, index: number, line: LineIndex):
         const group = line.groups.get(p);
         if (!group) break;
         // A parenthetical note can contain whitespace that already ended the bare URL.
-        if (group.end > checkedGroupEnd && /\s/.test(trimmed.slice(Math.max(p, checkedGroupEnd), group.end))) return false;
-        checkedGroupEnd = Math.max(checkedGroupEnd, group.end);
-        if (!codeLike && !clauseLead && ch === "(" &&
-            (group.end === trimmed.length || /[\s，。；！？、]/.test(trimmed[group.end]) ||
-             trimmed[group.end] === closePair || trimmed.slice(p, group.end).includes("/"))) return true;
+        if (group.hasSpace) return false;
+        if (seenEquals && !codeLike && !clauseLead && !measuredValue && ch === "(" && !group.hasHan) {
+          const note = trimmed.slice(p + 1, group.end - 1);
+          // The longest denominator is "/person". Bound this suffix lookup
+          // so nested parentheses never rescan the entire note.
+          const unitRatio = /\/(?:pcs?|item|person|unit|day|month|year|hr|kg)$/i.test(note.slice(-7));
+          if (!unitRatio && !UNIT_NOTE_RE.test(note) && !/^(?:USD|CNY|RMB|EUR|GBP|JPY|HKD)\//i.test(note) &&
+              (group.end === trimmed.length || /[\s，。；！？、]/.test(trimmed[group.end]) ||
+               trimmed[group.end] === closePair || group.hasSlash)) return true;
+        }
         suffixStart = group.end;
         p = group.end - 1;
       } else if (ch === openChar) {
@@ -370,7 +494,11 @@ function computeFallbackUrlLen(trimmed: string, index: number, line: LineIndex):
       }
     }
     const suffix = trimmed.slice(suffixStart, p);
-    return !codeLike && /\.[A-Za-z][A-Za-z0-9]*$/.test(suffix) && !/[\u4e00-\u9fff][a-z]|[a-z][\u4e00-\u9fff]/i.test(suffix);
+    // A bare extension directly on the query value (e.g. 字段：`code`.qif)
+    // belongs to that filename even when its label resembles prose.
+    if (strongSeparator < 0 && seenEquals && !codeLike && suffixStart === start && /^\.[A-Za-z][A-Za-z0-9]*$/.test(suffix)) return true;
+    return !codeLike && !clauseLead && /\.[A-Za-z][A-Za-z0-9]*$/.test(suffix) &&
+      !PROSE_FILENAME_RE.test(suffix);
   }
   let seenQuery = false;
   let seenEquals = false;
@@ -450,7 +578,7 @@ function computeFallbackPathLen(trimmed: string, index: number, line: LineIndex)
   const { openChar, closePair } = line.enclosingAt(index);
   const quotedPath = Boolean(openChar) && openChar === closePair && !line.commandQuotes.has(index - 1);
   const quotedInvocation = quotedPath && isExplicitPath && !line.commandArgs[index] &&
-    (index === 1 || /(?:运行|执行)[:：]$/.test(trimmed.slice(0, index - 1).trimEnd()));
+    (index === 1 || followsLabel(trimmed, index - 1, /(?:运行|执行)$/));
   let hasSeenSep = false;
   let totalBackticks = 0;
   let hasPlainPathPart = false;
@@ -670,9 +798,9 @@ function computeFallbackPathLen(trimmed: string, index: number, line: LineIndex)
         const nextArg = hit?.span ? hit.span.slice(hit.skip, -hit.skip) : nextSlice;
         const afterArg = hit?.span ? trimmed[k + 1 + hit.span.length] : undefined;
         const independentOption = (!afterArg || /[\s，。；！？、;]/.test(afterArg)) && CLI_OPTION_RE.test(nextArg);
-        const commandName = (relativeRoot || underExecutableDir || quotedInvocation) && /^[a-z][\w-]*$/.test(curSeg);
-        if (ext.length === 1 && (independentOption || executableDir || commandName)) break;
-        if (independentOption && spacesInSeg === 0 && (executableDir || commandName)) break;
+        const invocation = relativeRoot || underExecutableDir || quotedInvocation;
+        const commandName = /^[a-z][\w-]*$/.test(curSeg) || ext.length === 1;
+        if (independentOption && spacesInSeg === 0 && (executableDir || (invocation && commandName))) break;
         if (nextSlice[0] !== "`") {
           const wordMatch = /^[^\s/\\`.,，。；！？、:：;；()（）[\]【】]+/.exec(nextSlice);
           if (wordMatch) {
