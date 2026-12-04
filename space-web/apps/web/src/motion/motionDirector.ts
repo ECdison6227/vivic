@@ -57,12 +57,17 @@ export const deriveOrb = (input: {
   }
 };
 
+export const hasCustomThemeSchedule = (
+  schedule?: Pick<DisplayPreferences, "dayStart" | "dayEnd">,
+): boolean => schedule?.dayStart !== undefined || schedule?.dayEnd !== undefined;
+
 export const resolveTheme = (
   theme: VivicState["ambient"]["theme"],
   at: Date = new Date(),
   schedule?: Pick<DisplayPreferences, "dayStart" | "dayEnd">,
 ): "light" | "dark" => {
   if (theme !== "auto") return theme;
+  if (!hasCustomThemeSchedule(schedule)) return "light";
   const minutes = (value: string | undefined, fallback: string) => {
     const time = value && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : fallback;
     return Number(time.slice(0, 2)) * 60 + Number(time.slice(3));

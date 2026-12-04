@@ -1,24 +1,120 @@
 @import "../../styles/motion.css";
 
-.vivic-cloud { display: inline-grid; place-items: center; flex: none; position: relative; }
-.vivic-cloud svg { display: block; overflow: visible; }
-.vivic-cloud-body { transform-box: fill-box; transform-origin: 50% 80%; animation: vivic-cloud-float 4.8s ease-in-out infinite; }
-.vivic-cloud-eyes { transform-box: fill-box; transform-origin: 50% 50%; animation: vivic-cloud-blink 5.2s infinite; }
-.vivic-cloud-sheen { animation: vivic-cloud-sheen 7s ease-in-out infinite; }
-.vivic-cloud[data-state="thinking"] .vivic-cloud-body { animation: vivic-cloud-breathe 1.25s ease-in-out infinite; }
-.vivic-cloud[data-state="listening"] .vivic-cloud-body { animation: vivic-cloud-float 2.4s ease-in-out infinite; }
-.vivic-cloud[data-state="speaking"] .vivic-cloud-body {
-  animation: none; transform: scale(calc(1 + var(--cloud-amp, 0) * .12)); transition: transform 90ms linear;
+.vivic-cloud {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  position: relative;
+  --gaze-x: 0px;
+  --gaze-y: 0px;
+  --cloud-amp: 0;
 }
-.vivic-cloud[data-state="speaking"] .vivic-cloud-eyes { animation: none; transform: scaleY(.55); }
+.vivic-cloud[data-interactive="true"] {
+  cursor: pointer;
+  pointer-events: auto;
+}
+.vivic-cloud svg {
+  display: block;
+  overflow: visible;
+  position: relative;
+  z-index: 1;
+  transition: transform 85ms linear;
+}
+.vivic-cloud-aura {
+  position: absolute;
+  top: -36%;
+  right: -36%;
+  bottom: -36%;
+  left: -36%;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.92) 0%,
+    rgba(182, 224, 255, 0.44) 42%,
+    rgba(182, 224, 255, 0) 72%
+  );
+  animation: vivic-aura-breathe 4.6s ease-in-out infinite;
+}
+.vivic-cloud-body {
+  transform-box: fill-box;
+  transform-origin: 50% 80%;
+  animation: vivic-cloud-float 4.6s ease-in-out infinite;
+}
+.vivic-cloud.is-booped .vivic-cloud-body {
+  animation: vivic-cloud-boop 520ms cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+.vivic-cloud-gaze {
+  transform: translate(var(--gaze-x, 0px), var(--gaze-y, 0px));
+  transition: transform 140ms ease-out;
+}
+.vivic-cloud-eyes--open {
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+  animation: vivic-cloud-blink 5.2s infinite;
+}
+.vivic-cloud-eyes--smile {
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+.vivic-cloud-sheen {
+  animation: vivic-cloud-sheen 6.8s ease-in-out infinite;
+}
+.vivic-cloud[data-state="thinking"] .vivic-cloud-body {
+  animation: vivic-cloud-breathe 1.3s ease-in-out infinite;
+}
+.vivic-cloud[data-state="listening"] svg {
+  transform: scale(calc(1 + var(--cloud-amp, 0) * 0.08));
+}
+.vivic-cloud[data-state="listening"] .vivic-cloud-body {
+  animation: vivic-cloud-float 2.2s ease-in-out infinite;
+}
+.vivic-cloud[data-state="listening"] .vivic-cloud-aura,
+.vivic-cloud[data-state="speaking"] .vivic-cloud-aura {
+  animation: vivic-aura-active 2.2s ease-in-out infinite;
+}
+.vivic-cloud[data-state="speaking"] svg {
+  transform: scale(calc(1 + var(--cloud-amp, 0) * 0.14));
+}
+.vivic-cloud[data-state="speaking"] .vivic-cloud-body {
+  animation: vivic-cloud-float 3.2s ease-in-out infinite;
+}
+.vivic-cloud[data-state="speaking"] .vivic-cloud-eyes--open {
+  opacity: 0;
+  animation: none;
+}
+.vivic-cloud[data-state="speaking"] .vivic-cloud-eyes--smile {
+  opacity: 1;
+}
+.vivic-cloud[data-still] svg {
+  transform: none;
+}
 .vivic-cloud[data-still] .vivic-cloud-body,
-.vivic-cloud[data-still] .vivic-cloud-eyes,
-.vivic-cloud[data-still] .vivic-cloud-sheen { animation: none; }
+.vivic-cloud[data-still] .vivic-cloud-eyes--open,
+.vivic-cloud[data-still] .vivic-cloud-sheen,
+.vivic-cloud[data-still] .vivic-cloud-aura {
+  animation: none;
+}
 
-@keyframes vivic-cloud-float { 0%, 100% { transform: translateY(0) } 50% { transform: translateY(-5%) } }
-@keyframes vivic-cloud-breathe { 0%, 100% { transform: scale(1) } 50% { transform: scale(1.06, .96) } }
-@keyframes vivic-cloud-blink { 0%, 92%, 100% { transform: scaleY(1) } 94% { transform: scaleY(.1) } 96% { transform: scaleY(1) } }
-@keyframes vivic-cloud-sheen { 0%, 100% { transform: translateX(-12%) } 50% { transform: translateX(12%) } }
+@keyframes vivic-cloud-float { 0%, 100% { transform: translateY(0) } 50% { transform: translateY(-5.5%) } }
+@keyframes vivic-cloud-breathe { 0%, 100% { transform: scale(1) } 50% { transform: scale(1.06, .95) } }
+@keyframes vivic-cloud-boop {
+  0% { transform: scale(1) }
+  30% { transform: scale(1.14, .86) translateY(3%) }
+  65% { transform: scale(.95, 1.06) translateY(-4%) }
+  100% { transform: scale(1) }
+}
+@keyframes vivic-cloud-blink { 0%, 91%, 100% { transform: scaleY(1) } 94% { transform: scaleY(.1) } 97% { transform: scaleY(1) } }
+@keyframes vivic-cloud-sheen { 0%, 100% { transform: translateX(-14%) } 50% { transform: translateX(14%) } }
+@keyframes vivic-aura-breathe {
+  0%, 100% { opacity: .65; transform: scale(.94) }
+  50% { opacity: .98; transform: scale(1.08) }
+}
+@keyframes vivic-aura-active {
+  0%, 100% { opacity: .78; transform: scale(.98) }
+  50% { opacity: 1; transform: scale(1.18) }
+}
 
 .vivic-dots { display: inline-flex; align-items: center; gap: 6px; height: 20px; }
 .vivic-dots i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: .3;
@@ -31,6 +127,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .vivic-cloud-body, .vivic-cloud-eyes, .vivic-cloud-sheen, .vivic-dots i { animation: none !important; }
+  .vivic-cloud-body, .vivic-cloud-eyes--open, .vivic-cloud-sheen, .vivic-cloud-aura, .vivic-dots i { animation: none !important; }
+  .vivic-cloud svg { transform: none !important; }
   .vivic-dots i { opacity: .7; }
 }

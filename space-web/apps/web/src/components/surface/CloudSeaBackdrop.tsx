@@ -55,34 +55,6 @@ const subscribeDarkScheme = (notify: () => void) => {
 const useSystemDarkScheme = () =>
   useSyncExternalStore(subscribeDarkScheme, () => darkSchemeQuery()?.matches ?? false, () => false);
 
-function useLocalMinute(disabled: boolean, fixedNow?: Date): Date {
-  const [now, setNow] = useState(() => fixedNow ?? new Date());
-
-  useEffect(() => {
-    if (disabled || fixedNow) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const tick = () => {
-      if (timer !== undefined) clearTimeout(timer);
-      const current = Date.now();
-      setNow(prev => (prev.getTime() === current ? prev : new Date(current)));
-      const hidden = typeof document !== "undefined" && (document.hidden || document.visibilityState === "hidden");
-      if (!hidden) {
-        timer = setTimeout(tick, 60_000 - (current % 60_000));
-      }
-    };
-    tick();
-    document.addEventListener("visibilitychange", tick);
-    window.addEventListener("pageshow", tick);
-    return () => {
-      if (timer !== undefined) clearTimeout(timer);
-      document.removeEventListener("visibilitychange", tick);
-      window.removeEventListener("pageshow", tick);
-    };
-  }, [disabled, fixedNow]);
-
-  return fixedNow ?? now;
-}
-
 export interface CloudSeaBackdropProps {
   /** Appearance mode used to tune the readability scrim ("light" | "dark" | "system"). */
   theme?: CloudSeaTheme;
@@ -199,12 +171,12 @@ function CloudSeaSceneLayer({
 
 /**
  * Original Vivic animated cloud-sea backdrop.
- * Selects dawn/day/dusk/night artwork strictly by local time and crossfades over 60 seconds.
- * Tunes its readability scrim for the active light/dark text theme, with GPU-only transform/opacity
- * drift, horizon glow breathing, night stars, and automatic CSS gradient fallback on image error.
+ * Defaults to the sunny daytime cloud-sea scene with light readability scrim,
+ * while supporting explicit dawn/day/dusk/night overrides with 60-second crossfade,
+ * GPU-only transform/opacity drift, horizon glow breathing, night stars, and CSS gradient fallback.
  */
 export function CloudSeaBackdrop({
-  theme = "dark",
+  theme = "light",
   paused = false,
   staticBackdrop = false,
   motionMode = "subtle",
@@ -217,7 +189,6 @@ export function CloudSeaBackdrop({
   const { ref, visible } = useMotionVisibility<HTMLDivElement>();
   const systemReduced = useSystemReducedMotion();
   const systemDark = useSystemDarkScheme();
-  const currentTime = useLocalMinute(Boolean(scene), now);
 
   const reduced = paused || Boolean(systemReduced) || staticBackdrop;
   const mode = ambientMode(motionMode);
@@ -225,7 +196,7 @@ export function CloudSeaBackdrop({
   const running = !reduced && visible && mode !== "off" && strength > 0;
 
   const effectiveTheme = resolveCloudSeaEffectiveTheme(theme, systemDark);
-  const targetScene = scene ?? resolveCloudSeaPeriod(currentTime);
+  const targetScene = scene ?? resolveCloudSeaPeriod(now);
 
   const [transition, setTransition] = useState<TransitionState>(() => ({
     active: targetScene,

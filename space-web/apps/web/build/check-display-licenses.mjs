@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 
-const dist = fileURLToPath(new URL('../dist-display/', import.meta.url));
+const webMode = process.argv.includes('--web');
+const dist = fileURLToPath(new URL(webMode ? '../dist-web/' : '../dist-display/', import.meta.url));
 const text = readFileSync(join(dist, 'LICENSES.txt'), 'utf8');
 const index = new Map([...text.matchAll(/^(\S+\.js)\t(.*)$/gm)].map(([, file, ids]) => [file, ids.split(', ').filter(Boolean)]));
 const notices = new Set();
@@ -18,7 +19,9 @@ for (const section of text.split(/^Package: /m).slice(1)) {
 const files = readdirSync(dist, { recursive: true }).map(name => name.replaceAll('\\', '/')).filter(name => name.endsWith('.js'));
 assert.ok(files.length, 'No display JavaScript found');
 assert.deepEqual([...index.keys()].sort(), files.sort(), 'LICENSES.txt must index every distributed JS file');
-const expected = new Set(['core-js', 'systemjs', 'dijkstrajs', 'qrcode', 'react', 'react-dom', 'scheduler']);
+const expected = new Set(webMode
+  ? ['qrcode', 'react', 'react-dom', 'scheduler']
+  : ['core-js', 'systemjs', 'dijkstrajs', 'qrcode', 'react', 'react-dom', 'scheduler']);
 for (const [file, ids] of index) {
   for (const id of ids) assert.ok(notices.has(id), `${file} lacks a license for ${id}`);
   const names = ids.map(id => id.slice(0, id.lastIndexOf('@')));

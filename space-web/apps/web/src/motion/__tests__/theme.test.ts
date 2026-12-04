@@ -6,9 +6,10 @@ const local = (hour: number, minute: number, second = 0) => new Date(2026, 9, 15
 
 describe("scheduled Auto theme", () => {
   it.each([
-    [7, 59, "dark"], [8, 0, "light"], [16, 59, "light"], [17, 0, "dark"], [23, 59, "dark"],
-  ] as const)("cloud-sea daytime defaults resolve local %i:%i to %s", (hour, minute, expected) => {
-    expect(resolveTheme("auto", local(hour, minute))).toBe(expected);
+    [0, 0], [7, 59], [8, 0], [16, 59], [17, 0], [23, 59],
+  ] as const)("defaults to light all day at local %i:%i when no custom schedule is given", (hour, minute) => {
+    expect(resolveTheme("auto", local(hour, minute))).toBe("light");
+    expect(resolveTheme("auto", local(hour, minute), {})).toBe("light");
   });
 
   it.each([

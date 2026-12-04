@@ -47,11 +47,23 @@ const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAs
 const visibility = () => act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
 
 describe("live local theme scheduling", () => {
-  it("switches at the next actual minute boundary, with one shared theme for stage, background and canvas", async () => {
+  it("stays light all day by default with zero timers when no custom dayStart/dayEnd is configured", async () => {
+    vi.setSystemTime(local(23, 0));
+    await render(); assertTheme("light");
+    expect(vi.getTimerCount()).toBe(0);
+    const rootEl = container.querySelector<HTMLElement>("[data-vivic-stage]");
+    expect(rootEl?.style.backgroundColor).toBe("rgb(223, 236, 248)");
+  });
+
+  it("switches at the next actual minute boundary when a custom schedule is configured, with one shared theme for stage, background and canvas", async () => {
+    canvasStore.setPreferences({ theme: "auto", reducedMotion: false, subtitles: true, dayStart: "08:00", dayEnd: "17:00" });
     await render(); assertTheme("dark");
     expect(vi.getTimerCount()).toBe(1);
+    const rootEl = container.querySelector<HTMLElement>("[data-vivic-stage]");
+    expect(rootEl?.style.backgroundColor).toBe("rgb(13, 22, 38)");
     await advance(14749); assertTheme("dark");
     await advance(1); assertTheme("light");
+    expect(rootEl?.style.backgroundColor).toBe("rgb(223, 236, 248)");
     vi.setSystemTime(local(16, 59, 59)); await visibility(); assertTheme("light");
     await advance(1000); assertTheme("dark");
   });
@@ -68,20 +80,25 @@ describe("live local theme scheduling", () => {
     await advance(1000); assertTheme("dark");
   });
 
-  it("responds to schedule preference changes without waiting for a timer", async () => {
+  it("responds to schedule preference changes without waiting for a timer and clears timers when returning to all-day light", async () => {
     vi.setSystemTime(local(10, 10));
     await render(); assertTheme("light");
+    expect(vi.getTimerCount()).toBe(0);
     await act(async () => canvasStore.setPreferences({ theme: "auto", reducedMotion: false, subtitles: true, dayStart: "10:11", dayEnd: "12:00" }));
     assertTheme("dark");
+    expect(vi.getTimerCount()).toBe(1);
     await advance(60000); assertTheme("light");
+    await act(async () => canvasStore.setPreferences({ theme: "auto", reducedMotion: false, subtitles: true }));
+    assertTheme("light");
+    expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("manual override disables the Auto clock and switching back uses current local time", async () => {
+  it("manual override disables the scheduled Auto clock and switching back uses current local time", async () => {
     canvasStore.setPreferences({ theme: "light", reducedMotion: false, subtitles: true });
     await render(); assertTheme("light");
     expect(vi.getTimerCount()).toBe(0);
     vi.setSystemTime(local(23, 0));
-    await act(async () => canvasStore.setPreferences({ theme: "auto", reducedMotion: false, subtitles: true }));
+    await act(async () => canvasStore.setPreferences({ theme: "auto", reducedMotion: false, subtitles: true, dayStart: "08:00", dayEnd: "17:00" }));
     assertTheme("dark");
     expect(vi.getTimerCount()).toBe(1);
     await act(async () => canvasStore.setPreferences({ theme: "dark", reducedMotion: false, subtitles: true }));
@@ -89,8 +106,9 @@ describe("live local theme scheduling", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("pageshow restoration recomputes a suspended clock and unmount removes its listeners", async () => {
+  it("pageshow restoration recomputes a suspended scheduled clock and unmount removes its listeners", async () => {
     vi.setSystemTime(local(12, 0));
+    canvasStore.setPreferences({ theme: "auto", reducedMotion: false, subtitles: true, dayStart: "08:00", dayEnd: "17:00" });
     await render(); assertTheme("light");
     vi.setSystemTime(local(23, 0));
     await act(async () => { window.dispatchEvent(new Event("pageshow")); });

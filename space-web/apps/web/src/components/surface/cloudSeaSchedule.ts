@@ -31,23 +31,23 @@ export const CLOUD_SEA_SCENES: Record<CloudSeaPeriod, CloudSeaSceneMeta> = {
   dawn: {
     period: "dawn",
     src: skyDawnUrl,
-    baseColor: "#4d596e",
+    baseColor: "#587088",
     fallbackGradient:
-      "linear-gradient(180deg, #98b2c2 0%, #c2c3c9 23%, #e0c1bc 36%, #9b96a6 52%, #687388 78%, #475468 100%)",
+      "linear-gradient(180deg, #8fb4cf 0%, #bfd4e4 24%, #dfeaf2 38%, #9cb2c6 56%, #6a8299 80%, #4b6178 100%)",
   },
   day: {
     period: "day",
     src: skyDayUrl,
-    baseColor: "#c5d6e6",
+    baseColor: "#dfecf8",
     fallbackGradient:
-      "linear-gradient(180deg, #b8d7eb 0%, #d8e6f0 24%, #eef2f5 38%, #dce3ea 60%, #c5d0dc 84%, #b2c0cf 100%)",
+      "linear-gradient(180deg, #c6dff5 0%, #dfecf8 28%, #f1f7fd 46%, #e1edf9 72%, #cfe1f4 100%)",
   },
   dusk: {
     period: "dusk",
     src: skyDuskUrl,
-    baseColor: "#242b47",
+    baseColor: "#243449",
     fallbackGradient:
-      "linear-gradient(180deg, #2b2944 0%, #4e425e 24%, #9c7978 37%, #4b4f6e 50%, #2c3554 76%, #1c243d 100%)",
+      "linear-gradient(180deg, #1d2d42 0%, #344a66 24%, #6a829c 38%, #3c536e 56%, #24374f 78%, #162438 100%)",
   },
   night: {
     period: "night",
@@ -59,28 +59,15 @@ export const CLOUD_SEA_SCENES: Record<CloudSeaPeriod, CloudSeaSceneMeta> = {
 };
 
 /**
- * Resolve the cloud-sea scene strictly from local wall-clock time:
- * - 05:00–08:00 dawn
- * - 08:00–17:00 day
- * - 17:00–19:30 dusk
- * - 19:30–05:00 night
+ * Default cloud-sea scene stays in bright sunny daytime all day long.
+ * Callers may still pass an explicit `scene` prop to CloudSeaBackdrop when needed.
  */
-export function resolveCloudSeaPeriod(at: Date = new Date()): CloudSeaPeriod {
-  const minutes = at.getHours() * 60 + at.getMinutes();
-  if (minutes >= CLOUD_SEA_BOUNDARIES.dawnStart && minutes < CLOUD_SEA_BOUNDARIES.dayStart) {
-    return "dawn";
-  }
-  if (minutes >= CLOUD_SEA_BOUNDARIES.dayStart && minutes < CLOUD_SEA_BOUNDARIES.duskStart) {
-    return "day";
-  }
-  if (minutes >= CLOUD_SEA_BOUNDARIES.duskStart && minutes < CLOUD_SEA_BOUNDARIES.nightStart) {
-    return "dusk";
-  }
-  return "night";
+export function resolveCloudSeaPeriod(_at: Date = new Date()): CloudSeaPeriod {
+  return "day";
 }
 
 /**
- * Resolve the natural UI appearance for a cloud-sea period in Auto mode:
+ * Resolve the natural UI appearance for a cloud-sea period:
  * - "day" uses light appearance (dark text)
  * - "dawn", "dusk", and "night" use dark appearance (light text)
  */
@@ -99,8 +86,7 @@ export function resolveCloudSeaEffectiveTheme(
 }
 
 /**
- * Cloud-sea artwork always follows local time; manual light/dark themes adjust
- * the readability scrim instead of replacing the time-of-day scene.
+ * Default cloud-sea scene stays on sunny daytime sky across all themes and hours.
  */
 export function resolveCloudSeaScene(
   _theme?: CloudSeaTheme,

@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --config vite.display.config.ts --open /space/display.html",
     "build:display": "tsc -b && vite build --config vite.display.config.ts && node build/check-display-licenses.mjs",
+    "build:web": "tsc -b && vite build --config vite.web.config.ts && node build/check-display-licenses.mjs --web",
     "preview": "vite preview --config vite.display.config.ts",
     "test": "vitest run",
     "typecheck": "tsc -b",

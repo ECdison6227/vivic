@@ -1,0 +1,214 @@
+.web-home-actions {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.web-action-card {
+  position: relative;
+  min-width: 0;
+  border: 0;
+  border-radius: 24px;
+  background: var(--web-glass, rgba(255, 255, 255, 0.74));
+  -webkit-backdrop-filter: var(--web-blur, blur(40px) saturate(168%));
+  backdrop-filter: var(--web-blur, blur(40px) saturate(168%));
+  box-shadow: var(--web-shadow-glass, 0 20px 52px -14px rgba(16, 38, 68, 0.11));
+  transition: background-color 0.18s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease;
+}
+
+.web-action-card:hover,
+.web-action-card:focus-within {
+  background: var(--web-glass-hover, rgba(255, 255, 255, 0.88));
+}
+
+.web-action-main {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  padding: 15px 18px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--vh-ink);
+  text-align: start;
+  font: 500 15px/1.48 var(--vh-font);
+}
+
+.web-action-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 32px;
+  min-width: 0;
+}
+
+.web-action-verb {
+  flex: none;
+  border-radius: 999px;
+  padding: 2px 9px;
+  background: var(--vh-wash);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--vh-ink);
+}
+
+.web-action-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--vh-secondary);
+  font-size: 12.5px;
+}
+
+.web-action-source svg {
+  flex: none;
+}
+
+.web-action-source span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.web-action-title {
+  overflow-wrap: anywhere;
+}
+
+.web-action-expand {
+  display: inline-flex;
+  justify-self: start;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--web-glass-soft, rgba(255, 255, 255, 0.56));
+  -webkit-backdrop-filter: var(--web-blur-soft, blur(24px) saturate(155%));
+  backdrop-filter: var(--web-blur-soft, blur(24px) saturate(155%));
+  box-shadow: var(--web-shadow-pill);
+  color: var(--vh-secondary);
+  font: 500 12.5px/1.4 var(--vh-font);
+}
+
+.web-action-expand:hover {
+  background: var(--web-glass-hover, rgba(255, 255, 255, 0.88));
+  color: var(--vh-ink);
+}
+
+.web-home-actions :disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.web-action-message {
+  margin: 0;
+  padding: 8px 13px;
+  border-radius: 14px;
+  background: var(--web-glass, rgba(255, 255, 255, 0.74));
+  font: 400 13px/1.5 var(--vh-font);
+  color: var(--vh-secondary);
+}
+
+.web-action-preview {
+  display: grid;
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+
+.web-action-preview p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.web-action-preview dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 12px;
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: var(--web-glass-cell, rgba(255, 255, 255, 0.64));
+}
+
+.web-action-preview dt {
+  color: var(--vh-secondary);
+}
+
+.web-action-preview dd {
+  margin: 0;
+}
+
+.web-action-preview fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  border: 0;
+  border-radius: 16px;
+  padding: 12px 14px;
+  background: var(--web-glass-cell, rgba(255, 255, 255, 0.64));
+}
+
+.web-action-preview label {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+}
+
+.web-action-preview .web-pill {
+  justify-self: end;
+}
+
+.web-action-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.web-action-heading h2 {
+  font: 600 13px/1.4 var(--vh-font);
+  margin: 0;
+  color: var(--vh-secondary);
+}
+
+.web-action-card[data-stack]::before,
+.web-action-card[data-stack]::after {
+  content: "";
+  position: absolute;
+  height: 12px;
+  top: calc(100% - 7px);
+  inset-inline: 16px;
+  border-radius: 0 0 18px 18px;
+  background: var(--web-glass-soft, rgba(255, 255, 255, 0.56));
+  pointer-events: none;
+}
+
+.web-action-card[data-stack]::after {
+  top: calc(100% - 3px);
+  inset-inline: 28px;
+  opacity: 0.72;
+}
+
+.web-action-detail {
+  padding: 18px 20px;
+  background: var(--web-glass-strong, rgba(255, 255, 255, 0.92));
+  box-shadow: var(--web-shadow-float);
+  overflow-wrap: anywhere;
+}
+
+.web-action-detail h3 {
+  margin: 10px 0 6px;
+  font: 600 16px/1.4 var(--vh-font);
+}
+
+.web-action-detail p {
+  margin: 0 0 14px;
+  white-space: pre-wrap;
+  font: 400 14px/1.5 var(--vh-font);
+  color: var(--vh-secondary);
+}
+
+.web-action-detail a {
+  text-decoration: none;
+  margin-right: 8px;
+}

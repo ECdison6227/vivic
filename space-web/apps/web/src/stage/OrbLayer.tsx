@@ -90,7 +90,7 @@ export const OrbLayer = ({ paused = false }: { paused?: boolean }) => {
               size={feedbackSize}
               state={activity?.phase === "speaking" ? "speaking" : listening ? "listening" : thinking ? "thinking" : "idle"}
               still={reduceMotion}
-              amplitude={activity?.phase === "speaking" && !reduceMotion ? activity.speech?.amplitude ?? 0 : 0}
+              amplitude={(activity?.phase === "speaking" || listening) && !reduceMotion ? activity?.speech?.amplitude ?? 0 : 0}
             /></motion.div>
           </motion.div>
         )}

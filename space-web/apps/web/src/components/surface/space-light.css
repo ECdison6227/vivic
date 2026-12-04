@@ -7,15 +7,15 @@
 .surface-canvas-backdrop:is([data-space-phase=thinking],[data-space-phase=listening],[data-space-phase=speaking]) .surface-space-activity { opacity:calc(var(--space-light-strength) * .55);animation:vivic-activity-breathe 2.8s ease-in-out infinite; }
 .surface-canvas-backdrop[data-space-phase=awakening] .surface-space-activity { opacity:1;animation:vivic-space-awaken 1100ms cubic-bezier(.16,1,.3,1) both; }
 .surface-space-receipt { background:radial-gradient(ellipse at 50% 80%,rgb(217 244 255 / .55),transparent 65%);animation:vivic-space-receipt 1300ms ease-out both; }
-.surface-space-receipt[data-space-receipt=transfer] { background:radial-gradient(ellipse at 50% 100%,rgb(218 229 255 / .75),transparent 58%); }
-.surface-space-receipt:is([data-space-receipt=undo],[data-space-receipt=redo]) { background:radial-gradient(ellipse at 20% 70%,rgb(234 224 255 / .55),transparent 62%); }
+.surface-space-receipt[data-space-receipt=transfer] { background:radial-gradient(ellipse at 50% 100%,rgb(196 226 255 / .72),transparent 58%); }
+.surface-space-receipt:is([data-space-receipt=undo],[data-space-receipt=redo]) { background:radial-gradient(ellipse at 20% 70%,rgb(208 232 255 / .55),transparent 62%); }
 .surface-canvas-backdrop[data-space-running=false] .surface-space-activity { animation-play-state:paused; }
 .surface-canvas-backdrop[data-reduced-motion=true] .surface-space-activity { animation:none;transition:none; }
 @keyframes vivic-activity-breathe { 0%,100%{transform:scale(.95);opacity:calc(var(--space-light-strength) * .3)}50%{transform:scale(1.1);opacity:calc(var(--space-light-strength) * .65)} }
 @keyframes vivic-space-awaken { 0%{opacity:0;transform:scale(.4)}35%{opacity:calc(var(--space-light-strength) * .85)}100%{opacity:0;transform:scale(1.5)} }
 @keyframes vivic-space-receipt { 0%{opacity:0;transform:scale(.6)}20%{opacity:calc(var(--space-light-strength) * .8)}100%{opacity:0;transform:scale(1.3)} }
 @media(prefers-reduced-motion:reduce) { .surface-space-activity,.surface-space-receipt{animation:none!important}.surface-space-focus{transition:none} }
-.vivic-orb-halo { position:absolute;inset:-38%;border-radius:50%;pointer-events:none;background:radial-gradient(circle,rgb(167 208 255 / .26),rgb(204 219 255 / .1) 30%,transparent 68%);opacity:.4;transform:scale(.92);transition:opacity 600ms ease; }
+.vivic-orb-halo { position:absolute;inset:-38%;border-radius:50%;pointer-events:none;background:radial-gradient(circle,rgb(167 208 255 / .26),rgb(192 224 255 / .12) 30%,transparent 68%);opacity:.4;transform:scale(.92);transition:opacity 600ms ease; }
 .vivic-orb-halo:is([data-orb-phase=thinking],[data-orb-phase=listening],[data-orb-phase=streaming]) { opacity:.85;animation:vivic-orb-bloom 3s ease-in-out infinite alternate; }
 .vivic-orb-halo[data-orb-phase=awakening] { animation:vivic-space-awaken 1100ms ease-out both;--space-light-strength:.8; }
 .vivic-orb-halo[data-paused=true] { animation:none; }

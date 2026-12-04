@@ -1,9 +1,19 @@
-/* Vivic Core L0 blocks on the canvas. Ink follows the card's own color; tones only tint small marks. */
+/* Vivic Core L0 blocks on the canvas: soft translucent rounded sub-capsules, zero hard dividers, zero purple. */
 .vivic-core-card {
   --scroll-fade-size: 28px;
-  display: flex; flex-direction: column; gap: 12px; min-width: 0; overflow: auto; scrollbar-width: thin;
+  --card-cell-bg: var(--glass-cell, rgba(255, 255, 255, 0.62));
+  --card-cell-inset: var(--glass-cell-inset, inset 0 1px 0 rgba(255, 255, 255, 0.84));
+  display: flex; flex-direction: column; gap: 11px; min-width: 0; overflow: auto; scrollbar-width: thin;
   border-radius: var(--surface-inner-radius, 0px);
-  font-size: 13px; line-height: 1.45;
+  font-size: 13.5px; line-height: 1.48;
+}
+.dark .vivic-core-card,
+[data-theme="dark"] .vivic-core-card,
+[data-appearance="dark"] .vivic-core-card,
+[data-mode="dark"] .vivic-core-card,
+[data-glasses] .vivic-core-card {
+  --card-cell-bg: rgba(255, 255, 255, 0.08);
+  --card-cell-inset: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 .vivic-core-card[data-scroll-fade="top"] {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--scroll-fade-size), #000 100%);
@@ -33,86 +43,135 @@
 }
 /* Monochrome surface style: tones no longer tint anything; urgency reads from the words. */
 .vivic-core-card [data-tone] { --tone: currentColor; }
-.vivic-core-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.vivic-core-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 2px 2px; }
 .vivic-core-head-main { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
-.vivic-core-title { font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+.vivic-core-title { font-size: 15px; font-weight: 600; letter-spacing: -.012em; }
 .vivic-core-sources { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 0 6px; min-width: 0; }
-.vivic-core-source + .vivic-core-source::before { content: "·"; margin-right: 6px; opacity: .6; }
-.vivic-core-block-title { margin-bottom: 6px; font-size: 12px; font-weight: 600; opacity: .55; }
-.vivic-core-muted { opacity: .55; font-size: 12px; }
-.vivic-core-sentence { display: flex; flex-direction: column; gap: 6px; }
-.vivic-core-sentence-runs { margin: 0; font-size: 1.15em; font-weight: 500; line-height: 1.45; letter-spacing: -.01em; }
-.vivic-core-sentence-secondary { opacity: .52; font-weight: 400; }
+.vivic-core-source + .vivic-core-source::before { content: "·"; margin-right: 6px; opacity: .55; }
+.vivic-core-block-title { margin-bottom: 6px; padding: 0 2px; font-size: 12px; font-weight: 600; opacity: .55; }
+.vivic-core-muted { opacity: .56; font-size: 12px; }
+
+.vivic-core-sentence {
+  display: flex; flex-direction: column; gap: 5px;
+  padding: 11px 14px; border-radius: 15px;
+  background: var(--card-cell-bg); box-shadow: var(--card-cell-inset);
+}
+.vivic-core-sentence-runs { margin: 0; font-size: 1.1em; font-weight: 500; line-height: 1.48; letter-spacing: -.01em; }
+.vivic-core-sentence-secondary { opacity: .56; font-weight: 400; }
 .vivic-core-sentence-aside { margin: 0; }
-.vivic-core-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0; }
-.vivic-core-pill { flex: none; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--tone, currentColor);
-  background: color-mix(in srgb, var(--tone, currentColor) 14%, transparent); }
-.vivic-core-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); gap: 12px; }
-.vivic-core-stat { display: flex; flex-direction: column; gap: 2px; }
-.vivic-core-stat-value { font-size: 28px; font-weight: 650; letter-spacing: -.02em; font-variant-numeric: tabular-nums; color: var(--tone, inherit); }
-.vivic-core-stat-value small { margin-left: 2px; font-size: 13px; font-weight: 500; opacity: .6; }
-.vivic-core-stat-suffix { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 500; line-height: 1.3; vertical-align: super; opacity: .72;
-  background: var(--vh-wash, color-mix(in srgb, currentColor 10%, transparent)); }
-.vivic-core-progress { padding: 3px 0; }
+
+.vivic-core-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 9px 13px; border-radius: 14px;
+  background: var(--card-cell-bg); box-shadow: var(--card-cell-inset);
+}
+.vivic-core-row + .vivic-core-row { margin-top: 6px; }
+.vivic-core-pill { flex: none; padding: 3px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 500; color: var(--tone, currentColor);
+  background: color-mix(in srgb, var(--tone, currentColor) 8%, transparent); }
+
+.vivic-core-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 8px; }
+.vivic-core-stat {
+  display: flex; flex-direction: column; justify-content: space-between; gap: 4px;
+  padding: 12px 13px; border-radius: 16px; min-width: 0;
+  background: var(--card-cell-bg); box-shadow: var(--card-cell-inset);
+}
+.vivic-core-stat-value { font-size: 26px; font-weight: 600; letter-spacing: -.022em; line-height: 1.18; font-variant-numeric: tabular-nums; color: var(--tone, inherit); }
+.vivic-core-stat-value small { margin-left: 2px; font-size: 13px; font-weight: 500; opacity: .58; }
+.vivic-core-stat-suffix { display: inline-block; margin-left: 6px; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 500; line-height: 1.3; vertical-align: middle; opacity: .72;
+  background: var(--vh-wash, color-mix(in srgb, currentColor 8%, transparent)); }
+
+.vivic-core-progress {
+  display: flex; flex-direction: column; gap: 7px;
+  padding: 10px 13px; border-radius: 14px;
+  background: var(--card-cell-bg); box-shadow: var(--card-cell-inset);
+}
+.vivic-core-progress + .vivic-core-progress { margin-top: 6px; }
+.vivic-core-progress .vivic-core-row { padding: 0; border-radius: 0; background: none; box-shadow: none; }
 .vivic-core-track {
   --track-radius: 999px;
   --track-padding: 0px;
   --track-inner-radius: calc(var(--track-radius) - var(--track-padding));
   height: 6px; padding: var(--track-padding); border-radius: var(--track-radius);
-  background: color-mix(in srgb, currentColor 10%, transparent); overflow: hidden;
+  background: color-mix(in srgb, currentColor 9%, transparent); overflow: hidden;
 }
 @supports (width: max(1px, 2px)) {
   .vivic-core-track { --track-inner-radius: max(0px, calc(var(--track-radius) - var(--track-padding))); }
 }
 .vivic-core-fill { height: 100%; border-radius: var(--track-inner-radius); background: var(--tone, currentColor); transition: width .4s cubic-bezier(.2, .8, .2, 1); }
+
 .vivic-core-stages { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.vivic-core-stages li { display: grid; grid-template-columns: 14px 1fr auto; align-items: center; gap: 8px; }
-.vivic-core-dot { width: 10px; height: 10px; border-radius: 999px; border: 2px solid color-mix(in srgb, currentColor 30%, transparent); }
+.vivic-core-stages li {
+  display: grid; grid-template-columns: 14px 1fr auto; align-items: center; gap: 9px;
+  padding: 10px 13px; border-radius: 14px;
+  background: var(--card-cell-bg); box-shadow: var(--card-cell-inset);
+}
+.vivic-core-dot { width: 9px; height: 9px; border-radius: 999px; border: 1.8px solid color-mix(in srgb, currentColor 30%, transparent); }
 .vivic-core-stages li[data-state="done"] .vivic-core-dot { border-color: currentColor; background: currentColor; }
-.vivic-core-stages li[data-state="current"] .vivic-core-dot { border-color: currentColor; box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent); }
+.vivic-core-stages li[data-state="current"] .vivic-core-dot { border-color: #00a665; background: #00a665; box-shadow: 0 0 0 3px rgba(0, 166, 101, 0.16); }
 .vivic-core-stages li[data-state="blocked"] .vivic-core-dot { border-style: dashed; opacity: .6; }
-.vivic-core-stages li[data-state="done"] > span:nth-child(2) { opacity: .55; }
-.vivic-core-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
-.vivic-core-list li { display: grid; grid-template-columns: 18px 1fr auto; align-items: start; gap: 8px; padding: 6px 0;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 8%, transparent); }
+.vivic-core-stages li[data-state="done"] > span:nth-child(2) { opacity: .52; }
+
+.vivic-core-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.vivic-core-list li {
+  display: grid; grid-template-columns: 18px 1fr auto; align-items: start; gap: 10px;
+  padding: 10px 13px; border-radius: 14px; border-bottom: 0;
+  background: var(--card-cell-bg); box-shadow: var(--card-cell-inset);
+}
 .vivic-core-list li[data-plain] { grid-template-columns: 1fr auto; }
-.vivic-core-list li:last-child { border-bottom: 0; }
 .vivic-core-list-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .vivic-core-list-aside { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; text-align: right; min-width: 0; }
 .vivic-core-list-value { font-weight: 500; font-variant-numeric: tabular-nums; color: var(--tone, inherit); }
 .vivic-core-list-day { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .vivic-core-list-domain { align-self: flex-start; color: inherit; font-size: 11px; opacity: .48; }
-.vivic-core-list-empty { margin: 0; padding: 4px 0; }
-.vivic-core-check { display: grid; place-items: center; width: 16px; height: 16px; margin-top: 2px; border-radius: 5px; font-size: 10px; font-weight: 700;
-  border: 1.5px solid color-mix(in srgb, var(--tone, currentColor) 45%, transparent); color: var(--tone, currentColor); }
+.vivic-core-list-empty { margin: 0; padding: 10px 13px; border-radius: 14px; background: var(--card-cell-bg); }
+.vivic-core-check { display: grid; place-items: center; width: 17px; height: 17px; margin-top: 2px; border-radius: 6px; font-size: 10px; font-weight: 700;
+  border: 1.5px solid color-mix(in srgb, var(--tone, currentColor) 32%, transparent); color: var(--tone, currentColor); }
 [data-readonly-checklist] .vivic-core-list li { cursor: default; }
-.vivic-core-list[data-ordered] .vivic-core-check { border: 0; opacity: .5; }
-.vivic-core-list:not([data-ordered]) li[data-done] .vivic-core-check { border-color: currentColor; background: currentColor; color: var(--vh-solid, #fff); }
+.vivic-core-list[data-ordered] .vivic-core-check { border: 0; background: color-mix(in srgb, currentColor 8%, transparent); font-weight: 600; opacity: .78; }
+.vivic-core-list:not([data-ordered]) li[data-done] .vivic-core-check { border-color: var(--vh-ink, #1d1d1f); background: var(--vh-ink, #1d1d1f); color: var(--vh-solid, #fff); }
 .vivic-core-list li[data-done] .vivic-core-list-body > span:first-child { text-decoration: line-through; opacity: .5; }
-.vivic-core-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 2px; padding-top: 8px;
-  border-top: 1px solid color-mix(in srgb, currentColor 8%, transparent); }
+
+.vivic-core-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 2px; padding: 2px 4px 0; border-top: 0; }
 .vivic-core-refresh-status { font-weight: 500; }
 .vivic-core-refreshed-at { font-variant-numeric: tabular-nums; }
-.vivic-core-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-.vivic-core-table th { padding: 6px 8px 8px 0; text-align: left; font-size: 11px; font-weight: 600; opacity: .55; }
-.vivic-core-table td { padding: 7px 8px 7px 0; border-top: 1px solid color-mix(in srgb, currentColor 8%, transparent); }
 
-.vivic-core-text { margin: 0; white-space: pre-wrap; }
-.vivic-core-link { display: flex; align-items: center; gap: 8px; padding: 6px 0; color: inherit; text-decoration: none; }
+.vivic-core-table {
+  width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums;
+  background: var(--card-cell-bg); border-radius: 15px; overflow: hidden;
+}
+.vivic-core-table th { padding: 9px 12px 7px; text-align: left; font-size: 11.5px; font-weight: 600; opacity: .55; }
+.vivic-core-table td { padding: 8px 12px; border-top: 1px solid color-mix(in srgb, currentColor 5%, transparent); }
+
+.vivic-core-text {
+  margin: 0; padding: 11px 14px; border-radius: 15px;
+  background: var(--card-cell-bg); box-shadow: var(--card-cell-inset);
+  white-space: pre-wrap;
+}
+.vivic-core-link {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 13px; border-radius: 14px;
+  background: var(--card-cell-bg); box-shadow: var(--card-cell-inset);
+  color: inherit; text-decoration: none;
+}
+.vivic-core-link + .vivic-core-link { margin-top: 6px; }
 .vivic-core-link > span:first-child { flex: 1; font-weight: 500; }
 .vivic-core-link:hover > span:first-child { text-decoration: underline; }
 
-/* Mind map: root, a spine of branches, leaves as chips. Lines are hairlines in the text colour. */
-.vivic-core-mind { display: flex; align-items: center; gap: 18px; padding: 4px 0; }
+/* Mind map: root, a spine of branches, leaves as chips inside soft capsule. */
+.vivic-core-mind {
+  display: flex; align-items: center; gap: 16px;
+  padding: 10px 13px; border-radius: 15px;
+  background: var(--card-cell-bg); box-shadow: var(--card-cell-inset);
+}
 .vivic-core-mind-root { flex: none; max-width: 40%; padding: 6px 12px; border-radius: 999px; font-weight: 600; font-size: 13px;
-  border: 1.5px solid currentColor; }
+  background: color-mix(in srgb, currentColor 8%, transparent); }
 .vivic-core-mind-branches { position: relative; margin: 0; padding: 0 0 0 14px; list-style: none; display: grid; gap: 8px; min-width: 0; }
 .vivic-core-mind-branches::before { content: ""; position: absolute; left: 0; top: 12px; bottom: 12px;
-  border-left: 1px solid color-mix(in srgb, currentColor 22%, transparent); }
+  border-left: 1px solid color-mix(in srgb, currentColor 18%, transparent); }
 .vivic-core-mind-branches > li { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .vivic-core-mind-branches > li::before { content: ""; position: absolute; left: -14px; top: 12px; width: 10px;
-  border-top: 1px solid color-mix(in srgb, currentColor 22%, transparent); }
+  border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent); }
 .vivic-core-mind-branch { font-weight: 500; line-height: 24px; }
 .vivic-core-mind-leaves { display: flex; flex-wrap: wrap; gap: 6px; }
 .vivic-core-mind-leaf { padding: 2px 9px; border-radius: 999px; font-size: 12px; line-height: 20px; opacity: .78;
-  background: color-mix(in srgb, currentColor 8%, transparent); }
+  background: color-mix(in srgb, currentColor 7%, transparent); }

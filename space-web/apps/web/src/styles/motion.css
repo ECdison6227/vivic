@@ -8,9 +8,7 @@
   --spring-press-duration: 480ms;
   --spring-soft: linear(0, 0.018, 0.065, 0.13, 0.206, 0.288, 0.37, 0.45, 0.526, 0.596, 0.66, 0.717, 0.767, 0.81, 0.848, 0.88, 0.906, 0.929, 0.947, 0.962, 0.973, 0.983, 0.99, 0.995, 0.999, 1.002, 1.004, 1.005, 1.006, 1.006, 1.006, 1.006, 1.006, 1.005, 1.005, 1.004, 1.004, 1.003, 1.003, 1.002, 1);
   --spring-soft-duration: 570ms;
-  --ether: radial-gradient(120% 90% at 0% 100%, rgba(229, 140, 251, .32), transparent 55%),
-    radial-gradient(90% 70% at 100% 0%, rgba(79, 182, 244, .16), transparent 60%),
-    linear-gradient(160deg, #141629 0%, #1f2142 45%, #352b5c 100%);
+  --ether: linear-gradient(180deg, #c6dff5 0%, #dfecf8 28%, #f1f7fd 46%, #e1edf9 72%, #cfe1f4 100%);
 }
 
 /* Springy pop-in for anything that appears (bubbles, cards, menus). */
