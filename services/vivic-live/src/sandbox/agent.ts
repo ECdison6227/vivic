@@ -60,31 +60,70 @@ export function parseCsv(text: string): string[][] {
   return rows;
 }
 
+function parseCsvNumber(value: string): number | null {
+  let cleaned = value.trim().replace(/[,，¥￥$%]/g, '').trim();
+  const accounting = (cleaned.startsWith('(') && cleaned.endsWith(')'))
+    || (cleaned.startsWith('（') && cleaned.endsWith('）'));
+  if (accounting) {
+    cleaned = cleaned.slice(1, -1).trim();
+    if (/^[+-]/.test(cleaned)) return null;
+  }
+  if (!cleaned) return null;
+  const number = Number(cleaned);
+  if (!Number.isFinite(number)) return null;
+  return accounting && number !== 0 ? -number : number;
+}
+
 /** Column stats plus optional group-by aggregation, so large CSVs never need to fit in the prompt. */
 export function csvSummary(text: string, groupBy?: string, sumColumns: string[] = []) {
   const rows = parseCsv(text.replace(/^﻿/, ''));
   const [header = [], ...data] = rows;
   const columns = header.map((name, i) => {
-    const values = data.map(r => r[i] ?? '').filter(v => v !== '');
-    const nums = values.map(v => Number(v.replace(/[,，¥$%]/g, ''))).filter(n => Number.isFinite(n));
-    const numeric = values.length > 0 && nums.length / values.length > 0.8;
-    return numeric
-      ? { name, type: 'number', count: nums.length, sum: +nums.reduce((a, b) => a + b, 0).toFixed(4), min: Math.min(...nums), max: Math.max(...nums), mean: +(nums.reduce((a, b) => a + b, 0) / nums.length).toFixed(4) }
-      : { name, type: 'text', count: values.length, distinct: new Set(values).size, top: [...values.reduce((m, v) => m.set(v, (m.get(v) ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1]).slice(0, 5) };
+    const values = data.map(r => r[i] ?? '').filter(v => v.trim() !== '');
+    const nums = values.map(parseCsvNumber).filter(n => n !== null);
+    if (sumColumns.includes(name) || (values.length > 0 && nums.length / values.length >= 0.8)) {
+      let sum = 0, min = Infinity, max = -Infinity;
+      for (const n of nums) {
+        sum += n;
+        min = Math.min(min, n);
+        max = Math.max(max, n);
+      }
+      return { name, type: 'number', count: nums.length, unparsed: values.length - nums.length, sum: +sum.toFixed(4),
+        min: nums.length ? min : null, max: nums.length ? max : null, mean: nums.length ? +(sum / nums.length).toFixed(4) : null };
+    }
+    return { name, type: 'text', count: values.length, distinct: new Set(values).size, top: [...values.reduce((m, v) => m.set(v, (m.get(v) ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1]).slice(0, 5) };
   });
   let groups: unknown;
   const gi = groupBy ? header.indexOf(groupBy) : -1;
   if (gi >= 0) {
     const idx = sumColumns.map(c => header.indexOf(c)).filter(i => i >= 0);
-    const acc = new Map<string, { count: number; sums: number[] }>();
+    const acc = new Map<string, { count: number; sums: number[]; unparsedRows: number; unparsedCells: number }>();
     for (const r of data) {
       const key = r[gi] ?? '';
-      const g = acc.get(key) ?? { count: 0, sums: idx.map(() => 0) };
+      const g = acc.get(key) ?? { count: 0, sums: idx.map(() => 0), unparsedRows: 0, unparsedCells: 0 };
       g.count++;
-      idx.forEach((ci, k) => { const n = Number(String(r[ci] ?? '').replace(/[,，¥$%]/g, '')); if (Number.isFinite(n)) g.sums[k] += n; });
+      let invalidCells = 0;
+      idx.forEach((ci, k) => {
+        const value = r[ci];
+        if (!value?.trim()) return;
+        const n = parseCsvNumber(value);
+        if (n === null) invalidCells++;
+        else g.sums[k] += n;
+      });
+      if (invalidCells) {
+        g.unparsedRows++;
+        g.unparsedCells += invalidCells;
+      }
       acc.set(key, g);
     }
-    groups = [...acc].slice(0, 200).map(([key, g]) => ({ [groupBy!]: key, count: g.count, ...Object.fromEntries(idx.map((ci, k) => [header[ci], +g.sums[k].toFixed(4)])) }));
+    groups = [...acc].slice(0, 200).map(([key, g]) => {
+      const group = { [groupBy!]: key, count: g.count, ...Object.fromEntries(idx.map((ci, k) => [header[ci], +g.sums[k].toFixed(4)])) };
+      if (g.unparsedRows) {
+        if (!Object.hasOwn(group, 'unparsed')) group.unparsed = g.unparsedRows;
+        else if (!Object.hasOwn(group, 'unparsedCells')) group.unparsedCells = g.unparsedCells;
+      }
+      return group;
+    });
   }
   return { rows: data.length, columns, groups, sample: data.slice(0, 5) };
 }

@@ -52,8 +52,13 @@ function pickSearch(env: NodeJS.ProcessEnv, dsKey: string): Config['search'] {
   return { provider: 'bing' };
 }
 
-function list(value: string | undefined) {
+export function list(value: string | undefined) {
   return (value ?? '').split(',').map(s => s.trim()).filter(Boolean);
+}
+
+export function isLoopbackUrl(urlStr: string): boolean {
+  const hostname = URL.parse(urlStr)?.hostname ?? '';
+  return ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(hostname);
 }
 
 function json(value: string | undefined, fallback: Record<string, unknown>) {
