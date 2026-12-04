@@ -6,7 +6,7 @@
 
 仓库里的人设模板把使用者写成普通人，第一批是大学生，助手帮着处理学习、日程和生活琐事（`templates/workspace/AGENTS.md`、`templates/workspace/IDENTITY.md`）。
 
-安装向导不读取这个模板目录（全仓库只有模板自己提到这些文件名）。所以「给大学生用」是仓库里准备好的文案，不是安装时自动生效的产品配置。
+安装向导第 6 步把四份中文模板写入主助手的工作区，已有同名文件时只替换完整的 OpenClaw 英文初始模板。用户填写和旧版迁入的资料会保留。主助手配置未命名或仍以编号为名，且身份文件也没有用户填写的名字时，默认命名为 Vivic（`scripts/lib/setup-steps.mjs`）。
 
 代码里能确认的使用者分三种：
 
@@ -22,7 +22,7 @@
 2. 主人在私聊里明确要求放到首页时，助手用 `vivic_card` 另建一张固定卡，大屏和手机按同一份卡片数据展示。固定面板可以绑记忆文件或网页，按小时或按天刷新（`plugins/space/lib/tools.js`、`plugins/space/README.md`）。
 3. 电视或大屏浏览器打开网关上的 `/space/`，屏幕显示配对码，主人在对话里批准（`docs/install.md`、`plugins/space/lib/pairing.js`）。
 4. 主人在私聊里让助手操作手机里办不到、需要一台安卓界面的事。助手在电脑上的专用虚拟平板里看屏幕、点控件；付款、发送、删除和登录由真人在独占画面里自己按（`plugins/phone/index.js`、`docs/phone-protocol.md`）。
-5. 实时语音：OpenClaw 的 Talk 使用提供方 `vivic`，插件连到 Vivic Live 的 `/v1/realtime`（`plugins/voice/src/provider.js`）。服务端用流式识别、对话模型和语音合成串起来（`services/vivic-live/README.md`）。
+5. 实时语音：第 6 步为新装的 Talk 或已选 `vivic` 的 Talk 补齐缺失字段，保留已有语音模型、显式与自动选中的提供方和转写模式，插件连到 Vivic Live 的 `/v1/realtime`（`plugins/voice/src/provider.js`）。服务端用流式识别、对话模型和语音合成串起来（`services/vivic-live/README.md`）。
 6. 从旧版 Vivic（目录默认 `~/.vivicloud`）把记忆、非项目卡片、对话等搬进新系统。提醒默认只备份，不自动变成会叫醒模型的定时任务（`plugins/migrate/README.md`）。
 
 ## 电脑
@@ -94,6 +94,6 @@
 ## 和口头目标不一致的地方
 
 - 口头：底座不改 OpenClaw，我们的东西全是插件。代码符合。五个插件都用 `definePluginEntry`，见各插件的 `index.js`。
-- 口头：不接 Claude，用用户自己的 ChatGPT、Kimi Code、DeepSeek 等。代码符合：第 4 步菜单是 ChatGPT 会员、Kimi 会员（Kimi Code 密钥）、DeepSeek、Grok 会员（SuperGrok 网页登录），第 5 项「其他」打开 OpenClaw 原生的完整列表（里面有 Anthropic，属 OpenClaw 自带，向导不推荐）。备用按 OpenAI、Kimi、DeepSeek、xAI 补（`MODEL_SERVICES`、`FALLBACK_MODEL_BY_PROVIDER`）。
+- 口头：不接 Claude，用用户自己的 ChatGPT、Kimi Code、DeepSeek 等。代码符合：第 4 步菜单是 ChatGPT 会员、Kimi 会员（Kimi Code 密钥）、DeepSeek、Grok 会员（SuperGrok 网页登录），第 5 项「其他」打开 OpenClaw 原生的完整列表（里面有 Anthropic，属 OpenClaw 自带，向导不推荐）。备用按 OpenAI、Kimi、DeepSeek、xAI 补。会员主模型遇到按量备用时，默认选择只用会员。向导会核对账户路由，处理聊天备用、子助手、辅助、决策及媒体的按量模型，也按各附件接口的认证规则检查图片、音频和视频，包括网关环境中的转写密钥，再读回核验（`stepConfigureFallbacks`）。
 - 口头：电视先做安卓安装包，网页大屏暂缓。代码里网页大屏已发布，电视安装包没有。
 - 口头：有安卓手机 App。代码符合：协议和网关在本仓库，App 在私有仓库 `vivic-android`。

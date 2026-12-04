@@ -1,20 +1,24 @@
 import { spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   accessSync,
   appendFileSync,
+  copyFileSync,
   constants as fsConstants,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, resolve } from 'node:path';
+import { delimiter, dirname, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 export const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 // 2026.11.10 起 OpenAI 目录才有 gpt-6.2-astra、gpt-6.2-sol，向导写入的推荐模型要靠它。
@@ -90,6 +94,31 @@ export const DEFAULT_CONFIG_ENTRIES = [
   ['plugins.entries.canvas.enabled', false],
   ['tools.deny', ['canvas']],
 ];
+const TALK_DEFAULTS = {
+  mode: 'realtime',
+  provider: 'vivic',
+  transport: 'gateway-relay',
+  brain: 'agent-consult',
+  consultRouting: 'provider-direct',
+  providers: { vivic: {} },
+};
+const VOICE_STREAMING_PATH = 'plugins.entries.voice-call.config.streaming';
+const SNAPSHOT_PATHS = [...DEFAULT_CONFIG_ENTRIES.map(([path]) => path), 'talk', 'agents', VOICE_STREAMING_PATH, 'tools.media'];
+const WORKSPACE_TEMPLATES = [
+  ['IDENTITY.md', '# IDENTITY.md - Who Am I?', '_(pick something you like)_'],
+  ['SOUL.md', '# SOUL.md - Who You Are', "_You're not a chatbot."],
+  ['AGENTS.md', '# AGENTS.md - Your Workspace', 'Keep workspace conventions here.'],
+  ['USER.md', '# USER.md - User Model', 'Store stable user preferences and profile facts'],
+];
+// 对照 2026.11.7 至 .13 的七个发布包。只有 AGENTS 和 USER 在 .10 改了正文。
+const RELEASED_TEMPLATES = new Set([
+  'dab3a7f72e9ff8a9188cdbac412b1489d63e7966dcd56f539efd016402113b8a',
+  '58ad1695f7b327adeb3a0f4e7b1ee3d5d3eb1aa6e3b89e5006ca94876f30da43',
+  'd1b9cea71ba4214fdd266b2b2a28adcada0489b2845858aaaae23eb4aaf4c981',
+  'f1ca0312afae15dee389671c566cb25c11290ccc344f4a97d306f7d9af85a438',
+  '46e0d8c937df7b104de97a23c58537292672654194879ca9f76b02075e022555',
+  '258f2d17167a3d4574d7c540e89ff598a705504fc16b3b081ece1bcc508438a5',
+]);
 export const DEFAULT_OPENAI_MODELS = {
   primary: 'openai/gpt-6.2-astra',
   subagents: 'openai/gpt-6.2-sol',
@@ -1174,24 +1203,95 @@ export async function stepInstallPlugins(options = {}) {
   return { ok: true, installed, skipped };
 }
 
+function canDefaultToVivic(realtime = {}) {
+  const provider = realtime.provider?.trim().toLowerCase();
+  if (provider) return provider === 'vivic';
+  const providers = Object.keys(realtime.providers ?? {});
+  if (providers.length) return providers.every((key) => key.trim().toLowerCase() === 'vivic');
+  return !Object.entries(realtime).some(([key, value]) =>
+    !['provider', 'providers'].includes(key) && value != null && (typeof value !== 'string' || value.trim()));
+}
+
+// Talk 的实时提供方、朗读提供方和转写分别解析。写入 realtime.mode 也会改变原有的转写选择。
+async function readTalkDefaults(ctx, step, agents) {
+  const { value: talk = {} } = await readConfigJson(ctx, step, 'talk');
+  const realtime = talk.realtime ?? {};
+  const { resolveActiveTalkProviderConfig } = await import('openclaw/plugin-sdk/talk-config-runtime');
+  const others = (section) => [section?.provider, ...Object.keys(section?.providers ?? {})]
+    .some((id) => id && id.trim().toLowerCase() !== 'vivic');
+  const voices = [agents?.defaults?.voiceModel, findMainAgent(agents).entry?.voiceModel];
+  if (talk.agentId) {
+    const id = normalizeAgentId(talk.agentId);
+    const roster = agents?.list ?? Object.entries(agents?.entries ?? {}).map(([id, entry]) => ({ ...entry, id }));
+    voices.push(roster.find((agent) => normalizeAgentId(agent.id) === id)?.voiceModel);
+  }
+  const speech = resolveActiveTalkProviderConfig(talk)?.provider;
+  if (!canDefaultToVivic(realtime) || (speech && speech.toLowerCase() !== 'vivic') ||
+      (!speech && others(talk)) || (realtime.model && realtime.provider?.trim().toLowerCase() !== 'vivic') ||
+      voices.some((voice) => [modelPrimary(voice), ...voice?.fallbacks ?? []].some((ref) => ref && providerOf(ref) !== 'vivic'))) {
+    return { realtime, preserve: true };
+  }
+  const streaming = (await readConfigJson(ctx, step, VOICE_STREAMING_PATH)).value;
+  if (others(streaming)) return { realtime, preserve: true };
+  const media = (await readConfigJson(ctx, step, 'tools.media')).value;
+  let fileTranscription = false;
+  if (media?.audio?.enabled !== false && media?.models?.length) {
+    const registry = await mediaProviderMetadata(ctx, step);
+    fileTranscription = media.models.some((entry) => mediaEntryCapabilities(entry, registry).includes('audio') ||
+      (!entry.capabilities?.length && registry.has(entry.provider) && !registry.get(entry.provider).capabilities));
+  }
+  return { realtime, preserve: Boolean(fileTranscription) };
+}
+
+// 在向导登录新账户之前，按原环境运行与 talk.catalog 相同的就绪选择。只输出提供方编号，
+// 不建立语音会话。单独的进程使插件读取到当前安装使用的状态目录、环境变量和认证库。
+const READ_ACTIVE_REALTIME_PROVIDER = `
+const { captureRuntimeConfigAsyncReader } = await import('openclaw/plugin-sdk/runtime-config-snapshot');
+const { resolveConfiguredRealtimeVoiceProviderAsync } = await import('openclaw/plugin-sdk/realtime-voice');
+const cfg = await captureRuntimeConfigAsyncReader()();
+try {
+  const selected = await resolveConfiguredRealtimeVoiceProviderAsync({
+    cfg, agentId: process.argv[1], providerConfigs: cfg.talk?.realtime?.providers ?? {}, surface: 'browser-session',
+  });
+  console.log(JSON.stringify({ provider: selected.provider.id }));
+} catch (error) {
+  if (!/not configured|no .*provider|not available/i.test(error.message)) throw error;
+  console.log(JSON.stringify({ provider: null }));
+}
+`.trim();
+
 export async function snapshotPreOnboardDefaults(options = {}) {
   const ctx = normalizeContext(options);
   const step = '读取引导前的已有配置';
 
   if (ctx.dryRun) {
-    for (const [configPath] of DEFAULT_CONFIG_ENTRIES) {
+    for (const configPath of SNAPSHOT_PATHS) {
       logDryRun(ctx, ['config', 'get', configPath, '--json'], '在 onboard 前记录已有设置');
     }
     return new Set();
   }
 
   const existingPaths = new Set();
-  for (const [configPath] of DEFAULT_CONFIG_ENTRIES) {
-    const res = await readConfigJson(ctx, `${step}（读取 ${configPath}）`, configPath);
-    if (res.found) {
-      existingPaths.add(configPath);
-    }
+  for (const [path] of DEFAULT_CONFIG_ENTRIES) {
+    if ((await readConfigJson(ctx, step, path)).found) existingPaths.add(path);
   }
+  const { value: agents } = await readConfigJson(ctx, step, 'agents');
+  const { realtime, preserve } = await readTalkDefaults(ctx, step, agents);
+  if (preserve) existingPaths.add('talk.realtime');
+  else if (!realtime.provider?.trim() && !Object.keys(realtime.providers ?? {}).length) {
+    const result = await ctx.exec(process.execPath, ['--input-type=module', '-e', READ_ACTIVE_REALTIME_PROVIDER, findMainAgent(agents).id], {
+      cwd: ctx.rootDir, stdio: 'pipe', env: { ...ctx.env, OPENCLAW_OFFLINE: '1' },
+    });
+    // 在已有安装上无法确认运行状态时，保留它的 Talk 配置。
+    const lastLine = result?.stdout?.trim().split(/\r?\n/).at(-1);
+    const selection = parseJsonOutput({ stdout: lastLine });
+    if ((selection?.provider && selection.provider.toLowerCase() !== 'vivic') ||
+        ((!selection || result.status !== 0) && (agents || existingPaths.size))) existingPaths.add('talk.realtime');
+  }
+  for (const key of Object.keys(TALK_DEFAULTS)) {
+    if (key !== 'providers' && realtime[key]?.trim()) existingPaths.add(`talk.realtime.${key}`);
+  }
+  if (providerSetting(realtime.providers, 'vivic')) existingPaths.add('talk.realtime.providers.vivic');
   return existingPaths;
 }
 
@@ -1264,24 +1364,47 @@ function normalizeAgentId(id) {
 // 主聊天助手按 OpenClaw 的规则找：agents.defaults.systemAgent.agentId，其次旧配置里标了
 // default: true 的，再次唯一的那个助手，最后 main。编号按 OpenClaw 的规则比对，写回用配置里的原键。
 // 它单独设的模型会盖过全局默认值，切换时要一起改。
-async function readMainAgent(ctx, step) {
-  const { value } = await readConfigJson(ctx, step, 'agents');
-  const entries = value?.entries;
-  if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return null;
+function findMainAgent(agents) {
+  const list = !agents?.entries && Array.isArray(agents?.list) ? agents.list : undefined;
+  const entries = agents?.entries ?? Object.fromEntries((list ?? []).map((entry) => [entry.id, entry]));
   const ids = Object.keys(entries);
   const keyFor = (wanted) => ids.find((key) => normalizeAgentId(key) === normalizeAgentId(wanted));
-  const systemId = value.defaults?.systemAgent?.agentId;
+  const systemId = agents?.defaults?.systemAgent?.agentId;
   const id =
     (typeof systemId === 'string' && systemId.trim() ? keyFor(systemId) : undefined) ??
     ids.find((key) => entries[key]?.default === true) ??
     (ids.length === 1 ? ids[0] : undefined) ??
-    keyFor('main');
-  if (!id) return null;
-  const model = entries[id]?.model;
-  const primary = typeof model === 'string' ? model : model?.primary;
-  const path = `agents.entries.${id}.model`;
-  if (typeof primary !== 'string' || !primary.trim()) return { id, path: null, primary: null };
-  return { id, path: typeof model === 'string' ? path : `${path}.primary`, primary: primary.trim() };
+    keyFor('main') ?? 'main';
+  const position = list?.findIndex((entry) => entry.id === id);
+  const index = position === -1 ? list.length : position;
+  const path = list ? `agents.list[${index}]` : `agents.entries.${id}`;
+  return { id, entry: Object.hasOwn(entries, id) ? entries[id] : undefined, path, list, index };
+}
+
+function modelPrimary(model) {
+  return (typeof model === 'string' ? model : model?.primary)?.trim();
+}
+
+function patchMainAgent(patch, agent, path, value) {
+  patch.agents ??= {};
+  let entry;
+  if (agent.list) {
+    // config patch 替换整个数组，保留其他助手、顺序和当前助手的其余字段。
+    patch.agents.list ??= structuredClone(agent.list);
+    entry = patch.agents.list[agent.index] ??= { id: agent.id };
+  } else {
+    patch.agents.entries ??= { [agent.id]: {} };
+    entry = patch.agents.entries[agent.id];
+  }
+  if (agent.list && value === null) {
+    // 名单数组整体替换，其中的 null 不具备合并补丁的删除语义。
+    const parts = path.split('.');
+    const key = parts.pop();
+    const parent = parts.reduce((obj, part) => obj?.[part], entry);
+    if (parent) delete parent[key];
+    return;
+  }
+  setNestedPath(entry, path, value);
 }
 
 async function runOrFail(ctx, args, failed) {
@@ -1419,11 +1542,13 @@ async function usePrimaryFrom(ctx, step, service) {
       hint: `已登录${service.label}，但没能把主模型换成 ${target}。${RETRY_SETUP_HINT}`,
     });
   const primary = await readPrimaryModel(ctx, step);
-  const agent = await readMainAgent(ctx, step);
-  const agentStale = Boolean(agent?.path) && agent.primary !== target;
+  const agent = findMainAgent((await readConfigJson(ctx, step, 'agents')).value);
+  const agentModel = agent.entry?.model;
+  const agentPrimary = modelPrimary(agentModel);
+  const agentStale = agentPrimary && agentPrimary !== target;
   const patch = {};
   if (primary !== target) setNestedPath(patch, 'agents.defaults.model.primary', target);
-  if (agentStale) setNestedPath(patch, agent.path, target);
+  if (agentStale) patchMainAgent(patch, agent, typeof agentModel === 'string' ? 'model' : 'model.primary', target);
 
   if (Object.keys(patch).length) {
     const result = await ctx.exec(ctx.bin, ['config', 'patch', '--stdin'], {
@@ -1433,17 +1558,18 @@ async function usePrimaryFrom(ctx, step, service) {
     if (result?.error || result?.status !== 0) throw failedAt(collectRawOutput(result));
 
     const afterPrimary = await readPrimaryModel(ctx, step);
-    const afterAgent = agentStale ? await readMainAgent(ctx, step) : null;
-    if (afterPrimary !== target || (afterAgent && afterAgent.primary !== target)) {
+    const afterAgent = agentStale ? findMainAgent((await readConfigJson(ctx, step, 'agents')).value) : null;
+    const afterAgentPrimary = modelPrimary(afterAgent?.entry?.model);
+    if (afterPrimary !== target || (afterAgent && afterAgentPrimary !== target)) {
       throw failedAt(
-        `保存后读回：默认主模型 ${afterPrimary || '未设置'}${afterAgent ? `，助手 ${afterAgent.id} 的模型 ${afterAgent.primary ?? '未设置'}` : ''}`
+        `保存后读回：默认主模型 ${afterPrimary || '未设置'}${afterAgent ? `，助手 ${afterAgent.id} 的模型 ${afterAgentPrimary ?? '未设置'}` : ''}`
       );
     }
     if (primary !== target) ctx.io.log(`主模型已换成 ${target}（原来是 ${primary || '未设置'}）。`);
-    if (agentStale) ctx.io.log(`助手 ${agent.id} 单独设的模型也换成了 ${target}（原来是 ${agent.primary}）。`);
+    if (agentStale) ctx.io.log(`助手 ${agent.id} 单独设的模型也换成了 ${target}（原来是 ${agentPrimary}）。`);
   }
 
-  await useSubscriptionOnly(ctx, step, service, agent?.id, failedAt);
+  await useSubscriptionOnly(ctx, step, service, agent.entry ? agent.id : undefined, failedAt);
 }
 
 async function loginExtraServices(ctx, selectedIndex) {
@@ -1666,12 +1792,67 @@ export async function stepMigrateLegacy(options = {}) {
   return { ok: true, migrated: true, stoppedGateway };
 }
 
+function openClawTemplateDirs(ctx) {
+  const dirs = [resolve(ctx.rootDir, 'node_modules/openclaw/docs/reference/templates')];
+  // 全局运行的 OpenClaw 可能比仓库锁定的版本新，比较它实际发布的模板。
+  const binPaths = ctx.bin.includes('/') ? [ctx.bin] : withoutLocalBins(ctx.env).PATH
+    .split(delimiter).filter(Boolean).map((dir) => resolve(dir, ctx.bin));
+  const bin = binPaths.find((path) => statSync(path, { throwIfNoEntry: false })?.isFile());
+  if (bin) dirs.push(resolve(dirname(realpathSync(bin)), 'docs/reference/templates'));
+  return dirs;
+}
+
+function isOriginalWorkspaceTemplate(dirs, filename, title, marker, content) {
+  const text = content.replaceAll('\r\n', '\n');
+  if (!text.startsWith(title + '\n') || !text.includes(marker)) return false;
+  if (RELEASED_TEMPLATES.has(createHash('sha256').update(text).digest('hex'))) return true;
+  // 用户可能在原文末尾补了资料。与 OpenClaw 投放时一样去掉发布文件的元数据，再核对全文。
+  return dirs.some((dir) => {
+    const reference = resolve(dir, filename);
+    if (!statSync(reference, { throwIfNoEntry: false })?.isFile()) return false;
+    const original = readFileSync(reference, 'utf8').replaceAll('\r\n', '\n').replace(/^---\n[\s\S]*?\n---\n\s*/, '');
+    return text === original;
+  });
+}
+
+function hasWorkspaceName(workspace) {
+  const file = resolve(workspace, 'IDENTITY.md');
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return false;
+  if (!stat.isFile()) return true;
+  const lines = readFileSync(file, 'utf8').split(/\r?\n/);
+  return lines.some((line, index) => {
+    const match = /^\s*(?:[-*]\s+)?(?:\*\*|__)?(?:Name|名字|姓名|名称)(?:\*\*|__)?\s*[:：](?:\*\*|__)?\s*(.*)$/i.exec(line);
+    if (!match) return false;
+    const continuation = /^\s+(\S.*)$/.exec(lines[index + 1] ?? '')?.[1];
+    const name = (match[1] || continuation || '').replace(/^[*_\x60(（\s]+|[*_\x60)）\s]+$/g, '').trim();
+    return Boolean(name) && !/^(?:pick something you like|not set yet|未设置|未填写|待填写|请填写(?:名字|姓名|名称)?)$/i.test(name);
+  });
+}
+
+async function installWorkspaceTemplates(ctx, workspace) {
+  const { atomicFile } = await import('../../plugins/migrate/lib/files.js');
+  const dirs = openClawTemplateDirs(ctx);
+  for (const [filename, title, marker] of WORKSPACE_TEMPLATES) {
+    const target = resolve(workspace, filename);
+    const existing = lstatSync(target, { throwIfNoEntry: false });
+    if (existing) {
+      if (!existing.isFile()) continue;
+      if (!isOriginalWorkspaceTemplate(dirs, filename, title, marker, readFileSync(target, 'utf8'))) continue;
+    }
+    const source = resolve(ctx.rootDir, 'templates/workspace', filename);
+    await atomicFile(target, (temp) => copyFileSync(source, temp, fsConstants.COPYFILE_EXCL), Boolean(existing));
+  }
+}
+
 export async function stepApplyDefaults(options = {}) {
   const ctx = normalizeContext(options);
   const step = '第 6/11 步：写入 Vivic 默认设置';
   ctx.io.log('第 6/11 步：检查并补齐 Vivic 默认设置与网关认证...');
 
   if (ctx.dryRun) {
+    logDryRun(ctx, ['config', 'get', 'agents', '--json'], '定位主助手的工作区，保留用户起过的名字，缺少或仍为原版的人设文件换成中文模板');
+    ctx.io.log('[dry-run] 没有既有语音选择或已用 Vivic 时，补齐缺少的 Talk 设置。');
     logDryRun(ctx, ['config', 'patch', '--stdin', '--dry-run'], '只补齐 onboard 前尚未设置的默认项');
     logDryRun(ctx, ['config', 'patch', '--stdin'], '只补齐 onboard 前尚未设置的默认项');
     logDryRun(ctx, ['config', 'get', 'gateway.auth.token', '--json']);
@@ -1699,6 +1880,40 @@ export async function stepApplyDefaults(options = {}) {
     if (!preOnboardDefaults.has(configPath)) {
       setNestedPath(defaultsPatch, configPath, defaultValue);
       missingPaths.push(configPath);
+    }
+  }
+
+  const { value: agents } = await readConfigJson(ctx, step, 'agents');
+  if (!preOnboardDefaults.has('talk.realtime')) {
+    const { realtime, preserve } = await readTalkDefaults(ctx, step, agents);
+    if (!preserve) {
+      for (const [key, value] of Object.entries(TALK_DEFAULTS)) {
+        const path = key === 'providers' ? 'talk.realtime.providers.vivic' : `talk.realtime.${key}`;
+        const exists = key === 'providers' ? providerSetting(realtime.providers, 'vivic') : realtime[key]?.trim();
+        if (exists || preOnboardDefaults.has(path)) continue;
+        setNestedPath(defaultsPatch, path, key === 'providers' ? {} : value);
+        missingPaths.push(path);
+      }
+    }
+  }
+  const main = findMainAgent(agents);
+  const { resolveAgentWorkspaceDir } = await import('openclaw/plugin-sdk/agent-runtime');
+  const workspaceEnv = {
+    ...ctx.env, OPENCLAW_HOME: ctx.env.OPENCLAW_HOME || ctx.homeDir,
+    ...(ctx.stateDir && { OPENCLAW_STATE_DIR: expandHome(ctx.stateDir, ctx.homeDir) }),
+  };
+  let workspace = resolveAgentWorkspaceDir({ agents }, main.id, workspaceEnv);
+  const name = main.entry?.identity?.name?.trim();
+  if (name !== 'Vivic' && (!name || name.toLowerCase() === main.id.toLowerCase()) && !hasWorkspaceName(workspace)) {
+    // 给隐式助手命名会创建名单项，空名单变成唯一助手时原生目录规则也会改变。
+    const roster = main.list ? { list: [...main.list, { id: main.id }] } :
+      { entries: { ...agents?.entries, [main.id]: {} } };
+    const namedWorkspace = main.entry ? workspace :
+      resolveAgentWorkspaceDir({ agents: { ...agents, ...roster } }, main.id, workspaceEnv);
+    if (workspace === namedWorkspace || !hasWorkspaceName(namedWorkspace)) {
+      patchMainAgent(defaultsPatch, main, 'identity.name', 'Vivic');
+      missingPaths.push(`${main.path}.identity.name`);
+      workspace = namedWorkspace;
     }
   }
 
@@ -1765,6 +1980,7 @@ export async function stepApplyDefaults(options = {}) {
     generatedAuth = true;
   }
 
+  await installWorkspaceTemplates(ctx, workspace);
   return { ok: true, appliedDefaults, missingPaths, generatedAuth };
 }
 
@@ -1875,6 +2091,552 @@ export async function stepConfigureModels(options = {}) {
   return { ok: true, skipped: false };
 }
 
+const MEMBERSHIP_ENDPOINTS = {
+  openai: ['https://api.openai.com/v1', 'https://chatgpt.com/backend-api/codex'],
+  xai: MODEL_SERVICES.find((service) => service.id === 'xai').officialBaseUrls,
+  kimi: ['https://api.kimi.com/coding', 'https://api.kimi.com/coding/v1'],
+};
+
+function providerOf(ref) {
+  return ref?.split('/')[0]?.trim().toLowerCase();
+}
+
+function providerSetting(record, provider) {
+  const key = Object.keys(record ?? {}).find((key) => key.trim().toLowerCase() === provider);
+  return key === undefined ? undefined : record[key];
+}
+
+// 所有事实只用于当前主助手。账户清单证明凭据确实存在，status（不探测）补充环境、
+// models.json 和运行时实际选择的来源，order get 区分助手专属顺序和全局顺序。
+async function subscriptionRoutes(ctx, step, main, agents, refs, knownStatus) {
+  const { splitTrailingAuthProfile } = await import('openclaw/plugin-sdk/model-ref-parse');
+  const target = ['--agent', main.id];
+  const read = async (args) => parseJsonOutput(await execOrThrow(ctx, { step, args: [...args, '--json', ...target] }));
+  const inventory = await read(['models', 'auth', 'list']);
+  const status = knownStatus ?? await read(['models', 'status']);
+  if (!Array.isArray(inventory?.profiles) || !Array.isArray(status?.auth?.providers)) {
+    throw new SetupStepError({ step, rawOutput: '无法核对主助手的模型账户和凭据来源。' });
+  }
+  const credentials = new Map(inventory.profiles.map((profile) => [profile.id, profile]));
+  const aliases = new Map(Object.entries(status.aliases ?? {}).map(([alias, model]) => [alias.toLowerCase(), model]));
+  const chat = modelPrimary(main.entry?.model) || modelPrimary(agents?.defaults?.model);
+  const parseRef = (ref) => {
+    const { model, profile } = splitTrailingAuthProfile(ref);
+    const target = model.includes('/') ? model :
+      aliases.get(model.toLowerCase()) ?? (ref === chat ? status.resolvedDefault : undefined) ?? model;
+    const resolved = splitTrailingAuthProfile(target);
+    return { model: resolved.model, profile: profile ?? resolved.profile, provider: providerOf(resolved.model) };
+  };
+  const auth = (await readConfigJson(ctx, step, 'auth')).value ?? {};
+  const providers = (await readConfigJson(ctx, step, 'models.providers')).value;
+  const routes = new Map();
+  const providerIds = new Set([...refs.map((ref) => parseRef(ref).provider), ...inventory.profiles.map((p) => p.provider),
+    ...status.auth.providers.map((p) => p.provider)]);
+  const openaiExtension = new URL('../extensions/openai/', import.meta.resolve('openclaw/plugin-sdk/model-ref-parse'));
+  const openaiPolicy = await import(new URL('provider-policy-api.js', openaiExtension));
+  for (const provider of providerIds) {
+    if (!Object.hasOwn(MEMBERSHIP_ENDPOINTS, provider)) continue;
+    const stored = await read(['models', 'auth', 'order', 'get', '--provider', provider]);
+    if (!stored || !(stored.order === null || Array.isArray(stored.order))) {
+      throw new SetupStepError({ step, rawOutput: `无法核对 ${provider} 的账户顺序。` });
+    }
+    const configuredIds = Object.entries(auth.profiles ?? {})
+      .filter(([, profile]) => profile.provider?.toLowerCase() === provider).map(([id]) => id);
+    const storedIds = inventory.profiles.filter((profile) => profile.provider === provider).map((profile) => profile.id);
+    const order = stored.order ?? providerSetting(auth.order, provider);
+    const ids = order ?? (configuredIds.length ? configuredIds : storedIds);
+    const source = status.auth.providers.find((entry) => entry.provider === provider);
+    const toolKey = provider === 'xai' &&
+      (await readConfigJson(ctx, step, 'plugins.entries.xai.config.webSearch.apiKey')).value;
+    // 看图的账户轮换在已保存的顺序或声明清单全部失效时会重新枚举凭据库。
+    const useStoredImageProfiles = ids.length > 0 && (stored.order !== null || configuredIds.length > 0) &&
+      ids.every((id) => !credentials.has(id));
+    const imageFallbackIds = useStoredImageProfiles ? storedIds : ids;
+    routes.set(provider, { ids, imageFallbackIds, order, source, config: providerSetting(providers, provider) ?? {}, toolKey });
+  }
+
+  const memberAccount = (provider, id) => {
+    const account = credentials.get(id);
+    const declared = auth.profiles?.[id];
+    const type = provider === 'kimi' ? 'api_key' : 'oauth';
+    return account?.provider === provider && account.type === type &&
+      (!declared || (declared.provider === provider && declared.mode === type));
+  };
+  const isMember = (ref, capability) => {
+    const { model, profile: pin, provider } = parseRef(ref);
+    const route = routes.get(provider);
+    if (!route?.source || hasConfiguredKey(route.toolKey)) return false;
+    const { source, config, ids } = route;
+    const kimi = provider === 'kimi';
+    const member = (id) => memberAccount(provider, id);
+    // 固定到按量账户的模型不能保留。可轮换的账户还要按该模型的认证合同筛选。
+    if (pin !== undefined && !member(pin)) return false;
+    const { models, apiKey, ...connection } = config;
+    const modelId = model.slice(model.indexOf('/') + 1);
+    if (status.auth.modelRouteIssues?.some((issue) => {
+      if (issue.provider !== provider || issue.model !== modelId) return false;
+      // 固定会员账户的就绪状态不影响计费；仍要核对模型与接口的兼容性。
+      if (pin && (issue.kind === 'indeterminate' ||
+          (issue.kind === 'missing-auth' && issue.authRequirement !== 'api-key'))) return false;
+      return true;
+    })) return false;
+    const overrides = [
+      connection, models?.find((entry) => entry.id === modelId),
+      ...[agents?.defaults?.models, main.entry?.models].flatMap((entries) =>
+        [entries?.['*'], entries?.[`${provider}/*`], entries?.[model]]),
+    ];
+    if (overrides.some((entry) => customConnectionPaths(entry, MEMBERSHIP_ENDPOINTS[provider], provider).length)) return false;
+    const kind = source.effective?.kind;
+    if (!kimi) {
+      if (config.auth && !['oauth', 'token'].includes(config.auth)) return false;
+      if (capability === 'decision' && provider !== 'openai') return false;
+      const policy = provider === 'openai' ? openaiPolicy.resolveModelRoutes({
+        provider, modelId, env: ctx.env, configuredProvider: config,
+        configuredModel: models?.find((entry) => entry.id === modelId),
+        ...(capability === 'decision' && { capability }),
+        ...(pin && { routeIntent: { source: 'explicit', authRequirement: 'subscription' } }),
+      }) : undefined;
+      if (policy?.kind === 'incompatible' ||
+          (policy?.kind === 'routes' && !policy.routes.some((r) => r.authRequirement === 'subscription'))) return false;
+      const subscriptionOnly = policy?.kind === 'routes' && policy.routes.every((r) => r.authRequirement === 'subscription');
+      const memberOrder = ids.length > 0 && ids.every(member);
+      const locked = memberOrder && (route.order?.length > 0 || pin !== undefined || config.auth === 'oauth');
+      // OpenAI 不把 ambient env 作为有声明账户时的直接备用。显式配置的密钥仍可能参加轮换。
+      // 供应商级 status 也可能列出仅供其他模型使用的 key，先按具体模型的合同及账户顺序收窄。
+      if (!subscriptionOnly) {
+        if (!memberOrder || hasConfiguredKey(apiKey) || source.modelsJson) return false;
+        if (!locked && credentials.has(source.effective?.detail) && !member(source.effective.detail)) return false;
+        if (!locked && kind !== 'profiles') return false;
+        if (!locked && provider === 'xai' && (source.env || ctx.env.XAI_API_KEY)) return false;
+      } else if (!member(pin) && !ids.some(member)) return false;
+      if (!locked && !subscriptionOnly && status.auth.runtimeAuthRoutes?.some((r) => r.provider === provider &&
+          ((r.authProvider && r.authProvider !== provider) || r.effective?.kind !== 'profiles' ||
+          (credentials.has(r.effective.detail) && !member(r.effective.detail))))) return false;
+      return true;
+    }
+    if (capability === 'decision') return false;
+    if (kimi && kind === 'env' && !/\bKIMI(?:CODE)?_API_KEY\b/.test(source.env?.source ?? '')) return false;
+    if (kimi && !['profiles', 'env', 'models.json'].includes(kind)) return false;
+    if (kimi && (source.modelsJson || kind === 'models.json')) {
+      const endpoint = config.baseUrl?.trim().replace(/\/+$/, '');
+      if (!MEMBERSHIP_ENDPOINTS.kimi.includes(endpoint) || !hasConfiguredKey(apiKey)) return false;
+    }
+    if (ids.length) return ids.every(member);
+    // Kimi Code 的官方 coding 端点使用专用会员密钥，与 Moonshot 的计费端点不同。
+    return kimi && !pin && (kind === 'env' || (kind === 'models.json' && hasConfiguredKey(apiKey)));
+  };
+  const media = await attachmentRoutes(ctx, step, { inventory, credentials, providers, routes, status,
+    memberAccount, isMember, openaiExtension, openaiPolicy });
+  return { ...media, isMember };
+}
+
+const MEDIA_CAPABILITIES = ['image', 'audio', 'video'];
+
+// gateway status 的 JSON 隐去服务密钥的值，但保留 environmentValueSources 的变量名
+// （含 launchd 包装文件与 systemd EnvironmentFile）。另查运行进程继承的变量。
+async function mediaEnvironmentKeys(ctx, step, registry) {
+  const configEnv = collectConfigEnv({ env: (await readConfigJson(ctx, step, 'env')).value });
+  const keys = new Set();
+  for (const env of [configEnv, ctx.env]) {
+    for (const [key, value] of Object.entries(env)) if (hasConfiguredKey(value)) keys.add(key);
+  }
+  if (!registry.size) return { keys, configEnv };
+  const wanted = [...new Set([...registry].flatMap(([id, meta]) => [
+    `${id.toUpperCase()}_API_KEY`, ...(meta.envVars ?? []),
+  ]))];
+  if (registry.has('xai')) wanted.push('XAI_API_KEYS', 'OPENCLAW_LIVE_XAI_KEY');
+  const report = await ctx.exec(ctx.bin, ['gateway', 'status', '--no-probe', '--json'], { stdio: 'pipe' });
+  const gateway = report?.status === 0 ? parseJsonOutput(report) : undefined;
+  const service = gateway?.service;
+  for (const key of Object.keys(service?.command?.environmentValueSources ?? {})) keys.add(key);
+  // 在检查不到正在用的网关环境时，未绑定的附件路由无法排除平台密钥。固定会员仍可保留。
+  let inspected = true;
+  const listener = gateway?.port?.listeners?.find((item) => /\bopenclaw-gateway\b|\bopenclaw(?:\.mjs)?\s+gateway\b/i
+    .test(item.commandLine || item.command));
+  const pid = service?.runtime?.status === 'running' ? service.runtime.pid : listener?.pid;
+  if (Number.isSafeInteger(pid) && pid > 1) {
+    try {
+      if (ctx.platform === 'linux') {
+        for (const pair of readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0')) {
+          const at = pair.indexOf('=');
+          if (at > 0 && pair.slice(at + 1).trim()) keys.add(pair.slice(0, at));
+        }
+      } else {
+        const { readProcessCommand } = await import('@openclaw/proc-safe/inspect');
+        const command = readProcessCommand(pid, { environmentKeys: wanted });
+        inspected = Boolean(command);
+        for (const [key, value] of Object.entries(command?.environment ?? {})) {
+          if (hasConfiguredKey(value)) keys.add(key);
+        }
+      }
+    } catch { inspected = false; }
+  } else if (!service || isGatewayRuntimeRunning(gateway) || gateway.port?.status === 'busy') {
+    inspected = false;
+  }
+  if (!inspected) for (const key of wanted) keys.add(key);
+  return { keys, configEnv };
+}
+
+async function mediaOAuthFlows(ctx, inventory) {
+  let profiles = inventory.profiles;
+  if (inventory.agentDir && profiles.some((p) => p.provider === 'openai' && p.type === 'oauth')) {
+    // models auth list 不展示 OAuth 的授权用途。只读本地账户库，不刷新令牌，返回 ID 和用途。
+    const { ensureAuthProfileStoreAsync } = await import('openclaw/plugin-sdk/provider-auth');
+    const store = await ensureAuthProfileStoreAsync(expandHome(inventory.agentDir, ctx.homeDir), {
+      readOnly: true, allowKeychainPrompt: false,
+    });
+    profiles = Object.entries(store.profiles).map(([id, account]) => ({ id, type: account.type, authFlow: account.authFlow }));
+  }
+  return new Map(profiles.filter((p) => p.type === 'oauth').map((p) => [p.id, p.authFlow]));
+}
+
+async function attachmentRoutes(ctx, step, { inventory, credentials, providers, routes, status,
+  memberAccount, isMember, openaiExtension, openaiPolicy }) {
+  const activeProviders = new Set([
+    ...inventory.profiles.map((profile) => profile.provider),
+    ...status.auth.providers.filter((p) => p.effective?.kind && p.effective.kind !== 'missing').map((p) => p.provider),
+    ...Object.entries(providers ?? {}).filter(([, p]) => hasConfiguredKey(p.apiKey)).map(([id]) => id.toLowerCase()),
+  ]);
+  const registry = await mediaProviderMetadata(ctx, step, providers);
+  const { keys: envKeys, configEnv } = await mediaEnvironmentKeys(ctx, step, registry);
+  const { sanitizeConfiguredModelProviderRequest } = await import('openclaw/plugin-sdk/provider-http');
+  const { coerceSecretRef } = await import('openclaw/plugin-sdk/secret-input');
+  const { classifyOpenAIBaseUrl } = await import(new URL('base-url.js', openaiExtension));
+  const oauthFlows = await mediaOAuthFlows(ctx, inventory);
+  let imageProviderKey = routes.get('openai')?.config.apiKey;
+  if (imageProviderKey === OPENCLAW_REDACTED_MARKER) {
+    const { config } = await ctx.readServiceEnvSources();
+    imageProviderKey = providerSetting(config?.models?.providers, 'openai')?.apiKey ?? imageProviderKey;
+  }
+  function mediaMember(provider, id, model, capability, configuredProfile) {
+    if (!memberAccount(provider, id)) return false;
+    if (id !== configuredProfile) {
+      const account = credentials.get(id);
+      if (account.disabledUntil || account.cooldownUntil || (account.blockedUntil &&
+          (account.blockedScope !== 'model' || account.blockedModel === model))) return false;
+      const health = status.auth.oauth?.profiles?.find((p) => p.profileId === id);
+      if (health ? ['expired', 'missing'].includes(health.status) : Date.parse(account.expiresAt) <= Date.now()) return false;
+    }
+    if (provider !== 'openai') return true;
+    if (!oauthFlows.has(id)) return false;
+    const policy = openaiPolicy.resolveModelAuthPolicy({ provider, mode: 'oauth', authFlow: oauthFlows.get(id), capability });
+    return policy?.compatible && policy.authRequirement === 'subscription';
+  }
+  function pinnedImageCanUsePlatformKey(route, model, directKey) {
+    // 看图的 profile 只改变账户优先级，不能把支持两种计费方式的模型限制在会员接口；只信网关配置里的环境，不信安装终端临时变量。
+    const policy = openaiPolicy.resolveModelRoutes({ provider: 'openai', modelId: model, env: configEnv,
+      configuredProvider: route.config, configuredModel: route.config.models?.find((entry) => entry.id === model) });
+    if (policy.kind === 'routes' && policy.routes.every((r) => r.authRequirement === 'subscription')) return false;
+    // 有声明账户时，原生 OpenAI 路由不会追加环境中的密钥。显式的密钥引用仍可成为直接认证来源。
+    if (coerceSecretRef(imageProviderKey) || imageProviderKey === OPENCLAW_REDACTED_MARKER ||
+        (policy.kind !== 'routes' && directKey)) return true;
+    return route.imageFallbackIds.some((id) => {
+      const account = credentials.get(id);
+      if (account?.provider !== 'openai') return false;
+      const auth = openaiPolicy.resolveModelAuthPolicy({ provider: 'openai', mode: account.type, authFlow: oauthFlows.get(id) });
+      return auth.compatible && auth.authRequirement === 'api-key';
+    });
+  }
+  // openai/audio-transcription、图片的 prepareModelWithCredentials 和通用音视频执行器分别选凭据。
+  function safeAttachment(entry, cap, settings, automatic) {
+    const provider = entry.provider?.trim().toLowerCase();
+    const route = routes.get(provider);
+    if (!route) return false;
+    const { config, source, ids } = route;
+    const model = entry.model?.trim() || registry.get(provider)?.defaultModels?.[cap] || 'default';
+    // 媒体入口传入独立的 profile 字段，不会把 model 里的 @ 后缀作为锁定账户。
+    if (model.includes('@')) return false;
+    const member = (id) => mediaMember(provider, id, model, cap === 'audio' ? 'audio-transcription' : undefined, entry.profile);
+    const providerEnv = registry.get(provider)?.envVars ?? [];
+    const directKey = hasConfiguredKey(config.apiKey) || source?.modelsJson || source?.env ||
+      ['env', 'models.json'].includes(source?.effective?.kind) || envKeys.has(`${provider.toUpperCase()}_API_KEY`) ||
+      providerEnv.some((key) => envKeys.has(key));
+    if (cap === 'audio' && provider === 'openai') {
+      const endpoint = classifyOpenAIBaseUrl(entry.baseUrl ?? settings?.baseUrl ?? config.baseUrl);
+      if (!['unresolved', 'platform', 'chatgpt'].includes(endpoint)) return false;
+      try {
+        if ([config, settings, entry].some((v) => Object.keys(v?.headers ?? {}).length ||
+            sanitizeConfiguredModelProviderRequest(v?.request))) return false;
+      } catch { return false; } // 未解析的请求凭据不能用于会员转写。
+      // 显式 profile 在检查平台密钥前解析，失败也不会换账户。无绑定时平台转写接口先检查
+      // 顺序中允许的 API-key 账户，再查环境和配置，全部缺失后才可能回到 OAuth。
+      if (entry.profile) return member(entry.profile);
+      return !directKey && ids.some(member) && ids.every((id) => memberAccount(provider, id));
+    }
+    if (cap === 'image') {
+      if (entry.profile && !member(entry.profile)) return false;
+      const ref = provider + '/' + model;
+      // 原生看图走 prepareModelWithCredentials，按具体模型的接口和账户组装认证计划。
+      if (entry.profile && provider === 'openai' && pinnedImageCanUsePlatformKey(route, model, directKey)) return false;
+      if (entry.preferredProfile && !entry.profile && !member(entry.preferredProfile)) return false;
+      if (provider === 'xai' && directKey) return false;
+      if (!entry.profile && !ids.some(member) && provider !== 'kimi') return false;
+      if (!entry.profile && ids.some((id) => memberAccount(provider, id) && !member(id))) return false;
+      return isMember(entry.profile ? ref + '@' + entry.profile : ref);
+    }
+    // 通用音视频把直接配置的 key 放在条目 profile 之前，并把环境中的 key 加入重试队列。
+    // xAI 的 STT 插件只接收 API key。仅存聊天 OAuth 时，自动发现没有可扣费的密钥。
+    if (provider === 'xai' && cap === 'audio' && automatic && !directKey && ids.every((id) => memberAccount(provider, id))) {
+      const rotationKey = [...envKeys].some((name) =>
+        /^(?:OPENCLAW_LIVE_XAI_KEY|XAI_API_KEYS|XAI_API_KEY_.+)$/.test(name));
+      return !rotationKey && ![config, settings].some((v) => customConnectionPaths(v, MEMBERSHIP_ENDPOINTS.xai, provider).length);
+    }
+    return false;
+  }
+  for (const [provider, meta] of registry) {
+    if (envKeys.has(`${provider.toUpperCase()}_API_KEY`) || meta.envVars?.some((key) => envKeys.has(key))) {
+      activeProviders.add(provider);
+    }
+  }
+  return { safeAttachment, registry, activeProviders };
+}
+
+async function mediaProviderMetadata(ctx, step, configuredProviders) {
+  const report = parseJsonOutput(await execOrThrow(ctx, { step, args: ['plugins', 'list', '--json'] }));
+  const plugins = report?.plugins ?? report;
+  if (!Array.isArray(plugins)) throw new SetupStepError({ step, rawOutput: '无法核对附件处理插件。' });
+  const registry = new Map();
+  for (const plugin of plugins) {
+    if (!plugin.enabled || plugin.status === 'error') continue;
+    const ids = plugin.mediaUnderstandingProviderIds ?? plugin.contracts?.mediaUnderstandingProviders ?? [];
+    if (!ids.length) continue;
+    const file = plugin.rootDir && resolve(plugin.rootDir, 'openclaw.plugin.json');
+    const manifest = file && statSync(file, { throwIfNoEntry: false })?.isFile() ?
+      JSON.parse(readFileSync(file, 'utf8')) : {};
+    for (const id of ids) {
+      const meta = manifest.mediaUnderstandingProviderMetadata?.[id];
+      const envVars = manifest.setup?.providers?.find((p) => p.id === id)?.envVars ?? [];
+      registry.set(id, { ...meta, envVars });
+    }
+  }
+  // 原生 registry 还会把自定义提供方中声明 image 输入的模型注册为看图服务。
+  for (const [name, provider] of Object.entries(configuredProviders ?? {})) {
+    const id = name.trim().toLowerCase();
+    const image = provider.models?.find((m) => m.id?.trim() && m.input?.includes('image'));
+    if (!image) continue;
+    const meta = registry.get(id) ?? { capabilities: ['image'] };
+    registry.set(id, { ...meta, defaultModels: { ...meta.defaultModels, image: image.id } });
+  }
+  return registry;
+}
+
+function isMediaCli(entry) {
+  return (entry.type ?? (entry.command ? 'cli' : 'provider')) === 'cli';
+}
+
+function mediaEntryCapabilities(entry, registry) {
+  if (!entry) return [];
+  if (entry.capabilities?.length) return entry.capabilities.filter((c) => MEDIA_CAPABILITIES.includes(c));
+  if (isMediaCli(entry)) return [];
+  const meta = registry.get(entry.provider?.trim().toLowerCase());
+  return meta?.sharedEntryCapabilities?.filter((c) => meta.capabilities?.includes(c)) ?? meta?.capabilities ?? [];
+}
+
+function mediaEntryRef(entry, capability, registry) {
+  if (isMediaCli(entry)) return entry.command || 'cli';
+  const provider = entry.provider?.trim().toLowerCase() || 'unknown';
+  const model = entry.model?.trim() || registry.get(provider)?.defaultModels?.[capability] || 'default';
+  const ref = `${provider}/${model}`;
+  const pin = entry.profile || entry.preferredProfile;
+  return pin ? `${ref}@${pin}` : ref;
+}
+
+// tools.media.models 是三个入口共用的数组。preferredModel 仅调整顺序，空列表表示重新自动发现。
+function attachmentPlan(media, routes) {
+  const registry = routes.registry;
+  const models = media?.models ?? [];
+  const paid = new Set();
+  const patch = {};
+  const kept = [];
+  const explicit = new Set();
+  const lost = new Set();
+  const safeEntry = (entry, cap, automatic = false) => {
+    if (isMediaCli(entry)) {
+      return /^(whisper|whisper-cli|parakeet-mlx|sherpa-onnx-offline)$/.test(entry.command?.split('/').at(-1));
+    }
+    return routes.safeAttachment(entry, cap, media?.[cap], automatic);
+  };
+  for (const entry of models) {
+    const known = mediaEntryCapabilities(entry, registry);
+    const unknownCaps = !known.length && !isMediaCli(entry) && registry.has(entry.provider) &&
+      !registry.get(entry.provider).capabilities;
+    const caps = unknownCaps ? MEDIA_CAPABILITIES : known;
+    // 没有注册能力的条目也要清理其中的按量配置，但保留的条目不能阻止宿主自动发现。
+    if (!caps.length && entry?.provider && !safeEntry(entry, 'image')) {
+      paid.add(mediaEntryRef(entry, 'image', registry));
+      continue;
+    }
+    const safeCaps = caps.filter((cap) => {
+      const ref = mediaEntryRef(entry, cap, registry);
+      if (safeEntry(entry, cap)) {
+        if (!unknownCaps) explicit.add(cap);
+        return true;
+      }
+      paid.add(ref);
+      lost.add(cap);
+      return false;
+    });
+    if (safeCaps.length === caps.length) kept.push(entry);
+    else if (safeCaps.length && !unknownCaps) kept.push({ ...entry, capabilities: safeCaps });
+  }
+  if (!isDeepStrictEqual(kept, models)) patch.models = kept;
+  for (const cap of MEDIA_CAPABILITIES) {
+    const preference = media?.[cap]?.preferredModel;
+    const matches = (entry) => preference && [entry.model, `${entry.provider}/${entry.model}`,
+      `provider:${entry.provider}`, `cli:${entry.command}`].includes(preference) && mediaEntryCapabilities(entry, registry).includes(cap);
+    if (preference && models.some(matches) && !kept.some(matches)) patch[cap] = { preferredModel: null };
+    if (media?.[cap]?.enabled === false || explicit.has(cap)) continue;
+    let unsafe = false;
+    let memberAuto = false;
+    for (const id of routes.activeProviders) {
+      const meta = registry.get(id);
+      if (!meta || !(meta.capabilities ?? MEDIA_CAPABILITIES).includes(cap)) continue;
+      const ref = mediaEntryRef({ provider: id }, cap, registry);
+      if (!safeEntry({ provider: id }, cap, true)) {
+        paid.add(ref);
+        unsafe = true;
+      } else if (cap === 'image' || (cap === 'audio' && id === 'openai')) {
+        memberAuto = true;
+      }
+    }
+    if (unsafe || (lost.has(cap) && !memberAuto)) patch[cap] = { ...patch[cap], enabled: false };
+  }
+  return { paid: [...paid], patch };
+}
+
+function modelSlots(owner, agent) {
+  const fields = [
+    ['model', 'chat', owner?.model],
+    ['subagents.model', 'auxiliary', owner?.subagents?.model],
+    ['utilityModel', 'auxiliary', owner?.utilityModel],
+  ];
+  for (const [field, role, model] of [
+    ['decisionModel', 'decision', owner?.decisionModel], ['compaction.model', 'auxiliary', owner?.compaction?.model],
+    ['tts.summaryModel', 'auxiliary', owner?.tts?.summaryModel],
+  ]) {
+    if (model !== undefined) fields.push([field, role, model]);
+  }
+  const search = owner?.memory?.search;
+  if (search?.enabled !== false && (search?.model || search?.provider || search?.fallback || search?.remote?.apiKey) &&
+      (search.provider !== 'local' || (search.fallback && !['none', 'local'].includes(search.fallback)))) {
+    fields.push(['memory.search', 'embedding', search]);
+  }
+  for (const [key, value] of Object.entries(owner ?? {})) {
+    if (/^(?:image|pdf|audio|voice|video|music|speech|media|transcription).*Model$/i.test(key)) fields.push([key, 'media', value]);
+  }
+  for (const [key, value] of Object.entries(owner?.mediaModels ?? {})) {
+    fields.push([`mediaModels.${key}`, 'media', value]);
+  }
+  return fields.map(([field, role, model]) => ({ field, role, model, agent, expected: model }));
+}
+
+function slotRefs(slot) {
+  if (slot.role === 'embedding') {
+    if (slot.model?.enabled === false) return [];
+    return [...(slot.model.provider === 'local' ? [] : [`${slot.model.provider ?? 'auto'}/${slot.model.model ?? 'embedding'}`]),
+      ...(slot.model.fallback && !['none', 'local'].includes(slot.model.fallback) ? [`${slot.model.fallback}/embedding`] : [])];
+  }
+  return [modelPrimary(slot.model), ...(slot.model?.fallbacks ?? slot.candidates ?? [])].filter(Boolean);
+}
+
+function changeSlot(patch, slot, part, value) {
+  const field = part ? `${slot.field}.${part}` : slot.field;
+  if (slot.agent) patchMainAgent(patch, slot.agent, field, value);
+  else setNestedPath(patch, `agents.defaults.${field}`, value);
+  if (!part) slot.expected = value ?? undefined;
+  else {
+    slot.expected = { ...slot.expected };
+    if (value === null) delete slot.expected[part];
+    else slot.expected[part] = value;
+  }
+}
+
+// 这些工具在没有显式模型时会从有密钥的提供方中自动选择。仅当本次清理
+// 移除了主助手实际能用的最后一个显式模型时，停用对应工具，防止再次走按量账户。
+function toolsLosingMediaRoute(slots) {
+  const refs = (field, property) => slots.filter((slot) => slot.field === field)
+    .map((slot) => slot[property]).reverse()
+    .find((model) => modelPrimary(model) || model?.fallbacks?.length);
+  const tools = [];
+  for (const [tool, fields] of [
+    ['image', ['imageModel']], ['pdf', ['pdfModel', 'imageModel']],
+    ['image_generate', ['mediaModels.image', 'imageGenerationModel']],
+    ['video_generate', ['mediaModels.video', 'videoGenerationModel']],
+    ['music_generate', ['mediaModels.music', 'musicGenerationModel']],
+  ]) {
+    if (fields.some((field) => refs(field, 'model')) && !fields.some((field) => refs(field, 'expected'))) tools.push(tool);
+  }
+  return tools;
+}
+
+async function verifySubscriptionSlots(ctx, step, slots, main, disabledTools, mediaPatch) {
+  const agents = (await readConfigJson(ctx, step, 'agents')).value;
+  const saved = findMainAgent(agents);
+  if (normalizeAgentId(saved.id) !== normalizeAgentId(main.id) || (main.entry && !saved.entry)) {
+    throw new SetupStepError({ step, rawOutput: `保存后无法核对主助手 ${main.id}。` });
+  }
+  if (disabledTools.some((tool) => !saved.entry?.tools?.deny?.includes(tool))) {
+    throw new SetupStepError({ step, rawOutput: '保存后主助手仍可自动调用已清空模型的媒体工具。' });
+  }
+  // CLI 迁移旧结构时可能在另一条路径生成模型。核对原路径，也检查保存后才出现的槽位。
+  const keyOf = (slot) => `${slot.agent ? 'agent' : 'defaults'}.${slot.field}`;
+  const planned = new Set(slots.map(keyOf));
+  const savedSlots = [...modelSlots(agents?.defaults), ...(saved.entry ? modelSlots(saved.entry, saved) : [])];
+  const added = savedSlots.filter((slot) => !planned.has(keyOf(slot)) && slotRefs(slot).length);
+  const checked = [];
+  for (const slot of [...slots, ...added]) {
+    const path = `${slot.agent ? saved.path : 'agents.defaults'}.${slot.field}`;
+    const { value } = await readConfigJson(ctx, step, path);
+    if (slot.role === 'embedding') {
+      const local = slot.expected.provider === 'local';
+      if (local ? (value?.provider !== 'local' || value?.fallback !== 'none') : value?.enabled !== false) {
+        throw new SetupStepError({ step, rawOutput: `${path} 的远程嵌入模型仍已启用。` });
+      }
+      continue;
+    }
+    if (modelPrimary(value) !== modelPrimary(slot.expected) || !isDeepStrictEqual(value?.fallbacks, slot.expected?.fallbacks)) {
+      throw new SetupStepError({ step, command: formatCommand(ctx.bin, ['config', 'get', path, '--json']),
+        rawOutput: `${path} 读回的模型与会员设置不符。` });
+    }
+    if (slot.role !== 'chat' && modelPrimary(value)) checked.push({ ref: modelPrimary(value), role: slot.role });
+    for (const ref of value?.fallbacks ?? []) checked.push({ ref, role: slot.role });
+  }
+  const chat = await resolveSetupChatModel(ctx, step, saved, agents);
+  checked.push({ ref: chat.ref, role: 'chat' });
+  const routes = await subscriptionRoutes(ctx, step, saved, agents, checked.map(({ ref }) => ref), chat.status);
+  const unsafe = checked.find(({ ref, role }) => !routes.isMember(ref, role));
+  if (unsafe) throw new SetupStepError({ step, rawOutput: `保存后无法确认 ${unsafe.ref} 只走会员账户。` });
+  const media = (await readConfigJson(ctx, step, 'tools.media')).value;
+  for (const [key, change] of Object.entries(mediaPatch)) {
+    const matches = key === 'models' ? isDeepStrictEqual(media?.models, change) :
+      Object.entries(change).every(([field, value]) => media?.[key]?.[field] === (value ?? undefined));
+    if (!matches) throw new SetupStepError({ step, rawOutput: `tools.media.${key} 读回的附件设置与会员选择不符。` });
+  }
+  const remaining = attachmentPlan(media, routes).paid;
+  if (remaining.length) throw new SetupStepError({ step, rawOutput: `附件仍可能使用按量模型 ${remaining.join('、')}。` });
+}
+
+async function resolveSetupChatModel(ctx, step, main, agents, allowMissing) {
+  const configured = modelPrimary(main.entry?.model) || modelPrimary(agents?.defaults?.model);
+  if (configured?.includes('/') && !configured.includes('${')) return { ref: configured, model: configured };
+  const args = ['models', 'status', '--json', '--agent', main.id];
+  const status = parseJsonOutput(await execOrThrow(ctx, { step, args }));
+  if (allowMissing && !configured && !status?.resolvedDefault) return {};
+  if (!status?.resolvedDefault?.includes('/') || status.resolvedDefault.includes('${')) {
+    throw new SetupStepError({ step, command: formatCommand(ctx.bin, args),
+      rawOutput: `无法解析主聊天模型 ${configured ?? main.id} 的账户路由。` });
+  }
+  let ref = configured;
+  if (!ref || ref.includes('${')) {
+    const { splitTrailingAuthProfile } = await import('openclaw/plugin-sdk/model-ref-parse');
+    const resolved = splitTrailingAuthProfile(status.resolvedDefault);
+    const pin = [configured, status.defaultModel].filter(Boolean)
+      .map((value) => splitTrailingAuthProfile(value).profile).find(Boolean) ?? resolved.profile;
+    ref = pin ? `${resolved.model}@${pin}` : resolved.model;
+  }
+  return { ref, model: status.resolvedDefault, status };
+}
+
 export async function stepConfigureFallbacks(options = {}) {
   const ctx = normalizeContext(options);
   const step = '第 9/11 步：设置默认备用模型';
@@ -1882,66 +2644,123 @@ export async function stepConfigureFallbacks(options = {}) {
 
   const listArgs = ['models', 'list', '--all', '--json'];
   const patchArgs = ['config', 'patch', '--stdin'];
-  const chatPath = 'agents.defaults.model';
-  const modelPaths = [chatPath, 'agents.defaults.subagents.model', 'agents.defaults.utilityModel'];
   if (ctx.dryRun) {
     logDryRun(ctx, listArgs);
-    for (const path of modelPaths) logDryRun(ctx, ['config', 'get', path, '--json']);
-    logDryRun(ctx, patchArgs, '仅在需要补齐备用模型时');
+    logDryRun(ctx, ['config', 'get', 'agents', '--json'], '检查聊天备用、子助手、辅助和决策模型、媒体工具、附件及其实际账户和轮换顺序');
+    logDryRun(ctx, patchArgs, '按选择更新模型，选择只用会员时逐项读回模型和账户路由');
     return { ok: true, dryRun: true };
   }
 
-  // 以 OpenClaw 自己判定的「可用」为准：涵盖登录记录和环境变量凭据，写入时也不会被模型校验拒绝。
-  let available;
+  let providerModels;
   try {
     const list = await execOrThrow(ctx, { step, args: listArgs });
     const entries = JSON.parse(list.stdout).models;
-    available = new Set(entries.filter((entry) => entry?.available === true).map((entry) => entry.key));
+    const available = new Set(entries.filter((entry) => entry?.available === true).map((entry) => entry.key));
+    providerModels = Object.values(FALLBACK_MODEL_BY_PROVIDER).filter((key) => available.has(key));
   } catch {
-    ctx.io.log('没能读取已登录的模型服务，跳过备用模型设置');
-    return { ok: true, skipped: true };
+    ctx.io.log('没能读取已登录的模型服务，跳过自动补入，仍检查已有备用。');
   }
-  const providerModels = Object.values(FALLBACK_MODEL_BY_PROVIDER).filter((model) => available.has(model));
 
-  const models = new Map();
+  let agents;
   try {
-    for (const path of modelPaths) {
-      const { value } = await readConfigJson(ctx, step, path);
-      // 字符串写法可能是环境变量引用，改写会把它写死，只给对象写法补备用列表。
-      models.set(path, value && typeof value === 'object' && !Array.isArray(value) ? value : undefined);
-    }
+    agents = (await readConfigJson(ctx, step, 'agents')).value;
   } catch {
     ctx.io.log('没能读取现有模型设置，跳过备用模型设置');
     return { ok: true, partialError: true };
   }
-
-  const chatPrimary = models.get(chatPath)?.primary;
-  const patch = {};
-  let firstFallbacks;
-  for (const [path, model] of models) {
-    const primary = model?.primary;
-    if (Array.isArray(model?.fallbacks) || !primary) continue;
-    const candidates = path === chatPath ? providerModels : [chatPrimary, ...providerModels];
-    const fallbacks = [...new Set(candidates.filter((key) => key && key !== primary))];
-    if (!fallbacks.length) continue;
-    setNestedPath(patch, path, { fallbacks });
-    firstFallbacks ??= fallbacks;
+  const main = findMainAgent(agents);
+  const defaults = agents?.defaults;
+  const slots = modelSlots(defaults);
+  for (const slot of slots) {
+    const primary = slot.model?.primary;
+    if (!['model', 'subagents.model', 'utilityModel'].includes(slot.field) || !providerModels || !primary || Array.isArray(slot.model.fallbacks)) continue;
+    const candidates = slot.role === 'chat' ? providerModels : [defaults.model?.primary, ...providerModels];
+    slot.candidates = [...new Set(candidates.filter((key) => key && key !== primary))];
   }
-  const keptChat = models.get(chatPath)?.fallbacks;
-  if (Array.isArray(keptChat)) {
+  if (main.entry) slots.push(...modelSlots(main.entry, main));
+  const media = (await readConfigJson(ctx, step, 'tools.media')).value;
+  const chat = await resolveSetupChatModel(ctx, step, main, agents, !media && !slots.some((slot) => slotRefs(slot).length));
+  if (!chat.ref) return { ok: true, skipped: true };
+  const chatPrimary = chat.ref;
+  let isMember;
+  let membersOnly = false;
+  let mediaPlan = { paid: [], patch: {} };
+  if (Object.hasOwn(MEMBERSHIP_ENDPOINTS, providerOf(chat.model))) {
+    const refs = [{ ref: chatPrimary, role: 'chat' }];
+    for (const slot of slots) {
+      const values = slot.role === 'chat' ? slot.model?.fallbacks ?? slot.candidates ?? [] : slotRefs(slot);
+      for (const ref of values) refs.push({ ref, role: slot.role });
+    }
+    const routes = await subscriptionRoutes(ctx, step, main, agents, refs.map(({ ref }) => ref), chat.status);
+    isMember = routes.isMember;
+    mediaPlan = attachmentPlan(media, routes);
+    const paid = [...new Set([...refs.filter(({ ref, role }) => role === 'embedding' || !isMember(ref, role)).map(({ ref }) => ref),
+      ...mediaPlan.paid])];
+    if (paid.length) {
+      if (slots.some((slot) => slot.role === 'media' && slotRefs(slot).some((ref) => !isMember(ref)))) {
+        ctx.io.log('只用会员会一并清理媒体模型。如果图片、PDF 或生成工具没有会员模型可用，主助手会停用对应工具，防止自动改走按量服务。');
+      }
+      if (mediaPlan.paid.length) ctx.io.log('附件处理是全局设置。只用会员会移除可能按量的附件模型，并关闭会自动选用按量服务的图片、音频或视频处理。');
+      membersOnly = await askUntilValid(ctx,
+        `检测到按量计费模型（${paid.join('、')}），要只用会员额度、不把按量计费模型设为备用吗？[Y/n] `, parseYesDefault);
+    }
+    if (membersOnly && !isMember(chatPrimary)) {
+      throw new SetupStepError({ step, rawOutput: `主聊天模型 ${chatPrimary} 没有可确认的纯会员路由。请先选择会员账户。` });
+    }
+  }
+
+  const patch = membersOnly && Object.keys(mediaPlan.patch).length ? { tools: { media: mediaPlan.patch } } : {};
+  let firstFallbacks;
+  for (const slot of slots) {
+    if (slot.role === 'embedding') {
+      if (membersOnly) {
+        if (slot.model.provider === 'local') changeSlot(patch, slot, 'fallback', 'none');
+        else changeSlot(patch, slot, 'enabled', false);
+      }
+      continue;
+    }
+    const existing = slot.model?.fallbacks;
+    const candidates = existing ?? slot.candidates;
+    let fallbacks = membersOnly ? candidates?.filter((ref) => isMember(ref, slot.role)) : candidates;
+    const primary = modelPrimary(slot.model);
+    if (membersOnly && primary && slot.role !== 'chat' && !isMember(primary, slot.role)) {
+      // 媒体模型只能提升同一用途已有的会员备用；聊天模型不保证能生成图片或处理 PDF。
+      const replacement = slot.role === 'media' ? fallbacks?.[0] : slot.role === 'decision' ? '' : chatPrimary;
+      changeSlot(patch, slot, typeof slot.model === 'string' ? '' : 'primary', replacement ?? null);
+      if (replacement && fallbacks) fallbacks = fallbacks.filter((ref) => ref !== replacement);
+    }
+    if (candidates?.length && !isDeepStrictEqual(fallbacks, existing)) {
+      changeSlot(patch, slot, 'fallbacks', fallbacks);
+      firstFallbacks ??= fallbacks;
+    }
+  }
+  const disabledTools = membersOnly ? toolsLosingMediaRoute(slots) : [];
+  if (disabledTools.length) {
+    const deny = new Set([...(main.entry?.tools?.deny ?? []), ...disabledTools]);
+    patchMainAgent(patch, main, 'tools.deny', [...deny]);
+  }
+  const keptChat = slots[0].model?.fallbacks;
+  if (Array.isArray(keptChat) && slots[0].model === slots[0].expected) {
     ctx.io.log(
       `保留你原来设好的备用顺序：${keptChat.length ? keptChat.join('、') : '不用备用'}。刚登录的服务不会自动加进去，要用的话在 OpenClaw 设置里改。`
     );
   }
-  if (!firstFallbacks) return { ok: true, skipped: true };
+  if (!Object.keys(patch).length) return { ok: true, skipped: true };
 
   try {
     await execOrThrow(ctx, { step, args: patchArgs, input: JSON.stringify(patch) });
-  } catch {
+  } catch (error) {
+    if (membersOnly) throw error;
     ctx.io.log('没能设置备用模型，继续安装');
     return { ok: true, partialError: true };
   }
-  ctx.io.log(`已设置备用模型：额度用完时依次换 ${firstFallbacks.join('、')}。`);
+  if (membersOnly) {
+    await verifySubscriptionSlots(ctx, step, slots, main, disabledTools, mediaPlan.patch);
+    if (disabledTools.length) ctx.io.log(`主助手已停用缺少会员模型的工具：${disabledTools.join('、')}。`);
+    ctx.io.log('已核对聊天备用、子助手、辅助和决策模型、媒体工具、附件处理以及会员账户路由。');
+  } else {
+    ctx.io.log(`已设置备用模型：额度用完时依次换 ${firstFallbacks.join('、')}。`);
+  }
   return { ok: true, skipped: false };
 }
 

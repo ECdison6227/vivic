@@ -2,13 +2,13 @@
 
 能写进配置或环境变量的，不要改代码。下面「改配置」做完后重启 OpenClaw 网关，或按该项注明的方式重启语音服务。配置文件是 OpenClaw 的那份，向导用 `openclaw config get` / `config set` / `config patch` 读写，路径以 `openclaw config file` 的输出为准。
 
-仓库里的 `templates/workspace/`（名字、性格、工作规范、用户档案）不会被 `npm run setup` 拷走。全仓库没有别处读取这四个文件。改它们不影响已经装好的助手。若 OpenClaw 的助手工作区里已经有同名文件，改工作区里的那一份；本仓库没有投放步骤。
+安装向导第 6 步从 `templates/workspace/` 补齐名字、性格、工作规范和用户档案。已有文件只替换完整的 OpenClaw 英文初始模板。要定制已经装好的助手，编辑其工作区中的文件。
 
 ## 品牌名
 
 | 想改的 | 怎么改 |
 | --- | --- |
-| 助手怎么自我介绍 | 改助手工作区里的身份文件，不是改本仓库。模板原文在 `templates/workspace/IDENTITY.md` 第 3 行，名字是 Vivic |
+| 助手怎么自我介绍 | 现有助手改工作区的 `IDENTITY.md` 和主助手的 `identity.name`。全新安装的模板原文在 `templates/workspace/IDENTITY.md`，向导默认命名为 Vivic |
 | 大屏浏览器标题 | 目前要改代码：`space-web/apps/web/display.html:8`（`Vivic Space`）。改完要重新构建并同步到 `plugins/space/space/`，见 [README.md](README.md) 的测试一节 |
 | 加载时的那句「正在打开 Vivic Space…」 | 目前要改代码：`space-web/apps/web/display.html:11` |
 | 语音会话里的人设名 | 目前要改代码：`plugins/voice/src/bridge.js:136`，对象是 `persona.name`，写死为 `Vivic` |
@@ -37,7 +37,7 @@
 
 ## 默认模型
 
-向导只在特定条件下写入；除了第 4 步按所选服务换主模型，已有设置一律保留（`scripts/lib/setup-steps.mjs`）。
+向导在第 4 步按所选服务切换主模型，第 8 步补默认组合，第 9 步按用户选择处理备用列表（`scripts/lib/setup-steps.mjs`）。
 
 | 配置路径 | 何时写入 | 写入的值 |
 | --- | --- | --- |
@@ -46,9 +46,17 @@
 | `agents.defaults.model.primary` | 第 8 步：当前主模型已经以 `openai/` 开头，子助手和辅助模型都还没设，且第 4 步没选「保持现在的设置」 | `openai/gpt-6.2-astra` |
 | `agents.defaults.subagents.model` | 同上 | 主模型 `openai/gpt-6.2-sol` |
 | `agents.defaults.utilityModel` | 同上 | 主模型 `openai/gpt-6-luna` |
-| 上面三项的 `fallbacks` | 第 9 步：该项是对象、已有主模型、还没有 `fallbacks` 字段 | 聊天备用按 OpenAI、Kimi、DeepSeek、xAI（`FALLBACK_MODEL_BY_PROVIDER`）：`openai/gpt-6.2-astra`、`kimi/kimi-for-coding`、`deepseek/deepseek-v4-pro`、`xai/grok-4.7`，跳过和主模型相同的那项，且只有 `openclaw models list` 里 `available === true` 的才写入。子助手和辅助模型把聊天主模型放在这些之前。已有备用列表不覆盖 |
+| 上面三项的 `fallbacks` | 第 9 步：该项是对象、已有主模型、还没有 `fallbacks` 字段 | 聊天备用按 OpenAI、Kimi、DeepSeek、xAI（`FALLBACK_MODEL_BY_PROVIDER`）：`openai/gpt-6.2-astra`、`kimi/kimi-for-coding`、`deepseek/deepseek-v4-pro`、`xai/grok-4.7`，跳过和主模型相同的那项，且只有 `openclaw models list` 里 `available === true` 的才写入。子助手和辅助模型把聊天主模型放在这些之前。选「只用会员额度」会核对主助手的账户来源和轮换顺序，过滤按量候选与已有备用。已配置的子助手、辅助、压缩摘要、决策及媒体主模型也在检查范围内。媒体工具缺少安全路由时会提示并停用，名单在主助手的 `tools.deny`。重新配置合适的媒体模型后，可从该名单移除对应工具 |
 
 想改默认组合，直接改 OpenClaw 配置里的这几项，不要改向导，除非你希望下次全新安装也变。主模型若是一个字符串而不是对象，向导不会给它补备用，避免把环境变量引用写死。
+
+附件处理使用全局的 `tools.media.models`。条目可以给多个附件类型共用。各类型的 `preferredModel` 只用于排序。清空最后一个显式条目会触发自动选择，向导会关闭仍有按量风险的类型。
+
+OpenAI 官方音频转写可用平台密钥，也可用支持转写的 ChatGPT OAuth 账户。转写条目的 `profile` 锁定账户，`preferredProfile` 只调整尝试顺序。主聊天的账户顺序只约束账户库里的候选，附件仍可能取到网关环境或提供方配置中的平台密钥。向导读不到运行中网关的环境时，也会列出无法排除按量密钥的附件路由。图片按具体模型支持的接口核对，通用音视频还会检查提供方密钥和环境密钥轮换。保存后，向导重新读取附件配置和凭据来源。
+
+决策槽位 `decisionModel` 接受空字符串表示停用；此版本的 OpenAI 决策接口要求平台密钥。
+
+OpenClaw 2026.11.10 把 `imageModel` 和 `pdfModel` 放在 `agents.defaults`，在 `agents.entries.<id>` 写这两个键会被配置校验拒绝。向导也检查运行版本实际返回的助手专属媒体槽位。
 
 语音对话用的模型不是上面这项。它在 Vivic Live：`LIVE_LLM_MODEL`，不设且基址是 DeepSeek 时用 `deepseek-flash`（`services/vivic-live/src/config.ts:93`）。思考开关在 `LIVE_LLM_EXTRA_BODY`，DeepSeek 默认关掉。
 
