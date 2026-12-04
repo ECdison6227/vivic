@@ -831,12 +831,12 @@ test('silent cue-only response emits standalone response.cue without audio; cues
   h.send({ action: 'playback.completed', ...done.data });
 });
 
-test('mid-sentence cues stay in strict seq order before their own segment chunk even when TTS close frame arrives late', async t => {
+test('mid-sentence cues bind to the exact chunk containing their target audio_ms even when 400ms TTS close frame arrives late', async t => {
   let ttsCall = 0;
   const h = harness({
     llm: () => llmText('你看[cue:highlight:seg_left]左边，[cue:highlight:seg_right]再看右边。'),
   });
-  // Override fetch for TTS: segment 1 streams PCM quickly then delays its final frame 65ms; segment 2 finishes immediately.
+  // Segment 1 streams 4 chunks (400ms, target audio_ms = 160ms in chunk 2 [100..200ms]) then delays EOF 65ms; segment 2 streams 2 chunks.
   const baseFetch = globalThis.fetch;
   globalThis.fetch = (async (url: string, init: any) => {
     if (init?.method === 'HEAD' || String(url).includes('/chat/completions')) return baseFetch(url, init);
@@ -845,10 +845,10 @@ test('mid-sentence cues stay in strict seq order before their own segment chunk 
     h.ttsRequests.push(body.req_params);
     const pcm = Buffer.alloc(9600, 1).toString('base64');
     const enc = new TextEncoder();
+    const nChunks = callIdx === 1 ? 4 : 2;
     return new Response(new ReadableStream<Uint8Array>({
       async start(c) {
-        c.enqueue(enc.encode(`data: ${JSON.stringify({ code: 0, data: pcm })}\n\n`));
-        c.enqueue(enc.encode(`data: ${JSON.stringify({ code: 0, data: pcm })}\n\n`));
+        for (let i = 0; i < nChunks; i++) c.enqueue(enc.encode(`data: ${JSON.stringify({ code: 0, data: pcm })}\n\n`));
         if (callIdx === 1) await sleep(65);
         c.enqueue(enc.encode(`data: ${JSON.stringify({ code: 20000000 })}\n\n`));
         c.close();
@@ -860,11 +860,20 @@ test('mid-sentence cues stay in strict seq order before their own segment chunk 
   h.asr.say('左右两边怎么比', true);
   const [done] = await h.waitFor('response.audio.done');
   const cues = h.find('response.cue').map(e => e.data);
-  assert.deepEqual(cues.map(c => ({ seq: c.seq, cue: c.cue, chunk_id: c.chunk_id })), [
-    { seq: 1, cue: 'highlight:seg_left', chunk_id: `${done.data.run_id}_c2` },
-    { seq: 2, cue: 'highlight:seg_right', chunk_id: `${done.data.run_id}_c3` },
+  assert.deepEqual(cues.map(c => ({ seq: c.seq, cue: c.cue, audio_ms: c.audio_ms, chunk_id: c.chunk_id })), [
+    { seq: 1, cue: 'highlight:seg_left', audio_ms: 160, chunk_id: `${done.data.run_id}_c2` },
+    { seq: 2, cue: 'highlight:seg_right', audio_ms: 400, chunk_id: `${done.data.run_id}_c5` },
   ]);
+  const contexts = h.find('response.audio.context').map(e => e.data);
+  let startMs = 0;
+  const ranges = new Map<string, [number, number]>();
+  for (const ctx of contexts) {
+    ranges.set(ctx.chunk_id, [startMs, startMs + ctx.duration_ms]);
+    startMs += ctx.duration_ms;
+  }
   for (const c of cues) {
+    const [lo, hi] = ranges.get(c.chunk_id)!;
+    assert.ok(c.audio_ms >= lo && c.audio_ms <= hi, `cue seq=${c.seq} audio_ms=${c.audio_ms} must fall within ${c.chunk_id} [${lo}, ${hi}]`);
     const mIdx = h.events.findIndex(e => e.action === 'response.cue' && e.data.seq === c.seq);
     const cIdx = h.events.findIndex(e => e.action === 'response.audio.context' && e.data.chunk_id === c.chunk_id);
     assert.ok(mIdx >= 0 && mIdx < cIdx, `cue seq=${c.seq} must precede its own audio.context ${c.chunk_id}`);

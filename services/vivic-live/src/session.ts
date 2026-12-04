@@ -1047,18 +1047,15 @@ export class RealtimeSession {
     }
   }
 
-  /** Hold a segment's last currently-queued chunk until synthesis finishes if mid/end cues still belong to this segment. */
+  /** Hold chunks whose cue placement depends on final segment duration until synthesis of `seg` finishes. */
   private shouldHoldChunkForMarks(run: Run, q: QueuedChunk, hasLaterSegChunk: boolean): boolean {
-    const { seg, segOffsetMs, ms } = q;
-    if (!run.cuesEnabled || seg.done || hasLaterSegChunk || !seg.marks.length) return false;
+    const { seg } = q;
+    if (!run.cuesEnabled || seg.done || !seg.marks.length) return false;
     const len = seg.text.length;
-    const estDur = this.segmentMs(seg);
-    const chunkEnd = segOffsetMs + ms;
     return seg.marks.some(m => {
       if (m.emitted || m.at <= 0) return false;
-      if (m.at >= len) return true;
-      const targetSegMs = len > 0 ? estDur * (m.at / len) : 0;
-      return targetSegMs > chunkEnd + 1e-6;
+      if (m.at < len) return true;
+      return !hasLaterSegChunk;
     });
   }
 
