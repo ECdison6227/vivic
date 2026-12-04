@@ -8,7 +8,7 @@
 
 ## 一览
 
-- **做什么**：接收客户端的语音流，识别、判断要不要打断、调对话模型、合成语音回传；带工具调用、后台委派（`src/sandbox/agent.ts`：查网页、读附件、整理成文件）、长期记忆和按密钥计量。官网首页的语音体验也走它。
+- **做什么**：接收客户端的语音流，识别、判断要不要打断、调对话模型、合成语音回传；带工具调用、后台委派（`src/sandbox/agent.ts`：查网页、读附件、整理成文件）、按句板书标记同步（默认识别句中 `[cue:...]` 并在对应音频块前推送 `response.cue`，`session.update` 传 `cues: true` 时额外注入标记规则并兼容 `{{...}}`）、自定义角色名（`persona.name`）、长期记忆和按密钥计量。官网首页的语音体验也走它。
 - **入口**：`src/server.ts`（HTTP 和 WebSocket）→ `src/session.ts`（一次通话的状态机：协议事件、打断、工具与委派）。配置 `src/config.ts`，打断判断 `src/turn.ts`，数据（密钥、用量、记忆、文件，SQLite）`src/store.ts`，官网体验限额 `src/trial.ts`。
 - **对外接口**（鉴权都是 `Authorization: Bearer <密钥>`，浏览器可用 WebSocket 子协议 `["realtime", "bearer.<密钥>"]`；每把密钥是一个独立租户）：
   - `WSS /v1/realtime?model=…&user=…`：实时语音，协议见 `docs/reference/moss-live-realtime-api.txt`

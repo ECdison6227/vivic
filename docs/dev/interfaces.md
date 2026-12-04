@@ -283,7 +283,7 @@ openclaw migrate apply vivicloud --yes
 | action | 作用 |
 | --- | --- |
 | `attach_session` | 进入会话。`delegation.type` 为 `none`、`server` 或 `client`。体验会话忽略委派和文件 |
-| `session.update` | 人设、指令、工具。过长指令会失败。`session.cards` 控制内置推卡工具 `show_card`。服务端初始为开启，省略则保留当前设置。OpenClaw 语音插件默认显式传 `false`，配置 `cards: true` 时传 `true` |
+| `session.update` | 人设、指令、工具。`persona.name` 会同步更新换声提示词中的自称（不写死 `Vivic`）。过长指令会失败。`session.cards` 控制内置推卡工具 `show_card`。服务端初始为开启，省略则保留当前设置。OpenClaw 语音插件默认显式传 `false`，配置 `cards: true` 时传 `true`。句中 `[cue:...]` 板书标记默认自动剥离并推送；可选布尔值 `session.cues`（别名 `session.marks`）显式传 `true` 时额外在系统提示词注入标记写法并兼容 `{{...}}`，传 `false` 关闭标记提取，显式传参后 `session.updated` 回传 `cues` 与 `marks` |
 | `change_voice` | `voice_name` 为合成音色标识，最长 128。插件在握手时使用网关配置的 `speaker` 设置音色 |
 | `media.mode` | `binary_protocol: "tagged-v1"` 时，二进制帧第一字节为 0 才当作音频。视频帧被丢掉 |
 | `media.configure` | 输出采样率只允许 48000、24000、16000 |
@@ -301,9 +301,11 @@ openclaw migrate apply vivicloud --yes
 
 二进制帧是 16 kHz、16 位、小端、单声道 PCM。默认下行 48 kHz PCM。
 
-服务发出的主要动作：`session_attached`、`session.updated`、`voice_changed`、`media.configured`、`media.output.configured`、`client_context.updated`、`input.speech.started`、`input.speech.stopped`、`input.transcript.updated`、`input.transcript.done`、`output.transcript.updated`、`output.transcript.done`、`response.audio.started`、`response.audio.context`、`response.audio.done`、`response.audio.stop`、`response.card`、`response.interrupted`、`response.ended`、`response.function_call_arguments.done`、`response.done`、`session.delegation.*`、`session.files.attached`、`conversation.item.created`、`pong`、`error`。字段以 `session.ts` 里对应的 `emit` 为准。MOSS 原文里有、这里没列出的动作，服务会回 `unsupported_action`。
+服务发出的主要动作：`session_attached`、`session.updated`、`voice_changed`、`media.configured`、`media.output.configured`、`client_context.updated`、`input.speech.started`、`input.speech.stopped`、`input.transcript.updated`、`input.transcript.done`、`output.transcript.updated`、`output.transcript.done`、`response.audio.started`、`response.audio.context`、`response.audio.done`、`response.audio.stop`、`response.card`、`response.cue`、`response.cue.cut`、`response.interrupted`、`response.ended`、`response.function_call_arguments.done`、`response.done`、`session.delegation.*`、`session.files.attached`、`conversation.item.created`、`pong`、`error`。字段以 `session.ts` 里对应的 `emit` 为准。MOSS 原文里有、这里没列出的动作，服务会回 `unsupported_action`。
 
 `response.card` 的 `data` 含 `run_id`、`turn_id`、`card_id` 和 `card`。前两个编号与本轮语音一致，`card_id` 标识这张卡片。客户端可立即展示，无需发送 `response.create`。`card` 含最长 40 字的 `title`、可选图标名 `icon` 和 1 到 4 个 `blocks`，序列化后最多 6144 字节。组件字段沿用 Vivic Space 的 `cardBlockSchema`，支持 `text`、`sentence`、`stats`、`countdown`、`progress`、`stages`、`list`、`table`、`links`。客户端必须用纯文本渲染所有文字字段（`textContent`），图标按名称查表，链接只放行 `http`/`https`。
+
+按句板书标记通道默认开启：模型在句首或句中输出的 `[cue:动作:参数]`（大小写不敏感前缀 `[cue:`，字符集 `[A-Za-z0-9_ .:=,#+@-/>]` 并自动归一全角 `，`、`：`、`→`，最长 96 字符；显式设置 `session.cues: true` 或 `session.marks: true` 时额外支持 `{{...}}`）在切句前被剥离，不会送入语音合成或出现在字幕中；对应音频块下发前推送 `response.cue`（`run_id`、`turn_id`、`seq`、`cue`、`cues`、`offset`、`char_offset`、`chunk_id`、`audio_ms`，其中 `offset`/`char_offset` 为可见纯文本 UTF-16 字符偏移）。若该轮已下发过标记且被用户打断或播报失败，紧随 `response.interrupted` 推送幂等的撤回事件 `response.cue.cut`（`run_id`、`turn_id`、`kept_seq`、`revoked`、`heard_audio_ms`、`char_offset`、`exact`，不含 `cue`/`cues` 字段）；收到客户端 `playback.stopped` 精确播放进度后会补推一次 `exact: true`，会话历史仅保留 `seq <= kept_seq` 的 `[cue:...]` 已展示标记，长期记忆与后台任务上下文自动剥离标记。
 
 ### 环境变量
 

@@ -2,18 +2,382 @@
  * Splits streaming LLM text into speakable segments. The first segment is cut
  * early (at the first comma once it has a few characters) so TTS can start
  * while the model is still writing; later segments wait for sentence ends.
+ *
+ * Inline board cues (`[cue:...]`, plus `{{...}}` when `cues`/`marks` is
+ * explicitly enabled) are lifted into Private Use Area placeholders before
+ * chunking so colons, commas, arrows or underscores inside a cue are never
+ * split across segments or read aloud by TTS.
  */
 const HARD = /[。！？!?；;\n]/;
 const SOFT = /[，,、：:]/;
+const MARK_BASE = 0xe000;
+const MARK_LIMIT = 0xf900;
+const PUA_RE = /[\uE000-\uF8FF]/g;
+const MARK_BODY_SEQ = /^[A-Za-z0-9_ .:=,#+@\-/>]+$/;
+const MARK_VALID = /^[A-Za-z][A-Za-z0-9_ .:=,#+@\-/>]{0,95}$/;
+const CANONICAL_CUE_RE = /\[cue:[A-Za-z][A-Za-z0-9_ .:=,#+@\-/>]{0,95}\]/gi;
+
+export const MAX_MARKS_PER_RUN = 128;
+const MAX_MARK_LEN = 96;
+const MAX_DISCARD_LEN = 256;
+
+export const isMarkToken = (code: number) => code >= MARK_BASE && code < MARK_LIMIT;
+const hasMarkToken = (s: string) => /[\uE000-\uF8FF]/.test(s);
+export const formatCue = (cue: string) => `[cue:${cue}]`;
+
+type ExtractorState =
+  | 'normal'
+  | 'cue_prefix'
+  | 'in_cue'
+  | 'cue_discard'
+  | 'brace_open1'
+  | 'brace_in_mark'
+  | 'brace_close1'
+  | 'brace_discard'
+  | 'brace_discard_close1'
+  | 'brace_orphan_close1';
+
+/**
+ * Streaming state machine that extracts `[cue:...]` (always) and `{{...}}`
+ * (when `allowBraces` is true) into PUA placeholder characters (`\uE000 + index`),
+ * dropping malformed fragments without swallowing surrounding speech.
+ */
+export class MarkExtractor {
+  readonly marks: string[] = [];
+  private readonly maxMarks: number;
+  private readonly allowBraces: boolean;
+  private state: ExtractorState = 'normal';
+  private prefix = '';
+  private fromCueDiscard = false;
+  private dropNextCloseBracket = false;
+  private buf = '';
+  private discarded = 0;
+
+  constructor(maxMarks = MAX_MARKS_PER_RUN, allowBraces = false) {
+    this.maxMarks = Math.max(0, maxMarks);
+    this.allowBraces = allowBraces;
+  }
+
+  push(delta: string): string {
+    let out = '';
+    for (const ch of delta) {
+      // Strip any literal PUA codepoints so placeholders stay 1-to-1 with this.marks.
+      if (ch.length === 1 && isMarkToken(ch.charCodeAt(0))) continue;
+      out += this.step(ch);
+    }
+    return out;
+  }
+
+  flush(): string {
+    let out = '';
+    if (this.state === 'cue_prefix' && !this.fromCueDiscard) out = this.prefix;
+    else if (this.state === 'brace_open1') out = '{';
+    else if (this.state === 'brace_orphan_close1') out = '}';
+    // Unclosed `in_cue` / `cue_discard` / `brace_in_mark` / `brace_discard*` at EOF are malformed: drop silently so TTS never reads them.
+    this.state = 'normal';
+    this.prefix = '';
+    this.fromCueDiscard = false;
+    this.dropNextCloseBracket = false;
+    this.buf = '';
+    this.discarded = 0;
+    return out;
+  }
+
+  private normalizeCueChar(ch: string): string {
+    if (ch === '，') return ',';
+    if (ch === '：') return ':';
+    if (ch === '→') return '->';
+    return ch;
+  }
+
+  private commitPayload(): string {
+    const payload = this.buf.trim().replace(/ +/g, ' ');
+    this.buf = '';
+    if (MARK_VALID.test(payload) && this.marks.length < this.maxMarks) {
+      const idx = this.marks.push(payload) - 1;
+      return String.fromCharCode(MARK_BASE + idx);
+    }
+    return '';
+  }
+
+  private appendCueBody(ch: string, onInvalid: (c: string) => string): string {
+    const norm = this.normalizeCueChar(ch);
+    const trimmed = this.buf.trimStart();
+    if (!trimmed) {
+      if (norm === ' ') {
+        if (this.buf.length < MAX_MARK_LEN) { this.buf += ' '; return ''; }
+        return onInvalid(ch);
+      }
+      if (/^[A-Za-z]$/.test(norm)) { this.buf += norm; return ''; }
+      return onInvalid(ch);
+    }
+    if (MARK_BODY_SEQ.test(norm) && this.buf.length + norm.length <= MAX_MARK_LEN) {
+      this.buf += norm;
+      return '';
+    }
+    return onInvalid(ch);
+  }
+
+  private step(ch: string): string {
+    switch (this.state) {
+      case 'normal':
+        if (ch === '[') {
+          this.dropNextCloseBracket = false;
+          this.fromCueDiscard = false;
+          this.prefix = '[';
+          this.state = 'cue_prefix';
+          return '';
+        }
+        if (this.dropNextCloseBracket) {
+          if (ch === ']') { this.dropNextCloseBracket = false; return ''; }
+          if (HARD.test(ch) || SOFT.test(ch) || ch === '(' || ch === '（') this.dropNextCloseBracket = false;
+        }
+        if (this.allowBraces) {
+          if (ch === '{') { this.state = 'brace_open1'; return ''; }
+          if (ch === '}') { this.state = 'brace_orphan_close1'; return ''; }
+        }
+        return ch;
+
+      case 'cue_prefix': {
+        const len = this.prefix.length;
+        const ok = (len === 1 && (ch === 'c' || ch === 'C'))
+          || (len === 2 && (ch === 'u' || ch === 'U'))
+          || (len === 3 && (ch === 'e' || ch === 'E'));
+        if (ok) {
+          this.prefix += ch;
+          return '';
+        }
+        if (len === 4 && (ch === ':' || ch === '：')) {
+          this.prefix = '';
+          this.fromCueDiscard = false;
+          this.buf = '';
+          this.state = 'in_cue';
+          return '';
+        }
+        const savedPrefix = this.prefix;
+        const wasDiscard = this.fromCueDiscard;
+        this.prefix = '';
+        this.fromCueDiscard = false;
+        if (wasDiscard) return this.enterCueDiscard(ch);
+        this.state = 'normal';
+        return savedPrefix + this.step(ch);
+      }
+
+      case 'in_cue':
+        if (ch === '[') {
+          this.buf = '';
+          this.prefix = '[';
+          this.fromCueDiscard = true;
+          this.state = 'cue_prefix';
+          return '';
+        }
+        if (ch === ']') {
+          this.state = 'normal';
+          return this.commitPayload();
+        }
+        return this.appendCueBody(ch, c => this.enterCueDiscard(c));
+
+      case 'cue_discard':
+        if (ch === '[') {
+          this.discarded = 0;
+          this.prefix = '[';
+          this.fromCueDiscard = true;
+          this.state = 'cue_prefix';
+          return '';
+        }
+        if (ch === ']') {
+          this.discarded = 0;
+          this.state = 'normal';
+          return '';
+        }
+        if (this.isDiscardableCueChar(ch) && ++this.discarded <= MAX_DISCARD_LEN) return '';
+        this.discarded = 0;
+        this.state = 'normal';
+        if (ch !== '\r' && !HARD.test(ch) && !SOFT.test(ch)) this.dropNextCloseBracket = true;
+        return this.step(ch);
+
+      case 'brace_orphan_close1':
+        this.state = 'normal';
+        if (ch === '}') return '';
+        return '}' + this.step(ch);
+
+      case 'brace_open1':
+        if (ch === '{') { this.state = 'brace_in_mark'; this.buf = ''; return ''; }
+        this.state = 'normal';
+        return '{' + this.step(ch);
+
+      case 'brace_in_mark':
+        if (ch === '{') {
+          if (!this.buf) return '';
+          this.buf = '';
+          this.state = 'brace_open1';
+          return '';
+        }
+        if (ch === '[') {
+          this.buf = '';
+          this.prefix = '[';
+          this.fromCueDiscard = false;
+          this.state = 'cue_prefix';
+          return '';
+        }
+        if (ch === '}') { this.state = 'brace_close1'; return ''; }
+        return this.appendCueBody(ch, c => this.enterBraceDiscard(c));
+
+      case 'brace_close1':
+        if (ch === '}') {
+          this.state = 'normal';
+          return this.commitPayload();
+        }
+        this.buf = '';
+        return this.enterBraceDiscard(ch);
+
+      case 'brace_discard':
+        if (ch === '{') { this.state = 'brace_open1'; this.discarded = 0; return ''; }
+        if (ch === '}') { this.state = 'brace_discard_close1'; return ''; }
+        if (this.isDiscardableBraceChar(ch) && ++this.discarded <= MAX_DISCARD_LEN) return '';
+        this.state = 'normal';
+        this.discarded = 0;
+        return this.step(ch);
+
+      case 'brace_discard_close1':
+        this.discarded = 0;
+        if (ch === '}') { this.state = 'normal'; return ''; }
+        this.state = 'brace_discard';
+        return this.step(ch);
+    }
+  }
+
+  private enterCueDiscard(ch: string): string {
+    this.buf = '';
+    this.discarded = 0;
+    if (ch === '[') {
+      this.prefix = '[';
+      this.fromCueDiscard = true;
+      this.state = 'cue_prefix';
+      return '';
+    }
+    if (ch === ']') {
+      this.state = 'normal';
+      return '';
+    }
+    if (this.isDiscardableCueChar(ch)) {
+      this.state = 'cue_discard';
+      this.discarded = 1;
+      return '';
+    }
+    this.state = 'normal';
+    if (ch !== '\r' && !HARD.test(ch) && !SOFT.test(ch)) this.dropNextCloseBracket = true;
+    return this.step(ch);
+  }
+
+  private enterBraceDiscard(ch: string): string {
+    this.buf = '';
+    this.discarded = 0;
+    if (this.isDiscardableBraceChar(ch)) {
+      this.state = 'brace_discard';
+      this.discarded = 1;
+      return '';
+    }
+    this.state = 'normal';
+    return this.step(ch);
+  }
+
+  private isDiscardableCueChar(ch: string) {
+    if (ch === '，' || ch === '：' || ch === '→') return true;
+    if (ch.length !== 1) return false;
+    const c = ch.charCodeAt(0);
+    return c >= 0x20 && c <= 0x7e && ch !== '[' && ch !== ']';
+  }
+
+  private isDiscardableBraceChar(ch: string) {
+    if (ch === '，' || ch === '：' || ch === '→') return true;
+    if (ch.length !== 1) return false;
+    const c = ch.charCodeAt(0);
+    return c >= 0x20 && c <= 0x7e && ch !== '{' && ch !== '}';
+  }
+}
+
+export function stripMarkTokens(text: string): string {
+  return text.replace(PUA_RE, '').replace(/ {2,}/g, ' ').trim();
+}
+
+export function unmaskMarks(masked: string, marks: readonly string[]): string {
+  let out = '';
+  for (const ch of masked) {
+    const code = ch.charCodeAt(0);
+    if (ch.length === 1 && isMarkToken(code)) {
+      const m = marks[code - MARK_BASE];
+      if (m) out += formatCue(m);
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+/** Inspect visible leading text while holding any still-open `[cue:...` / `{{...` prefix. */
+export function peekVisibleHead(text: string, allowBraces = false): { head: string; marks: string[] } {
+  const ext = new MarkExtractor(MAX_MARKS_PER_RUN, allowBraces);
+  const head = ext.push(text).replace(PUA_RE, '').trimStart();
+  return { head, marks: ext.marks };
+}
+
+/** Strip inline `[cue:...]` (and `{{...}}` when `allowBraces` is true), including malformed fragments, from a string. */
+export function stripMarks(text: string, allowBraces = false): string {
+  const ext = new MarkExtractor(MAX_MARKS_PER_RUN, allowBraces);
+  return stripMarkTokens(ext.push(text) + ext.flush());
+}
+
+export function hasMarkTokens(text: string): boolean {
+  return hasMarkToken(text);
+}
+
+/** Remove canonical `[cue:...]` markers stored in conversation history. */
+export function stripCanonicalMarks(text: string): string {
+  return text.replace(CANONICAL_CUE_RE, '').replace(/ {2,}/g, ' ').trim();
+}
+
+/** Extract pure speakable text and UTF-16 `.length`-aligned marks from a cleaned chunker piece. */
+export function unpackMarkedSegment(piece: string, marks: readonly string[], carry: string[]) {
+  const segMarks: { mark: string; at: number }[] = carry.map(mark => ({ mark, at: 0 }));
+  carry.length = 0;
+  let out = '';
+  for (const ch of piece) {
+    const code = ch.charCodeAt(0);
+    if (ch.length === 1 && isMarkToken(code)) {
+      const m = marks[code - MARK_BASE];
+      if (m) segMarks.push({ mark: m, at: out.length });
+      continue;
+    }
+    if (ch === ' ') {
+      if (!out.length || out.endsWith(' ')) continue;
+      out += ' ';
+    } else {
+      out += ch;
+    }
+  }
+  if (out.endsWith(' ')) {
+    out = out.slice(0, -1);
+    for (const m of segMarks) if (m.at > out.length) m.at = out.length;
+  }
+  return { text: out, marks: segMarks };
+}
 
 export class SentenceChunker {
   private buffer = '';
   private emitted = 0;
+  private sawMark = false;
   private readonly firstMin: number;
   private readonly softMax: number;
-  constructor(firstMin = 4, softMax = 40) { this.firstMin = firstMin; this.softMax = softMax; }
+  private readonly cues: boolean;
+  constructor(firstMin = 4, softMax = 40, cues = false) {
+    this.firstMin = firstMin;
+    this.softMax = softMax;
+    this.cues = cues;
+  }
 
   push(delta: string): string[] {
+    if (!this.sawMark && hasMarkToken(delta)) this.sawMark = true;
     this.buffer += delta;
     const out: string[] = [];
     for (;;) {
@@ -34,6 +398,7 @@ export class SentenceChunker {
 
   private findCut() {
     const b = this.buffer;
+    const activeMarks = this.cues || this.sawMark || hasMarkToken(b);
     for (let i = 0; i < b.length; i++) {
       const ch = b[i];
       if (HARD.test(ch)) {
@@ -41,8 +406,8 @@ export class SentenceChunker {
         return i;
       }
       if (SOFT.test(ch)) {
+        const after = b.slice(i + 1);
         if (i > 0 && /\d/.test(b[i - 1])) {
-          const after = b.slice(i + 1);
           if (ch === ',' && (after.length === 0 || /\d/.test(after[0]))) continue;
           if (ch === '，') {
             if (/^\d{0,3}$/.test(after) || /^\d{3}(?!\d)/.test(after)) continue;
@@ -50,11 +415,26 @@ export class SentenceChunker {
           }
           if ((ch === ':' || ch === '：') && (/^\d{0,2}$/.test(after) || /^\d{2}(?!\d)/.test(after))) continue;
         }
-        const len = clean(b.slice(0, i)).length;
+        if (activeMarks && (ch === ':' || ch === '：') && i > 0 && /[A-Za-z0-9]/.test(b[i - 1]) && (after.length === 0 || /^[A-Za-z0-9]/.test(after))) {
+          continue; // keep ratios like 2:3 or BD:DC intact in tutoring speech
+        }
+        const cleanedBefore = clean(b.slice(0, i));
+        const len = activeMarks ? [...stripMarkTokens(cleanedBefore)].length : cleanedBefore.length;
         if ((this.emitted === 0 && len >= this.firstMin) || len >= this.softMax) return i;
+        if (activeMarks && len >= 2 && (hasMarkToken(b.slice(0, i)) || this.nextClauseHasMark(b.slice(i + 1)))) return i;
       }
     }
     return -1;
+  }
+
+  private nextClauseHasMark(after: string) {
+    for (let j = 0; j < after.length; j++) {
+      const code = after.charCodeAt(j);
+      if (isMarkToken(code)) return true;
+      const ch = after[j];
+      if ((HARD.test(ch) && ch !== '.') || SOFT.test(ch)) return false;
+    }
+    return false;
   }
 }
 
