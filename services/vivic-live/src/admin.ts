@@ -60,11 +60,18 @@ if (group === 'keys' && cmd === 'create' && arg) {
   console.table(store.listKeys());
 } else if (group === 'keys' && cmd === 'disable' && arg) {
   console.log(store.disableKey(arg) ? 'disabled' : 'not found');
+} else if (group === 'trials') {
+  const { InstallTrials } = await import('./installTrial.ts');
+  const trials = new InstallTrials(store.db);
+  if (cmd === 'list' && !arg) console.table(trials.list());
+  else if (cmd === 'stats' && !arg) console.table(trials.stats());
+  else if (cmd === 'disable' && arg && !extra.length) console.log(trials.disable(arg) ? 'disabled' : 'not found');
+  else { console.error('trials list | stats | disable <id>'); process.exitCode = 1; }
 } else if (group === 'usage') {
   console.table(store.usageSummary(cmd));
 } else if (group === 'legacy') {
   try { legacyCommand(); }
   catch (err) { console.error((err as Error).message); process.exitCode = 1; }
 } else {
-  console.log('usage: node src/admin.ts keys create <name> | keys list | keys disable <tenant_id> | usage [tenant_id] | legacy <command>');
+  console.log('usage: node src/admin.ts keys create <name> | keys list | keys disable <tenant_id> | trials list | trials stats | trials disable <id> | usage [tenant_id] | legacy <command>');
 }

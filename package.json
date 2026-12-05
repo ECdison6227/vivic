@@ -11,6 +11,7 @@
   },
   "scripts": {
     "setup": "node scripts/setup.mjs",
+    "voice-key": "node scripts/setup.mjs --voice-key",
     "pair": "node scripts/pair.mjs",
     "test": "node scripts/check-licensed-assets.mjs && npm run test:display && node scripts/check-display-dist.mjs && node --test test/setup.test.mjs && npm test --workspaces --if-present",
     "test:display": "cd space-web && pnpm run typecheck && pnpm --dir apps/web test && pnpm --dir apps/web build:display"

@@ -1,3 +1,4 @@
+import { isInstallTrialEndpoint, isLoopbackSocket } from './trial-endpoint.js';
 import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'openclaw/plugin-sdk/websocket-runtime';
 import {
@@ -7,9 +8,39 @@ import {
 import { VivicOutput } from './output.js';
 import { VivicTools } from './tools.js';
 
+export const VOICE_URL_CONFLICT_MESSAGE = '语音密钥与语音服务地址配置不一致，请运行 npm run voice-key 或统一语音地址设置。';
+
 const FRAME_BYTES = 640; // 20 ms of mono 16 kHz PCM16
 const connectionError = () => new Error('语音服务连接失败');
 const nonEmptyString = value => typeof value === 'string' && value.trim().length > 0;
+
+const exhausted = '免费语音已用完。在电脑重跑安装填密钥，或去 vivic.edsionc.top 开通。';
+const invalid = '语音试用凭证已失效。在电脑重跑安装填密钥，或去 vivic.edsionc.top 开通。';
+const trialMessages = [
+  ['trial_exhausted', exhausted],
+  ['trial_expired', '免费语音已过期。在电脑重跑安装填密钥，或去 vivic.edsionc.top 开通。'],
+  ['trial_invalid', invalid],
+  ['trial_site_exhausted', '今天免费试用名额已满，明天再试，或在电脑填密钥。'],
+];
+const rejectionMessages = new Map([...trialMessages,
+  ['trial_concurrent_limit', '另一台设备正在语音通话，挂断后再拨。'],
+  ['trial_busy', '现在试用的人较多，稍后再拨。'],
+  ['trial_rate_limited', '现在试用的人较多，稍后再拨。'],
+]);
+const closingMessages = new Map([...trialMessages,
+  ['trial_session_limit', '试用单次最长 5 分钟，已挂断。重新拨打可继续用。'],
+  ['trial_limit', '本次语音体验时长已到。'],
+  ['max_duration', '单次语音通话已达 1 小时上限。'],
+]);
+
+function rejectionMessage(res, trial) {
+  const code = String(res.headers?.['x-vivic-error-code'] ?? '').trim();
+  if (rejectionMessages.has(code)) return rejectionMessages.get(code);
+  if (res.statusCode === 402) return trial ? exhausted : '语音服务额度不足';
+  if (res.statusCode === 429) return '语音服务请求过于频繁';
+  if (res.statusCode === 401 && trial) return invalid;
+  return '语音服务拒绝了连接';
+}
 
 // The voice service sends snapshots; the SDK sends partial deltas and replaces them with
 // the full final transcript. A non-prefix rewrite must wait for that final.
@@ -50,9 +81,17 @@ export class VivicVoiceBridge {
     if (this.connection) return this.connection.promise;
     this.connection = Promise.withResolvers();
     this.state = 'attaching';
+    if (this.config.urlConflict) {
+      this.finish(new Error(VOICE_URL_CONFLICT_MESSAGE));
+      return this.connection.promise;
+    }
     try {
-      const url = new URL(this.config.url);
-      if (url.protocol !== 'wss:' && !(url.protocol === 'ws:' && ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname))) {
+      const url = URL.parse(this.config.url);
+      if (this.config.apiKey?.startsWith('vt_') && !isInstallTrialEndpoint(url)) {
+        this.finish(new Error('免费语音试用只能连接官方语音服务'));
+        return this.connection.promise;
+      }
+      if (url?.protocol !== 'wss:' && !isLoopbackSocket(url)) {
         throw new Error('语音服务地址必须使用加密连接，本机回环地址除外');
       }
       url.searchParams.set('model', this.config.model);
@@ -76,9 +115,7 @@ export class VivicVoiceBridge {
         }
       });
       socket.on('unexpected-response', (req, res) => {
-        const status = res.statusCode;
-        this.finish(new Error(status === 402 ? '语音服务额度不足' :
-          status === 429 ? '语音服务请求过于频繁' : '语音服务拒绝了连接'));
+        this.finish(new Error(rejectionMessage(res, this.config.apiKey?.startsWith('vt_'))));
         res.destroy();
         req.destroy();
       });
@@ -125,6 +162,10 @@ export class VivicVoiceBridge {
   }
 
   receive({ action, data = {} }) {
+    if (action === 'session.closing') {
+      this.finish(new Error(closingMessages.get(data?.code) ?? '语音服务已结束通话'));
+      return;
+    }
     if (action === 'error' || (action === 'session.updated' && data?.error)) {
       const code = data?.error?.code ?? data?.code ?? '';
       if (action === 'error' && this.awaitingSpeakerChange && code === 'invalid_public_request') {

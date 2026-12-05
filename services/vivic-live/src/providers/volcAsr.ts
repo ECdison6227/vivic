@@ -151,6 +151,7 @@ export class VolcStreamingAsr extends EventEmitter {
     this.pendingBytes = 0;
     this.audioMs += audio.length / 32;
     this.ws.send(frame(MSG_AUDIO, last ? 0b0010 : 0, 0, audio));
+    this.emit('meter');
   }
 
   finish() { this.flush(true); }

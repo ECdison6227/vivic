@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import '../scripts/local-sdk.mjs';
 const { default: plugin } = await import('../index.js');
+const { VivicVoiceBridge } = await import('../src/bridge.js');
 const { createRealtimeVoiceBridgeSession, REALTIME_VOICE_AGENT_CONSULT_TOOL: consult } =
   await import('openclaw/plugin-sdk/realtime-voice');
 const { REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ: pcm, REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ: ulaw } =
@@ -30,6 +31,16 @@ class FakeSocket extends EventEmitter {
   terminate() { this.terminated = true; this.emit('close', 1006); }
 }
 
+for (const name of ['VIVIC_VOICE_KEY', 'VIVIC_VOICE_URL']) {
+  const previous = process.env[name];
+  delete process.env[name];
+  test.after(() => { if (previous !== undefined) process.env[name] = previous; });
+}
+test.afterEach(() => {
+  delete process.env.VIVIC_VOICE_KEY;
+  delete process.env.VIVIC_VOICE_URL;
+});
+
 const config = provider.resolveConfig({ rawConfig: { apiKey: 'fixture-key' } });
 
 function fixture(t, extra = {}) {
@@ -55,21 +66,13 @@ function fixture(t, extra = {}) {
   return { bridge, socket, connecting, observed, ready };
 }
 
-test('清单、SDK 注册和 Talk 密钥优先级一致', t => {
+test('清单、SDK 注册和 Talk 密钥优先级一致', () => {
   const manifest = JSON.parse(readFileSync(new URL('../openclaw.plugin.json', import.meta.url)));
   assert.equal(plugin.id, 'vivic-voice');
   assert.deepEqual(manifest.contracts.realtimeVoiceProviders, [provider.id]);
   assert.equal(provider.id, 'vivic');
   assert.equal(provider.label, 'Vivic 语音');
   assert.deepEqual(provider.capabilities.transports, ['gateway-relay']);
-  const original = process.env.VIVIC_VOICE_KEY;
-  const originalUrl = process.env.VIVIC_VOICE_URL;
-  t.after(() => {
-    if (original === undefined) delete process.env.VIVIC_VOICE_KEY; else process.env.VIVIC_VOICE_KEY = original;
-    if (originalUrl === undefined) delete process.env.VIVIC_VOICE_URL; else process.env.VIVIC_VOICE_URL = originalUrl;
-  });
-  delete process.env.VIVIC_VOICE_KEY;
-  delete process.env.VIVIC_VOICE_URL;
   const defaults = provider.resolveConfig({ rawConfig: {} });
   assert.equal(defaults.model, 'duplex-live-1');
   assert.equal(defaults.url, 'wss://edsionc.top/duplex/v1/realtime');
@@ -81,11 +84,117 @@ test('清单、SDK 注册和 Talk 密钥优先级一致', t => {
   const resolved = provider.resolveConfig({ cfg, rawConfig: { model: 'talk-model', apiKey: 'talk' } });
   assert.deepEqual(resolved, { model: 'talk-model', voice: '轻声', speaker: undefined, url: defaults.url, apiKey: 'talk', cards: false });
   assert.equal(provider.isConfigured({ providerConfig: {} }), false);
-  assert.throws(() => provider.createBridge({ providerConfig: {} }), /密钥/);
+  assert.throws(() => provider.createBridge({ providerConfig: {} }), { message: '还没开通语音。在电脑重跑安装命令，可领免费试用或填密钥。' });
   process.env.VIVIC_VOICE_KEY = '  environment  ';
   process.env.VIVIC_VOICE_URL = '  wss://custom.example/realtime  ';
   assert.equal(provider.resolveConfig({ rawConfig: {} }).apiKey, 'environment');
   assert.equal(provider.resolveConfig({ rawConfig: {} }).url, 'wss://custom.example/realtime');
+});
+
+test('拨号优先使用正式密钥，同类按 Talk、插件、网关环境顺序选择', async t => {
+  process.env.VIVIC_VOICE_URL = 'wss://private.example/voice';
+  for (const [talk, pluginKey, env, expected] of [
+    ['vt_talk', 'vt_plugin', 'dl_env', 'dl_env'],
+    ['vt_talk', 'dl_plugin', 'dl_env', 'dl_plugin'],
+    ['dl_talk', 'dl_plugin', 'dl_env', 'dl_talk'],
+    ['vt_talk', undefined, 'dl_env', 'dl_env'],
+  ]) {
+    process.env.VIVIC_VOICE_KEY = env;
+    const cfg = { plugins: { entries: { 'vivic-voice': { config: { apiKey: pluginKey } } } } };
+    const h = fixture(t, { cfg, providerConfig: { apiKey: talk } });
+    await h.ready();
+    assert.equal(h.socket.options.headers.Authorization, 'Bearer ' + expected);
+    assert.equal(h.socket.url.origin, 'wss://private.example');
+  }
+  process.env.VIVIC_VOICE_KEY = 'vt_env';
+  const cfg = { plugins: { entries: { 'vivic-voice': { config: { apiKey: 'vt_plugin' } } } } };
+  assert.equal(provider.resolveConfig({ cfg, rawConfig: {} }).apiKey, 'vt_plugin');
+  assert.equal(provider.resolveConfig({ cfg, rawConfig: { apiKey: 'vt_talk' } }).apiKey, 'vt_talk');
+  const bridge = provider.createBridge({ cfg, providerConfig: { apiKey: 'vt_talk' } });
+  let connects = 0;
+  bridge.Socket = class { constructor() { connects++; } };
+  await assert.rejects(bridge.connect(), { message: '免费语音试用只能连接官方语音服务' });
+  assert.equal(connects, 0);
+  cfg.plugins.entries['vivic-voice'].config.url = 'wss://plugin.example/voice';
+  assert.equal(provider.resolveConfig({ cfg, rawConfig: {} }).url, 'wss://plugin.example/voice');
+  assert.equal(provider.resolveConfig({ cfg, rawConfig: { url: 'wss://talk.example' } }).url, 'wss://talk.example');
+  cfg.plugins.entries['vivic-voice'].config.apiKey = { source: 'env', provider: 'default', id: 'UNRESOLVED' };
+  assert.equal(provider.resolveConfig({ cfg, rawConfig: { apiKey: 'dl_talk' } }).apiKey, 'dl_talk');
+});
+
+const selfUrl = 'wss://self.example/v1/realtime';
+const officialUrl = 'wss://edsionc.top/duplex/v1/realtime';
+const conflictMessage = '语音密钥与语音服务地址配置不一致，请运行 npm run voice-key 或统一语音地址设置。';
+
+for (const [name, talkUrl, envKey, envUrl] of [
+  ['自建密钥与 Talk 的官方地址冲突', officialUrl, 'dl_self', selfUrl],
+  ['官方密钥与 Talk 的自建地址冲突', selfUrl, 'dl_official', undefined],
+]) {
+  test(name + '时，提供方和直接拨号均在握手前报错', async () => {
+    process.env.VIVIC_VOICE_KEY = envKey;
+    if (envUrl) process.env.VIVIC_VOICE_URL = envUrl;
+    const rawConfig = { apiKey: 'vt_talk', url: talkUrl };
+    const resolved = provider.resolveConfig({ rawConfig });
+    assert.equal(resolved.urlConflict, true);
+    for (const providerConfig of [rawConfig, resolved]) {
+      assert.throws(() => provider.createBridge({ providerConfig }), { message: conflictMessage });
+    }
+
+    const errors = [];
+    let attempts = 0;
+    class CountingSocket { constructor() { attempts++; } }
+    const bridge = new VivicVoiceBridge({ onError: e => errors.push(e.message) }, resolved, CountingSocket);
+    await assert.rejects(bridge.connect(), { message: conflictMessage });
+    assert.deepEqual(errors, [conflictMessage]);
+    assert.equal(attempts, 0);
+  });
+}
+
+for (const [name, talkUrl, envKey, envUrl, expectedUrl] of [
+  ['Talk 未设置地址时采用环境变量中的自建地址', undefined, 'dl_self', selfUrl, selfUrl],
+  ['Talk 地址与正式密钥自带的官方地址一致', officialUrl, 'dl_official', officialUrl, officialUrl],
+  ['地址比较兼容空格、域名大小写与默认端口', '  wss://EDSIONC.TOP:443/duplex/v1/realtime  ', 'dl_official', 'wss://edsionc.top/duplex/v1/realtime', officialUrl],
+]) {
+  test(name + '，握手携带目标服务的正式密钥', async t => {
+    process.env.VIVIC_VOICE_KEY = envKey;
+    if (envUrl) process.env.VIVIC_VOICE_URL = envUrl;
+    const providerConfig = provider.resolveConfig({ rawConfig: { apiKey: 'vt_talk', url: talkUrl } });
+    const socket = await fixture(t, { providerConfig }).ready();
+    assert.equal(socket.url.origin + socket.url.pathname, expectedUrl);
+    assert.equal(socket.options.headers.Authorization, 'Bearer ' + envKey);
+  });
+}
+
+test('替换试用凭证时检查每个更高层的显式地址，并按正式密钥所在层的优先级继承地址', () => {
+  process.env.VIVIC_VOICE_KEY = 'dl_env';
+  process.env.VIVIC_VOICE_URL = selfUrl;
+  function resolve(talk, pluginConfig) {
+    const cfg = { plugins: { entries: { 'vivic-voice': { config: pluginConfig } } } };
+    return provider.resolveConfig({ cfg, rawConfig: talk });
+  }
+  const trial = { apiKey: 'vt_talk' };
+  assert.equal(resolve({ ...trial, url: selfUrl }, { url: officialUrl }).urlConflict, true);
+  assert.equal(resolve({ url: officialUrl }, { apiKey: 'vt_plugin' }).urlConflict, true);
+  assert.equal(resolve({ ...trial, url: 'invalid url' }, { apiKey: 'dl_plugin' }).urlConflict, true);
+  assert.equal(resolve(trial, { apiKey: 'dl_plugin', url: 'invalid url' }).urlConflict, true);
+  // The paid key has no endpoint of its own: an explicit higher URL (even the
+  // official one, possibly chosen only for the trial) must not be inherited.
+  delete process.env.VIVIC_VOICE_URL;
+  assert.equal(resolve({ ...trial, url: officialUrl }, {}).urlConflict, true);
+  assert.equal(resolve({ ...trial, url: selfUrl }, {}).urlConflict, true);
+  assert.ok(!resolve(trial, {}).urlConflict);
+  process.env.VIVIC_VOICE_URL = selfUrl;
+
+  for (const [talk, pluginUrl, expectedUrl] of [
+    [{ ...trial, url: selfUrl }, undefined, selfUrl],
+    [{ ...trial, url: officialUrl }, officialUrl, officialUrl],
+    [{ url: officialUrl }, selfUrl, officialUrl], // 首个密钥就是正式密钥，沿用原有地址顺序。
+  ]) {
+    const result = resolve(talk, { apiKey: 'dl_plugin', url: pluginUrl });
+    assert.equal(result.apiKey, 'dl_plugin');
+    assert.equal(result.url, expectedUrl);
+    assert.ok(!result.urlConflict);
+  }
 });
 
 test('握手、鉴权、配置确认和握手前音频缓冲', async t => {
@@ -519,4 +628,70 @@ test('上一轮的迟到停止事件不会清空下一轮已入队的音频', as
   observed.onMark[1][1]();
   assert.equal(socket.events.at(-1).run_id, 'new');
   assert.equal(socket.events.at(-1).action, 'playback.chunk.completed');
+});
+
+const trialEmpty = '免费语音已用完。在电脑重跑安装填密钥，或去 vivic.edsionc.top 开通。';
+const trialExpired = '免费语音已过期。在电脑重跑安装填密钥，或去 vivic.edsionc.top 开通。';
+const trialInvalid = '语音试用凭证已失效。在电脑重跑安装填密钥，或去 vivic.edsionc.top 开通。';
+const siteFull = '今天免费试用名额已满，明天再试，或在电脑填密钥。';
+
+test('拒绝握手时仅映射白名单错误码和状态，丢弃响应原文', async t => {
+  for (const [code, status, key, message] of [
+    [' trial_exhausted ', 401, 'dl_test', trialEmpty], ['trial_expired', 402, 'vt_test', trialExpired],
+    ['trial_invalid', 401, 'vt_test', trialInvalid],
+    ['trial_concurrent_limit', 429, 'vt_test', '另一台设备正在语音通话，挂断后再拨。'],
+    ['trial_site_exhausted', 429, 'vt_test', siteFull],
+    ['trial_busy', 429, 'vt_test', '现在试用的人较多，稍后再拨。'],
+    ['trial_rate_limited', 429, 'vt_test', '现在试用的人较多，稍后再拨。'],
+    ['private-text', 402, 'vt_test', trialEmpty], ['private-text', 402, 'dl_test', '语音服务额度不足'],
+    ['toString', 429, 'vt_test', '语音服务请求过于频繁'],
+    ['', 401, 'vt_test', trialInvalid], ['private-text', 401, 'dl_test', '语音服务拒绝了连接'],
+  ]) {
+    const h = fixture(t, { providerConfig: { ...config, apiKey: key } });
+    const res = { statusCode: status, headers: { 'x-vivic-error-code': code }, destroy() {} };
+    h.socket.emit('unexpected-response', { destroy() {} }, res);
+    await assert.rejects(h.connecting, { message });
+    assert.deepEqual(h.observed.onError.map(([e]) => e.message), [message]);
+  }
+});
+
+test('通话时限和试用熔断在正常关闭前报告一次，也支持握手期间关闭', async t => {
+  for (const [code, message] of [
+    ['trial_exhausted', trialEmpty], ['trial_expired', trialExpired], ['trial_invalid', trialInvalid],
+    ['trial_session_limit', '试用单次最长 5 分钟，已挂断。重新拨打可继续用。'],
+    ['trial_site_exhausted', siteFull], ['trial_limit', '本次语音体验时长已到。'],
+    ['max_duration', '单次语音通话已达 1 小时上限。'],
+    ['private-text', '语音服务已结束通话'],
+  ]) {
+    const h = fixture(t);
+    if (code !== 'trial_invalid') await h.ready();
+    h.socket.event('session.closing', { code, reason: 'private-text', reconnect: false });
+    h.socket.emit('close', 1000);
+    if (code === 'trial_invalid') await assert.rejects(h.connecting, { message });
+    assert.deepEqual(h.observed.onError.map(([e]) => e.message), [message]);
+    assert.deepEqual(h.observed.onClose, [['error']]);
+  }
+});
+
+test('试用凭证在创建套接字之前校验目标，仅接受官方入口，所有本机地址均拒绝试用', async t => {
+  for (const url of ['wss://custom.example', 'wss://voice.edsionc.top', 'wss://edsionc.top.example',
+    'wss://edsionc.top@private.example', 'ws://edsionc.top', 'https://localhost', 'invalid url',
+    'wss://edsionc.top:8443/duplex/v1/realtime', 'wss://edsionc.top/custom/realtime', 'wss://edsionc.top/duplex/v1/realtime/extra',
+    'wss://edsionc.top/vivic/core/v1/realtime', config.url + '?route=custom', config.url + '#other', 'ws://127.0.0.1/other',
+    'ws://127.0.0.1:18797/v1/realtime', 'wss://localhost/duplex/v1/realtime', 'wss://[::1]/duplex/v1/realtime',
+    'wss://edsionc.top./duplex/v1/realtime', 'wss://user:pw@edsionc.top/duplex/v1/realtime']) {
+    let connects = 0;
+    const errors = [];
+    const bridge = provider.createBridge({ providerConfig: { ...config, apiKey: 'vt_fixture', url }, onError: e => errors.push(e.message) });
+    bridge.Socket = class { constructor() { connects++; } };
+    await assert.rejects(bridge.connect(), { message: '免费语音试用只能连接官方语音服务' });
+    assert.equal(connects, 0, url);
+    assert.deepEqual(errors, ['免费语音试用只能连接官方语音服务']);
+  }
+  for (const [url, apiKey] of [['ws://127.0.0.1:3210/v1/realtime', 'dl_test'], ['ws://[::1]/duplex/v1/realtime', 'dl_test'],
+    ['wss://EDSIONC.TOP:443/duplex/v1/realtime', 'vt_test'], ['ws://localhost/v1/realtime', 'dl_test'], [config.url, 'vt_test'], ['wss://private.example', 'dl_test']]) {
+    const h = fixture(t, { providerConfig: { ...config, url, apiKey } });
+    await h.ready();
+    assert.equal(h.socket.options.headers.Authorization, 'Bearer ' + apiKey);
+  }
 });

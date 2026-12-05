@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { join, relative, resolve } from 'node:path';
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 
@@ -25,6 +26,8 @@ import {
   isGatewayRuntimeRunning,
   runSetup,
   runPair,
+  runVoiceKey,
+  createSecretReader,
   snapshotPreOnboardDefaults,
   stepInstallDeps,
   stepCheckVersion,
@@ -1009,6 +1012,8 @@ function modelAuthResult(args, { profiles = memberProfiles, orders = {}, sources
 
 function createConfigExec(config, { routing, models = ok('{"models":[]}'), patchResult = ok(), ignorePatch } = {}) {
   return createFakeExec((_bin, args, options) => {
+    if (_bin === 'systemctl' && args.join(' ') === '--user show-environment') return ok('');
+    if (_bin === 'launchctl' && args[0] === 'getenv') return { status: 1, stdout: '', stderr: '' };
     if (args[0] === '--input-type=module') return ok(JSON.stringify({ provider: routing?.activeVoice ?? null }));
     if (args.join(' ') === 'gateway status --no-probe --json') {
       return ok(JSON.stringify(routing?.gateway ?? { service: { loaded: false }, port: { status: 'free' } }));
@@ -3159,5 +3164,712 @@ test('setup wizard scripts only statically import node builtins and local files'
     for (const m of text.matchAll(/^\s*import\s[^;]*?from\s+['"]([^'"]+)['"]/gm)) {
       assert.ok(m[1].startsWith('node:') || m[1].startsWith('.'), `${file} 顶部静态引入了 ${m[1]}：改成用到时 await import('${m[1]}')`);
     }
+  }
+});
+
+const trialEndpoint = 'https://edsionc.top/duplex/v1/trial/install';
+const officialVoiceUrl = 'wss://edsionc.top/duplex/v1/realtime';
+const selfVoiceUrl = 'wss://self.example/v1/realtime';
+const testTrialKey = 'vt_' + 'a'.repeat(48);
+const trialExpiry = Date.UTC(2026, 11, 16, 16); // 北京时间 17 日零点
+const issuedTrial = { api_key: testTrialKey, quota_minutes: 15, expires_at: trialExpiry };
+
+function voiceSetup(t, config = {}, env = {}) {
+  const stateDir = tempState(t);
+  const { exec, calls } = createConfigExec(config);
+  const { logs, io } = createIo();
+  const requests = [];
+  const options = { exec(bin, args, opts) {
+    if (args.join(' ') === 'gateway status --json') return ok(JSON.stringify({ service: { loaded: false }, port: { status: 'free' } }));
+    return exec(bin, args, opts);
+  }, io, stateDir, homeDir: stateDir, configPath: join(stateDir, 'openclaw.json'),
+    env: { OPENCLAW_GATEWAY_TOKEN: 'existing', ...env }, preOnboardDefaults: new Set(), isTTY: true };
+  const apply = (status, data, extra = {}) => stepApplyDefaults({ ...options,
+    fetch: async (url, init) => {
+      requests.push({ url, ...init });
+      if (data instanceof Error) throw data;
+      return Response.json(data, { status });
+    }, ...extra });
+  const patches = () => calls.filter(c => c.args[1] === 'patch' && JSON.parse(c.input).talk?.realtime?.providers?.vivic?.apiKey);
+  return { options, config, requests, apply, patches, logs };
+}
+
+test('第六步领券，持久化设备编号，凭证仅经标准输入写入，再安装查询余额', async t => {
+  const h = voiceSetup(t);
+  await h.apply(200, issuedTrial);
+  const [req] = h.requests;
+  assert.equal(req.url, trialEndpoint);
+  assert.equal(req.method, 'POST');
+  assert.deepEqual(req.headers, { 'Content-Type': 'application/json' });
+  assert.ok(req.signal instanceof AbortSignal);
+  const file = join(h.options.stateDir, 'vivic-setup/voice-install-id');
+  const id = readFileSync(file, 'utf8');
+  assert.match(id, /^[0-9a-f]{32}$/);
+  assert.deepEqual(JSON.parse(req.body), { install_id: id });
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(h.patches().map(c => c.args), [['config', 'patch', '--stdin', '--dry-run'], ['config', 'patch', '--stdin']]);
+  assert.deepEqual(h.config.talk.realtime.providers.vivic, { apiKey: testTrialKey });
+  assert.ok(h.patches().every(call => !Object.hasOwn(JSON.parse(call.input).talk.realtime.providers.vivic, 'url')));
+  assert.ok(h.logs.includes('已开通免费语音试用（共 15 分钟，有效期至 2026-12-17），配对手机后就能直接语音通话。'));
+  await h.apply(200, { status: 'active', active: true, remaining_seconds: 61, expires_at: trialExpiry });
+  assert.equal(h.requests[1].method, 'GET');
+  assert.equal(h.requests[1].url, trialEndpoint + '/status');
+  assert.deepEqual(h.requests[1].headers, { Authorization: 'Bearer ' + testTrialKey });
+  assert.match(h.logs.join('\n'), /剩约 2 分钟，有效期至 2026-12-17/);
+  assert.equal(h.patches().length, 2);
+  await h.apply(0, new Error('timeout'));
+  assert.equal(h.config.talk.realtime.providers.vivic.apiKey, testTrialKey);
+  delete h.config.talk.realtime.providers.vivic.apiKey;
+  await h.apply(409, { error: { code: 'already_issued' } }, { yes: true, confirm: assert.fail });
+  assert.equal(JSON.parse(h.requests.at(-1).body).install_id, id);
+  assert.ok(!h.logs.join('\n').includes(testTrialKey));
+});
+
+test('已有语音设置、引用密钥、其他提供方及自建地址均不向官方申请', async t => {
+  for (const [config, env, extra] of [
+    [{}, { VIVIC_VOICE_KEY: 'existing' }], [{}, { VIVIC_VOICE_URL: 'wss://private.example/v1' }],
+    [{ talk: { realtime: { provider: 'other' } } }], [{}, {}, { preOnboardDefaults: new Set(['talk.realtime']) }],
+    [{ talk: { realtime: { providers: { vivic: { apiKey: 'existing' } } } } }],
+    [{ plugins: { entries: { 'vivic-voice': { config: { apiKey: { source: 'env', provider: 'default', id: 'SECRET' } } } } } }],
+    [{ talk: { realtime: { providers: { vivic: { url: 'wss://edsionc.top.invalid' } } } } }],
+    [{ plugins: { entries: { 'vivic-voice': { config: { url: 'wss://private.example' } } } } }],
+    [{}, {}, { dryRun: true }],
+  ]) {
+    const h = voiceSetup(t, config, env);
+    await h.apply(500, {}, extra);
+    assert.equal(h.requests.length, 0);
+    assert.equal(h.patches().length, 0);
+  }
+});
+
+test('脱敏配置从分文件恢复，原文缺失或是正式密钥时保留配置', async t => {
+  for (const value of [undefined, 'dl_fixture', testTrialKey]) {
+    const h = voiceSetup(t, { plugins: { entries: { 'vivic-voice': { config: { apiKey: '__OPENCLAW_REDACTED__' } } } } });
+    if (value) {
+      writeFileSync(h.options.configPath, "{ plugins: { entries: { 'vivic-voice': { config: { $include:'voice.json5' } } } } }");
+      writeFileSync(join(h.options.stateDir, 'voice.json5'), JSON.stringify({ apiKey: value }));
+    }
+    await h.apply(200, { active: true, remaining_seconds: 1, expires_at: trialExpiry });
+    assert.equal(h.requests.length, value === testTrialKey ? 1 : 0);
+    if (value === testTrialKey) assert.equal(h.requests[0].headers.Authorization, 'Bearer ' + testTrialKey);
+    assert.equal(h.patches().length, 0);
+  }
+});
+
+test('试用结束或设备已领过时可补填密钥或跳过，批量安装不提问', async t => {
+  for (const [status, body, expected] of [
+    [200, { status: 'expired', expires_at: trialExpiry }, '免费语音试用已过期（2026-12-17）'],
+    [200, { status: 'expired' }, '免费语音试用已过期。想继续用语音'],
+    [200, { status: 'exhausted' }, '免费语音试用已用完'],
+    [200, { status: 'disabled' }, '之前的免费语音试用已失效'],
+    [401, {}, '之前的免费语音试用已失效'],
+    [409, { error: { code: 'already_issued' } }, '这台电脑之前领过免费语音试用'],
+  ]) {
+    for (const answer of ['  dl_new  ', '', null]) {
+      const h = voiceSetup(t, status === 409 ? {} : { plugins: { entries: { 'vivic-voice': { config: { apiKey: testTrialKey } } } } });
+      await h.apply(status, body, { yes: answer === null, confirm(prompt) {
+        assert.equal(prompt, '请粘贴语音密钥并回车（直接回车跳过，不影响文字聊天）：');
+        assert.notEqual(answer, null);
+        return answer;
+      } });
+      assert.ok(h.logs.some(m => m.includes(expected)));
+      assert.equal(h.config.talk.realtime.providers.vivic.apiKey, answer ? 'dl_new' : undefined);
+      if (answer === '') assert.match(h.logs.join('\n'), /已跳过语音设置/);
+      assert.ok(!h.logs.join('\n').includes('dl_new'));
+    }
+  }
+});
+
+test('网络和领券限流仅影响语音试用', async t => {
+  for (const [status, body, expected] of [
+    [0, new Error('timeout'), /暂时连不上语音服务/], [503, {}, /暂时连不上语音服务/],
+    ...['busy', 'rate_limited'].map(code => [429, { error: { code } }, /过几分钟重跑安装命令即可补领/]),
+    ...['ip_quota_exhausted', 'site_quota_exhausted'].map(code => [429, { error: { code } }, /明天重跑安装命令可再领/]),
+  ]) {
+    const h = voiceSetup(t);
+    assert.equal((await h.apply(status, body)).ok, true);
+    assert.match(h.logs.join('\n'), expected);
+    assert.equal(h.patches().length, 0);
+  }
+});
+
+test('单独填密钥按网关运行方式生效，保留其他提供方', async t => {
+  for (const [status, suffix, restart, needsChoice] of [
+    [{ service: { loaded: true, command: {}, runtime: { status: 'running' } } }, '已保存并生效', true, true],
+    [{ service: { loaded: false }, rpc: { ok: true } }, '重启正在运行的 OpenClaw 网关后生效', false, true],
+    [{ service: { loaded: true, command: {}, runtime: { status: 'stopped' } } }, '启动网关后即可直接语音通话', false, false],
+  ]) {
+    const h = voiceSetup(t, restart ? {} : { talk: { realtime: { provider: 'other' } } });
+    const commands = [];
+    let prompts = 0;
+    await runVoiceKey({ ...h.options, readSecret: () => 'dl_new', confirm(prompt) {
+      prompts++;
+      assert.match(prompt, /Vivic 官方语音服务/);
+      return '1';
+    }, exec(bin, args, opts) {
+      if (args[0] !== 'gateway') return h.options.exec(bin, args, opts);
+      commands.push(args.join(' '));
+      return ok(JSON.stringify(status));
+    } });
+    assert.deepEqual(commands, ['gateway status --no-probe --json', 'gateway status --json', ...(restart ? ['gateway restart'] : [])]);
+    assert.equal(prompts, Number(needsChoice)); // 缺少运行进程的 PID 时必须确认目标。
+    const providers = { vivic: { apiKey: 'dl_new', ...(needsChoice && { url: officialVoiceUrl }) } };
+    assert.deepEqual(h.config.talk.realtime, restart ? { ...expectedTalk, providers } : { provider: 'other', providers });
+    assert.equal(h.patches().length, 2);
+    assert.match(h.logs.join('\n'), new RegExp(suffix));
+  }
+});
+
+test('单独填密钥的预览、取消和失败不泄露输入', async t => {
+  const h = voiceSetup(t);
+  assert.deepEqual(await runVoiceKey({ ...h.options, dryRun: true, exec: assert.fail }), { ok: true, dryRun: true });
+  assert.deepEqual(await runVoiceKey({ ...h.options, confirm: () => '', exec: assert.fail }), { ok: true, cancelled: true });
+  await assert.rejects(runVoiceKey({ ...h.options, isTTY: false }), e => e instanceof SetupStepError && e.format().includes('npm run voice-key'));
+  for (const key of ['private value', 'private\nvalue', 'private']) {
+    await assert.rejects(runVoiceKey({ ...h.options, confirm: () => key, exec(bin, args, opts) {
+      return args[1] === 'patch' ? { status: 1, stderr: key } : h.options.exec(bin, args, opts);
+    } }), e => e instanceof SetupStepError && !e.format().includes('private') && /空格或换行|已隐藏/.test(e.format()));
+  }
+});
+
+test('语音密钥输入只输出提示和换行，回车、中断、文件结束和输入错误均恢复终端', async () => {
+  for (const originallyRaw of [false, true]) {
+    for (const end of ['enter', 'interrupt', 'eof', 'error']) {
+      const input = new PassThrough();
+      input.isTTY = true;
+      input.isRaw = originallyRaw;
+      input.setRawMode = raw => { input.isRaw = raw; return input; };
+      input.pause();
+      const output = new PassThrough();
+      const read = createSecretReader(input, output)('密钥？');
+      assert.equal(input.isRaw, true);
+      if (end === 'enter') input.write('private-test-key\r');
+      if (end === 'interrupt') input.write('private-test-key\x03');
+      if (end === 'eof') input.end();
+      if (end === 'error') input.destroy(new Error('test input error'));
+      if (end === 'error') await assert.rejects(read, /test input error/);
+      else assert.equal(await read, end === 'enter' ? 'private-test-key' : '');
+      assert.equal(String(output.read()), '密钥？\n');
+      assert.equal(input.isRaw, originallyRaw);
+      assert.ok(input.isPaused());
+      input.destroy();
+      output.destroy();
+    }
+  }
+});
+
+test('两处手填密钥均调用专用读取器，修剪首尾空白并保留地址', async t => {
+  const h = voiceSetup(t);
+  await h.apply(409, { error: { code: 'already_issued' } }, { confirm: assert.fail, readSecret: () => '  dl_new  ' });
+  assert.deepEqual(h.config.talk.realtime.providers.vivic, { apiKey: 'dl_new' });
+  h.config.talk.realtime.providers.vivic.url = 'wss://private.example/voice';
+  await runVoiceKey({ ...h.options, confirm: assert.fail, readSecret: () => '\t dl_replaced  ' });
+  assert.deepEqual(h.config.talk.realtime.providers.vivic, { apiKey: 'dl_replaced', url: 'wss://private.example/voice' });
+  assert.ok(h.patches().every(c => !Object.hasOwn(JSON.parse(c.input).talk.realtime.providers.vivic, 'url')));
+});
+
+async function dialConfiguredVoice(config, attempts) {
+  const { vivicProvider } = await import('../plugins/voice/src/provider.js');
+  const providerConfig = vivicProvider.resolveConfig({ cfg: config, rawConfig: config.talk.realtime.providers.vivic });
+  const bridge = vivicProvider.createBridge({ cfg: config, providerConfig });
+  bridge.Socket = class extends EventEmitter {
+    constructor(url, options) {
+      super();
+      attempts.push([url.origin + url.pathname, options.headers.Authorization]);
+    }
+    send() {}
+    terminate() {}
+  };
+  try {
+    const connected = bridge.connect();
+    for (const action of ['session_attached', 'session.updated']) {
+      bridge.socket?.emit('message', Buffer.from(JSON.stringify({ action })), false);
+    }
+    await connected;
+  } finally { bridge.close(); }
+}
+
+test('手机拨号遇到地址冲突，换钥取消后仍拦截，选定自建服务后只向该地址发送密钥', async t => {
+  const env = { VIVIC_VOICE_KEY: 'dl_self', VIVIC_VOICE_URL: selfVoiceUrl };
+  for (const [name, value] of Object.entries(env)) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
+  }
+  const h = voiceSetup(t, { talk: { realtime: { providers: { vivic: { apiKey: testTrialKey, url: officialVoiceUrl } } } } });
+  const original = structuredClone(h.config);
+  const attempts = [];
+  const dial = () => dialConfiguredVoice(h.config, attempts);
+  const conflict = { message: '语音密钥与语音服务地址配置不一致，请运行 npm run voice-key 或统一语音地址设置。' };
+  await assert.rejects(dial(), conflict);
+  assert.deepEqual(attempts, []);
+  async function replaceKey(answer) {
+    let prompts = 0;
+    const result = await runVoiceKey({ ...h.options, platform: 'linux', readSecret: () => env.VIVIC_VOICE_KEY, confirm(menu) {
+      prompts++;
+      assert.ok(menu.includes('1. ' + officialVoiceUrl + '（Vivic 官方语音服务）'));
+      assert.ok(menu.includes('2. ' + selfVoiceUrl));
+      assert.ok(!menu.includes(env.VIVIC_VOICE_KEY));
+      return answer;
+    }, exec(bin, args, opts) {
+      if (bin === 'systemctl') return ok(Object.entries(env).map(([name, value]) => name + '=' + value).join('\n'));
+      return h.options.exec(bin, args, opts);
+    } });
+    assert.equal(prompts, 1);
+    return result;
+  }
+  assert.deepEqual(await replaceKey(''), { ok: true, cancelled: true });
+  assert.deepEqual(h.config, original);
+  assert.deepEqual(h.patches(), []);
+  assert.ok(h.logs.includes('已取消，原来的设置没动。'));
+  await assert.rejects(dial(), conflict);
+  assert.deepEqual(attempts, []);
+
+  assert.deepEqual(await replaceKey('2'), { ok: true });
+  const expected = { apiKey: 'dl_self', url: selfVoiceUrl };
+  assert.deepEqual(h.patches().map(c => c.args), [['config', 'patch', '--stdin', '--dry-run'], ['config', 'patch', '--stdin']]);
+  for (const patch of h.patches()) assert.deepEqual(JSON.parse(patch.input).talk.realtime.providers.vivic, expected);
+  assert.deepEqual(h.config.talk.realtime.providers.vivic, expected);
+  await dial();
+  assert.deepEqual(attempts, [[selfVoiceUrl, 'Bearer dl_self']]);
+});
+
+test('第六步发现阻止拨号的冲突后直接修复，取消保留旧试用，确认后将密钥和地址一起保存', async t => {
+  for (const answer of ['', '2']) {
+    const old = { apiKey: testTrialKey, url: officialVoiceUrl };
+    const h = voiceSetup(t, { talk: { realtime: { providers: { vivic: { ...old } } } } },
+      { VIVIC_VOICE_KEY: 'dl_self', VIVIC_VOICE_URL: selfVoiceUrl });
+    let prompts = 0;
+    await h.apply(200, { status: 'active', active: true, remaining_seconds: 900, expires_at: trialExpiry }, { readSecret: () => 'dl_self', confirm(menu) {
+      assert.ok(menu.includes('2. ' + selfVoiceUrl));
+      prompts++;
+      return answer;
+    } });
+    assert.equal(prompts, 1);
+    assert.deepEqual(h.requests, []);
+    assert.ok(h.logs.some(line => line.includes('语音密钥与语音服务地址配置不一致')));
+    assert.ok(!h.logs.some(line => line.includes('免费语音试用还能用')));
+    const expected = answer ? { apiKey: 'dl_self', url: selfVoiceUrl } : old;
+    assert.deepEqual(h.config.talk.realtime.providers.vivic, expected);
+    assert.equal(h.patches().length, answer ? 2 : 0);
+    for (const patch of h.patches()) assert.deepEqual(JSON.parse(patch.input).talk.realtime.providers.vivic, expected);
+    assert.ok(h.logs.some(line => line.includes(answer ? '已保存语音密钥' : '已跳过语音设置')));
+  }
+});
+
+test('第六步在批量安装或缺少交互终端时指出冲突和修复命令，保留配置且不查询余额', async t => {
+  for (const mode of [{ yes: true }, { isStdinTTY: false }, { isStdoutTTY: false }]) {
+    const old = { apiKey: testTrialKey, url: officialVoiceUrl };
+    const h = voiceSetup(t, { talk: { realtime: { providers: { vivic: { ...old } } } } },
+      { VIVIC_VOICE_KEY: 'dl_self', VIVIC_VOICE_URL: selfVoiceUrl });
+    await h.apply(200, { active: true, remaining_seconds: 900, expires_at: trialExpiry },
+      { ...mode, readSecret: assert.fail, confirm: assert.fail });
+    assert.deepEqual(h.requests, []);
+    assert.deepEqual(h.patches(), []);
+    assert.deepEqual(h.config.talk.realtime.providers.vivic, old);
+    assert.ok(h.logs.some(line => line.includes('配置不一致') && line.includes('cd ~/Vivic && npm run voice-key')));
+    assert.ok(!h.logs.some(line => line.includes('免费语音试用还能用')));
+  }
+});
+
+for (const source of ['网关环境变量', 'Talk']) {
+  test(`从试用改填官方密钥时，唯一自建地址来自${source}也必须选址，选择官方后只向官方握手`, async t => {
+    const env = source === '网关环境变量' ? { VIVIC_VOICE_URL: selfVoiceUrl } : {};
+    const original = source === 'Talk' ? { apiKey: testTrialKey, url: selfVoiceUrl } : { apiKey: testTrialKey };
+    const h = voiceSetup(t, { talk: { realtime: { providers: { vivic: { ...original } } } } }, env);
+    for (const answer of ['', '2']) {
+      let prompts = 0;
+      const result = await runVoiceKey({ ...h.options, readSecret: () => 'dl_official', confirm(menu) {
+        prompts++;
+        assert.ok(menu.includes('1. ' + selfVoiceUrl));
+        assert.ok(menu.includes('2. ' + officialVoiceUrl + '（Vivic 官方语音服务）'));
+        return answer;
+      } });
+      assert.equal(prompts, 1);
+      if (!answer) {
+        assert.deepEqual(result, { ok: true, cancelled: true });
+        assert.deepEqual(h.patches(), []);
+        assert.deepEqual(h.config.talk.realtime.providers.vivic, original);
+      }
+    }
+    const chosen = { apiKey: 'dl_official', url: officialVoiceUrl };
+    assert.equal(h.patches().length, 2);
+    for (const patch of h.patches()) assert.deepEqual(JSON.parse(patch.input).talk.realtime.providers.vivic, chosen);
+    assert.deepEqual(h.config.talk.realtime.providers.vivic, chosen);
+    const previous = process.env.VIVIC_VOICE_URL;
+    try {
+      if (env.VIVIC_VOICE_URL) process.env.VIVIC_VOICE_URL = env.VIVIC_VOICE_URL;
+      else delete process.env.VIVIC_VOICE_URL;
+      const attempts = [];
+      await dialConfiguredVoice(h.config, attempts);
+      assert.deepEqual(attempts, [[officialVoiceUrl, 'Bearer dl_official']]);
+    } finally {
+      if (previous === undefined) delete process.env.VIVIC_VOICE_URL;
+      else process.env.VIVIC_VOICE_URL = previous;
+    }
+  });
+}
+
+test('重填来自低优先级且缺省使用官方入口的同一把密钥时，也要解除与 Talk 自建地址的冲突', async t => {
+  const h = voiceSetup(t, { talk: { realtime: { providers: { vivic: { apiKey: testTrialKey, url: selfVoiceUrl } } } } },
+    { VIVIC_VOICE_KEY: 'dl_official' });
+  await runVoiceKey({ ...h.options, readSecret: () => 'dl_official', confirm(menu) {
+    assert.ok(menu.includes('1. ' + selfVoiceUrl));
+    assert.ok(menu.includes('2. ' + officialVoiceUrl));
+    return '2';
+  } });
+  assert.deepEqual(h.config.talk.realtime.providers.vivic, { apiKey: 'dl_official', url: officialVoiceUrl });
+});
+
+test('唯一自建地址仅在 Talk 可核实原有正式密钥和地址时免问', async t => {
+  for (const [talk, env] of [
+    [{ apiKey: 'dl_old' }, { VIVIC_VOICE_URL: selfVoiceUrl }],
+    [{ url: selfVoiceUrl }, { VIVIC_VOICE_KEY: 'dl_old' }],
+    [{ apiKey: '__OPENCLAW_REDACTED__', url: selfVoiceUrl }, {}],
+    [{ apiKey: '  ' + testTrialKey + '  ', url: selfVoiceUrl }, {}],
+  ]) {
+    const h = voiceSetup(t, { talk: { realtime: { providers: { vivic: { ...talk } } } } }, env);
+    const result = await runVoiceKey({ ...h.options, readSecret: () => 'dl_new', confirm(menu) {
+      assert.ok(menu.includes(selfVoiceUrl) && menu.includes(officialVoiceUrl));
+      return '';
+    } });
+    assert.deepEqual(result, { ok: true, cancelled: true });
+    assert.deepEqual(h.patches(), []);
+    assert.deepEqual(h.config.talk.realtime.providers.vivic, talk);
+  }
+});
+
+test('手动填写试用凭证只允许确认官方入口，取消或无效输入均保留原配置', async t => {
+  for (const answer of ['1', '', '2']) {
+    const h = voiceSetup(t, { talk: { realtime: { providers: { vivic: { url: selfVoiceUrl } } } } });
+    const run = () => runVoiceKey({ ...h.options, readSecret: () => testTrialKey, confirm(menu) {
+      assert.ok(menu.includes(officialVoiceUrl));
+      assert.ok(!menu.includes(selfVoiceUrl) && !menu.includes('手动输入'));
+      return answer;
+    } });
+    if (answer === '2') await assert.rejects(run(), e => e instanceof SetupStepError && !e.format().includes(testTrialKey));
+    else assert.deepEqual(await run(), answer ? { ok: true } : { ok: true, cancelled: true });
+    assert.deepEqual(h.config.talk.realtime.providers.vivic, answer === '1' ? { apiKey: testTrialKey, url: officialVoiceUrl } : { url: selfVoiceUrl });
+    assert.equal(h.patches().length, answer === '1' ? 2 : 0);
+  }
+  for (const key of [testTrialKey, 'dl_test']) {
+    const h = voiceSetup(t, { env: { vars: { VIVIC_VOICE_URL: 'wss://EDSIONC.TOP:443/duplex/v1/realtime' } } },
+      { VIVIC_VOICE_URL: officialVoiceUrl });
+    await runVoiceKey({ ...h.options, readSecret: () => key, confirm: assert.fail });
+    assert.deepEqual(h.config.talk.realtime.providers.vivic, { apiKey: key });
+  }
+});
+
+test('后台已有优先生效的正式密钥时拒绝写入试用凭证，原配置不动', async t => {
+  for (const [config, env] of [
+    [{}, { VIVIC_VOICE_KEY: 'dl_env', VIVIC_VOICE_URL: selfVoiceUrl }],
+    [{ env: { vars: { VIVIC_VOICE_KEY: 'dl_vars', VIVIC_VOICE_URL: selfVoiceUrl } } }, {}],
+    [{ plugins: { entries: { 'vivic-voice': { config: { apiKey: 'dl_plugin', url: selfVoiceUrl } } } } }, {}],
+    [{ talk: { realtime: { providers: { vivic: { apiKey: 'dl_talk' } } } } }, { VIVIC_VOICE_KEY: 'dl_env' }],
+  ]) {
+    const h = voiceSetup(t, structuredClone(config), env);
+    const before = structuredClone(h.config);
+    const result = await runVoiceKey({ ...h.options, readSecret: () => testTrialKey, confirm: assert.fail });
+    assert.deepEqual(result, { ok: true, cancelled: true });
+    assert.deepEqual(h.patches(), []);
+    assert.deepEqual(h.config, before);
+    assert.ok(h.logs.some(line => line.includes('正式语音密钥') && !line.includes(testTrialKey)));
+  }
+  // A talk-layer paid key is replaced by the save itself, so it does not block a trial key.
+  const h = voiceSetup(t, { talk: { realtime: { providers: { vivic: { apiKey: 'dl_talk', url: selfVoiceUrl } } } } });
+  await runVoiceKey({ ...h.options, readSecret: () => testTrialKey, confirm: () => '1' });
+  assert.deepEqual(h.config.talk.realtime.providers.vivic, { apiKey: testTrialKey, url: officialVoiceUrl });
+});
+
+test('配置来源无法核实时保留已知候选，正式密钥须选址，试用凭证须确认官方入口', async t => {
+  for (const reason of ['config', 'invalid', 'object', 'file', 'declared', 'stopped', 'process', 'manager']) {
+    for (const key of [testTrialKey, 'dl_unknown']) {
+      const h = voiceSetup(t, {}, { VIVIC_VOICE_URL: officialVoiceUrl });
+      let gateway = { service: { loaded: false }, port: { status: 'free' } };
+      if (reason === 'invalid' || reason === 'object') h.config.env = { vars: { VIVIC_VOICE_URL:
+        reason === 'invalid' ? 'ws://example.test/path' : { source: 'env', id: 'URL' } } };
+      if (reason === 'config') writeFileSync(h.options.configPath, '{ $include: "missing" }');
+      if (reason === 'file') {
+        mkdirSync(join(h.options.stateDir, '.env'));
+        const dir = join(h.options.homeDir, '.config/openclaw');
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'gateway.env'), 'VIVIC_VOICE_URL=' + selfVoiceUrl);
+      }
+      if (reason === 'declared') gateway = { service: { command: { environmentValueSources: { VIVIC_VOICE_URL: 'file' } } } };
+      if (reason === 'stopped') gateway = { service: { installed: true, runtime: { status: 'stopped' } } };
+      if (reason === 'process') gateway = { service: { command: {}, runtime: { status: 'running', pid: 2147483647 } } };
+      if (reason === 'manager') gateway = { service: { command: {}, loaded: true, runtime: { status: 'stopped' } } };
+      let prompts = 0;
+      assert.deepEqual(await runVoiceKey({ ...h.options, platform: 'linux', readSecret: () => key, confirm(menu) {
+        prompts++;
+        assert.ok(menu.includes(officialVoiceUrl));
+        assert.equal(menu.includes('手动输入其他语音服务地址'), key === 'dl_unknown');
+        if (reason === 'file' && key === 'dl_unknown') assert.ok(menu.includes(selfVoiceUrl));
+        return '';
+      }, exec(bin, args, opts) {
+        if (args[0] === 'gateway') return ok(JSON.stringify(gateway));
+        if (bin === 'systemctl' && reason === 'manager') return { status: 1 };
+        return h.options.exec(bin, args, opts);
+      } }), { ok: true, cancelled: true }, reason);
+      assert.equal(prompts, 1);
+      assert.deepEqual(h.patches(), []);
+    }
+  }
+});
+
+test('冲突时手输地址接受加密服务或本机地址，错误编号、非法地址及回车都不写配置', async t => {
+  const key = 'dl_manual';
+  for (const [selection, address, expected] of [
+    ['4', 'wss://THIRD.example:443/path', 'wss://third.example/path'],
+    ['4', 'ws://[::1]:1888/voice', 'ws://[::1]:1888/voice'], ['4', '', null],
+    ['4', 'ws://public.example/' + key], ['4', 'wss://self.example/#fragment'], [key], ['0'], ['01'],
+  ]) {
+    const h = voiceSetup(t, { env: { vars: { VIVIC_VOICE_URL: selfVoiceUrl } } }, { VIVIC_VOICE_URL: 'wss://another.example/voice' });
+    const prompts = [];
+    const run = runVoiceKey({ ...h.options, readSecret: () => key, confirm(prompt) {
+      prompts.push(prompt);
+      if (prompts.length === 1) {
+        assert.ok(prompt.includes('3. ' + officialVoiceUrl + '（Vivic 官方语音服务）'));
+        assert.ok(prompt.includes('4. 手动输入其他语音服务地址'));
+        return selection;
+      }
+      assert.equal(prompt, '请输入语音服务地址（wss:// 开头，直接回车取消）：');
+      return address;
+    } });
+    if (expected === undefined) await assert.rejects(run, e => e instanceof SetupStepError && !e.format().includes(key));
+    else if (expected === null) assert.deepEqual(await run, { ok: true, cancelled: true });
+    else {
+      assert.deepEqual(await run, { ok: true });
+      assert.deepEqual(h.config.talk.realtime.providers.vivic, { apiKey: key, url: expected });
+    }
+    assert.equal(prompts.length, selection === '4' ? 2 : 1);
+    assert.equal(h.patches().length, expected ? 2 : 0);
+  }
+});
+
+test('补填前重新读取分文件中的真实地址与网关环境，捕获查余额后才出现的冲突', async t => {
+  const h = voiceSetup(t, { talk: { realtime: { providers: { vivic: { apiKey: testTrialKey, url: '__OPENCLAW_REDACTED__' } } } } });
+  writeFileSync(h.options.configPath, '{ talk: { realtime: { providers: { vivic: { $include: "voice.json" } } } } }');
+  writeFileSync(join(h.options.stateDir, 'voice.json'), JSON.stringify({ apiKey: testTrialKey, url: officialVoiceUrl }));
+  await h.apply(200, { status: 'expired', expires_at: trialExpiry }, {
+    readSecret() {
+      writeFileSync(join(h.options.stateDir, '.env'), 'VIVIC_VOICE_URL=' + selfVoiceUrl);
+      return 'dl_self';
+    },
+    confirm(menu) {
+      assert.ok(!menu.includes('__OPENCLAW_REDACTED__'));
+      assert.ok(menu.includes('1. ' + officialVoiceUrl) && menu.includes('2. ' + selfVoiceUrl));
+      return '2';
+    },
+  });
+  assert.deepEqual(h.config.talk.realtime.providers.vivic, { apiKey: 'dl_self', url: selfVoiceUrl });
+});
+
+test('换钥预检、写入及重启报错均隐藏输入的密钥，包括子进程回显的 JSON', async t => {
+  const key = 'dl_fixture' + String.fromCharCode(92) + '"suffix';
+  for (const failure of ['dry-run', 'write', 'restart']) {
+    const h = voiceSetup(t);
+    await assert.rejects(runVoiceKey({ ...h.options, readSecret: () => key, confirm: assert.fail, exec(bin, args, opts) {
+      const command = args.join(' ');
+      if (command === 'gateway status --json') return ok(JSON.stringify({ service: { loaded: true, runtime: { status: 'running' } } }));
+      if ((failure === 'dry-run' && command === 'config patch --stdin --dry-run') ||
+          (failure === 'write' && command === 'config patch --stdin')) {
+        return { status: 1, stderr: opts.input + '\n' + key };
+      }
+      if (failure === 'restart' && command === 'gateway restart') throw new Error('failed ' + key);
+      return h.options.exec(bin, args, opts);
+    } }), error => error instanceof SetupStepError && error.format().includes('已隐藏') && !error.format().includes('dl_fixture'));
+    assert.ok(!h.logs.join('\n').includes('dl_fixture'));
+    if (failure !== 'restart') assert.deepEqual(h.config, {});
+  }
+});
+
+test('向导检查配置、状态目录环境文件、后台环境和无法读取的来源', async t => {
+  for (const env of [{ vars: { VIVIC_VOICE_URL: 'wss://private.example' } }, { VIVIC_VOICE_KEY: 'dl_private' },
+    { vars: { VIVIC_VOICE_KEY: { source: 'env', id: 'PRIVATE' } } },
+    { vars: { VIVIC_VOICE_URL: 'wss://private.example' }, VIVIC_VOICE_URL: 'wss://edsionc.top/duplex/v1/realtime' }]) {
+    const h = voiceSetup(t, { env });
+    await h.apply(200, issuedTrial);
+    assert.equal(h.requests.length, 0);
+  }
+  for (const name of ['VIVIC_VOICE_URL', 'VIVIC_VOICE_KEY']) {
+    for (const source of ['file', 'service', 'hidden']) {
+      const h = voiceSetup(t);
+      const value = name === 'VIVIC_VOICE_URL' ? 'wss://my.voice.example' : 'dl_private';
+      if (source === 'file') writeFileSync(join(h.options.stateDir, '.env'), 'export ' + name + '="' + value + '"\n');
+      const command = source === 'service' ? { environment: { [name]: value } }
+        : source === 'hidden' ? { environmentValueSources: { [name]: 'file' } } : {};
+      await h.apply(200, issuedTrial, { exec(bin, args, opts) {
+        if (args[0] === 'gateway') return ok(JSON.stringify({ service: { command } }));
+        return h.options.exec(bin, args, opts);
+      } });
+      assert.equal(h.requests.length, 0, source + name);
+    }
+  }
+  const h = voiceSetup(t);
+  writeFileSync(h.options.configPath, '{ $include: "missing-file.json5" }');
+  await h.apply(200, issuedTrial);
+  assert.equal(h.requests.length, 0);
+  const ref = { source: 'env', provider: 'default', id: 'VOICE_URL' };
+  for (const config of [{ talk: { realtime: { providers: { vivic: { url: ref } } } } },
+    { plugins: { entries: { 'vivic-voice': { config: { url: ref } } } } }]) {
+    const h = voiceSetup(t, config);
+    await h.apply(200, issuedTrial);
+    assert.equal(h.requests.length, 0);
+  }
+  const existing = voiceSetup(t, { env: { vars: { VIVIC_VOICE_KEY: '__OPENCLAW_REDACTED__' } } });
+  writeFileSync(existing.options.configPath, JSON.stringify({ env: { vars: { VIVIC_VOICE_KEY: testTrialKey } } }));
+  await existing.apply(200, { active: true, remaining_seconds: 15, expires_at: trialExpiry });
+  assert.equal(existing.requests[0].url, trialEndpoint + '/status');
+  assert.equal(existing.requests[0].headers.Authorization, 'Bearer ' + testTrialKey);
+});
+
+test('Linux 网关未运行时仍保护默认及 XDG 目录下的 gateway.env', async t => {
+  for (const customXdg of [false, true]) {
+    for (const entry of ['VIVIC_VOICE_KEY="dl_fixture"', 'VIVIC_VOICE_URL=wss://my.voice.example', null]) {
+      const h = voiceSetup(t);
+      const dir = join(h.options.homeDir, customXdg ? 'xdg' : '.config', 'openclaw');
+      mkdirSync(dir, { recursive: true });
+      if (customXdg) h.options.env.XDG_CONFIG_HOME = join(h.options.homeDir, 'xdg');
+      const file = join(dir, 'gateway.env');
+      if (entry) writeFileSync(file, entry + '\n');
+      else mkdirSync(file); // Exists but cannot be read as an environment file.
+      await h.apply(200, issuedTrial, { platform: 'linux' });
+      assert.equal(h.requests.length, 0);
+      assert.equal(h.patches().length, 0);
+      if (entry) assert.equal(readFileSync(file, 'utf8'), entry + '\n');
+    }
+  }
+});
+
+test('服务专用的状态目录、配置目录和无法核对的 systemd 环境文件均受保护', async t => {
+  for (const source of ['OPENCLAW_STATE_DIR', 'OPENCLAW_CONFIG_PATH', 'unreadable']) {
+    const h = voiceSetup(t);
+    const state = join(h.options.homeDir, 'service');
+    mkdirSync(state);
+    const cmd = source === 'unreadable' ? { stateIdentityUnverified: true }
+      : { environment: { [source]: source === 'OPENCLAW_CONFIG_PATH' ? join(state, 'openclaw.json') : state } };
+    if (source !== 'unreadable') writeFileSync(join(state, '.env'), 'VIVIC_VOICE_KEY=dl_service');
+    await h.apply(200, issuedTrial, { platform: 'linux', exec(bin, args, opts) {
+      if (args[0] === 'gateway') return ok(JSON.stringify({ service: { command: cmd, runtime: { status: 'stopped' } } }));
+      return h.options.exec(bin, args, opts);
+    } });
+    assert.equal(h.requests.length, 0);
+    assert.equal(h.patches().length, 0);
+  }
+});
+
+test('向导保留同域其他端口、路径、查询或片段；标准 443 入口可领取', async t => {
+  const endpoint = 'wss://edsionc.top/duplex/v1/realtime';
+  for (const url of ['wss://edsionc.top:8443/duplex/v1/realtime', 'wss://edsionc.top/custom/realtime',
+    endpoint + '/extra', endpoint + '?route=custom', endpoint + '#', 'ws://localhost/v1/realtime']) {
+    const h = voiceSetup(t, { talk: { realtime: { providers: { vivic: { url } } } } });
+    await h.apply(200, issuedTrial);
+    assert.equal(h.requests.length, 0, url);
+    assert.equal(h.patches().length, 0, url);
+    assert.deepEqual(h.config.talk.realtime.providers.vivic, { url });
+    const env = voiceSetup(t, {}, { VIVIC_VOICE_URL: url });
+    await env.apply(200, issuedTrial);
+    assert.equal(env.requests.length, 0, url);
+  }
+  const official = voiceSetup(t, {}, { VIVIC_VOICE_URL: 'wss://EDSIONC.TOP:443/duplex/v1/realtime' });
+  await official.apply(200, issuedTrial);
+  assert.equal(official.patches().length, 2);
+});
+
+test('launchd 未运行时检查 plist 内联环境和包装脚本实际指定的文件', async t => {
+  for (const source of ['inline', 'wrapper', 'unreadable', 'empty']) {
+    const h = voiceSetup(t);
+    const file = join(h.options.homeDir, 'service.env');
+    const definition = {
+      ProgramArguments: ['/bin/sh', '/test/service-env-wrapper.sh', file, '/test/openclaw', 'gateway'],
+      EnvironmentVariables: source === 'inline' ? { VIVIC_VOICE_URL: 'wss://private.example/voice' } : {},
+    };
+    if (source !== 'unreadable') writeFileSync(file, source === 'wrapper' ? "export VIVIC_VOICE_KEY='dl_service'" : '');
+    const plist = join(h.options.homeDir, 'test.plist');
+    writeFileSync(plist, JSON.stringify(definition));
+    await h.apply(200, issuedTrial, { platform: 'darwin', exec(bin, args, opts) {
+      if (bin === '/usr/bin/plutil') {
+        assert.deepEqual(args, ['-convert', 'json', '-o', '-', '--', plist]);
+        if (process.platform === 'darwin') return spawnSync(bin, args, { encoding: 'utf8' });
+        return ok(JSON.stringify(definition));
+      }
+      if (args[0] === 'gateway') return ok(JSON.stringify({ service: { command: { sourcePath: plist }, loaded: false } }));
+      return h.options.exec(bin, args, opts);
+    } });
+    assert.equal(h.requests.length, source === 'empty' ? 1 : 0, source);
+    assert.equal(h.patches().length, source === 'empty' ? 2 : 0, source);
+  }
+});
+
+test('网关停止时从服务管理器识别语音密钥与地址，保护现有设置', async t => {
+  const official = 'wss://edsionc.top/duplex/v1/realtime';
+  for (const [platform, name, displayed, claim, decoded] of [
+    ['linux', 'VIVIC_VOICE_KEY', 'dl_manager', false],
+    ['linux', 'VIVIC_VOICE_KEY', "'dl_manager'", false],
+    ['linux', 'VIVIC_VOICE_URL', '"wss://private.example/voice"', false],
+    ['linux', 'VIVIC_VOICE_URL', "'wss://edsionc.top:8443/duplex/v1/realtime'", false],
+    ['linux', 'VIVIC_VOICE_URL', '"' + official + '"', true],
+    ['linux', 'VIVIC_VOICE_URL', 'wss:\\/\\/edsionc.top/duplex/v1/realtime', true],
+    ['linux', 'VIVIC_VOICE_KEY', "$'dl_quoted\\tkey'", false, 'dl_quoted\tkey'],
+    ['linux', 'VIVIC_VOICE_URL', "$'wss://private.example/\\t'", false], // older systemd, no JSON
+    ['darwin', 'VIVIC_VOICE_KEY', 'dl_manager', false],
+    ['darwin', 'VIVIC_VOICE_URL', 'ws://localhost/v1/realtime', false],
+    ['darwin', 'VIVIC_VOICE_URL', official, true],
+  ]) {
+    const h = voiceSetup(t);
+    const queried = [];
+    await h.apply(200, issuedTrial, { platform, exec(bin, args, opts) {
+      if (args[0] === 'gateway') return ok(JSON.stringify({ service: { installed: true, command: {}, runtime: { status: 'stopped' } } }));
+      if (bin === 'systemctl') {
+        queried.push(bin);
+        assert.equal(opts.stdio, 'pipe');
+        if (args.join(' ') === '--user show-environment --output=json') return decoded ? ok(JSON.stringify({ [name]: decoded })) : { status: 1 };
+        assert.deepEqual(args, ['--user', 'show-environment']);
+        return ok('UNRELATED_KEY=irrelevant\n' + name + '=' + displayed + '\n');
+      }
+      if (bin === 'launchctl') {
+        assert.equal(args[0], 'getenv');
+        assert.equal(opts.stdio, 'pipe');
+        queried.push(args[1]);
+        return args[1] === name ? ok(displayed + '\n') : { status: 1, stdout: '', stderr: '' };
+      }
+      return h.options.exec(bin, args, opts);
+    } });
+    assert.ok(queried.includes(platform === 'linux' ? 'systemctl' : name));
+    assert.equal(h.requests.length, claim ? 1 : 0);
+    assert.equal(h.patches().length, claim ? 2 : 0);
+    assert.ok(!h.logs.join('\n').includes('dl_manager'));
+  }
+});
+
+test('systemd 总线不可访问时，有后台服务保留配置，新安装只写试用密钥', async t => {
+  for (const installed of [false, true]) {
+    const h = voiceSetup(t);
+    await h.apply(200, issuedTrial, { platform: 'linux', exec(bin, args, opts) {
+      if (bin === 'systemctl') return { status: 1, stdout: '', stderr: 'Failed to connect to bus' };
+      if (args[0] === 'gateway') return ok(JSON.stringify({ service: { installed, loaded: false, runtime: { status: 'stopped' } } }));
+      return h.options.exec(bin, args, opts);
+    } });
+    assert.equal(h.requests.length, installed ? 0 : 1);
+    assert.equal(h.patches().length, installed ? 0 : 2);
+    if (!installed) assert.deepEqual(h.config.talk.realtime.providers.vivic, { apiKey: testTrialKey });
+  }
+});
+
+test('服务管理器的状态目录参与检查，管理器的 HOME 不能解开服务自身隐藏的 HOME', async t => {
+  for (const hiddenHome of [false, true]) {
+    const h = voiceSetup(t);
+    const dir = join(h.options.homeDir, 'manager-state');
+    mkdirSync(dir);
+    if (!hiddenHome) writeFileSync(join(dir, '.env'), 'VIVIC_VOICE_KEY=dl_service');
+    const command = hiddenHome ? { environmentValueSources: { HOME: 'file' } } : {};
+    await h.apply(200, issuedTrial, { platform: 'linux', exec(bin, args, opts) {
+      if (bin === 'systemctl') return ok('HOME=' + h.options.homeDir + '\nOPENCLAW_STATE_DIR=' + dir);
+      if (args[0] === 'gateway') return ok(JSON.stringify({ service: { command, runtime: { status: 'stopped' } } }));
+      return h.options.exec(bin, args, opts);
+    } });
+    assert.equal(h.requests.length, 0);
+    assert.equal(h.patches().length, 0);
   }
 });

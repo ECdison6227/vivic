@@ -9,6 +9,8 @@
  * subprotocol pair ["realtime", "bearer.<key>"]. Every key is a tenant.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { BlockList, isIP } from 'node:net';
+import { InstallTrials, type InstallLease } from './installTrial.ts';
 import { readFile } from 'node:fs/promises';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { isLoopbackUrl, list, loadConfig } from './config.ts';
@@ -42,13 +44,21 @@ const allowedOrigins = new Set((process.env.LIVE_ALLOWED_ORIGINS ?? '').split(',
 const trialOrigins = new Set((process.env.TRIAL_ORIGINS || 'https://vivic.edsionc.top,https://edsionc.top,https://www.edsionc.top').split(',').map(s => s.trim()).filter(Boolean));
 for (const o of trialOrigins) allowedOrigins.add(o);
 const trials = new Trials(store.db);
+const installTrials = new InstallTrials(store.db);
+
+const loopbackAddresses = new BlockList();
+loopbackAddresses.addSubnet('127.0.0.0', 8);
+loopbackAddresses.addAddress('::1', 'ipv6');
+const localAddress = (ip: string) => loopbackAddresses.check(ip, isIP(ip) === 6 ? 'ipv6' : 'ipv4');
 
 /** Real client IP: trust X-Real-IP / X-Forwarded-For only when the request came through our own proxy (loopback). */
 function clientIp(req: IncomingMessage) {
   const remote = req.socket.remoteAddress ?? '';
-  if (/^(127\.|::1$|::ffff:127\.)/.test(remote)) {
-    const fwd = String(req.headers['x-real-ip'] ?? '') || String(req.headers['x-forwarded-for'] ?? '').split(',')[0];
-    if (fwd.trim()) return fwd.trim();
+  if (localAddress(remote)) {
+    const real = String(req.headers['x-real-ip'] ?? '').trim();
+    if (real) return isIP(real) ? real : remote;
+    const forwarded = String(req.headers['x-forwarded-for'] ?? '').split(',').map(ip => ip.trim());
+    return forwarded.findLast(ip => isIP(ip) && !localAddress(ip)) ?? remote;
   }
   return remote;
 }
@@ -92,9 +102,14 @@ function originOk(origin: string | undefined, host: string | undefined) {
   try { const u = new URL(origin); return u.host === host && (u.protocol === 'https:' || ['127.0.0.1', 'localhost'].includes(u.hostname)); } catch { return false; }
 }
 
-function tenantOf(req: IncomingMessage): Tenant | null {
+function bearer(req: IncomingMessage) {
   const protocols = String(req.headers['sec-websocket-protocol'] ?? '').split(',').map(s => s.trim());
-  const token = req.headers.authorization?.match(/^Bearer\s+(\S+)$/i)?.[1] ?? protocols.find(p => p.startsWith('bearer.'))?.slice(7);
+  return req.headers.authorization?.match(/^Bearer\s+(\S+)$/i)?.[1] ?? protocols.find(p => p.startsWith('bearer.'))?.slice(7);
+}
+
+function tenantOf(req: IncomingMessage): Tenant | null {
+  const token = bearer(req);
+  if (token?.startsWith('vt_')) return null;
   if (openDev && loopback) return { id: 'default', name: 'default' };
   return store.tenantFor(token, cfg.apiKeys);
 }
@@ -109,8 +124,36 @@ const fileView = (f: { id: string; filename: string; bytes: number; purpose: str
 
 async function readBody(req: IncomingMessage, limit: number) {
   const chunks: Buffer[] = []; let size = 0;
-  for await (const c of req) { size += (c as Buffer).length; if (size > limit) throw new Error('too_large'); chunks.push(c as Buffer); }
+  for await (const c of req.iterator({ destroyOnReturn: false })) {
+    size += c.length;
+    if (size > limit) { req.resume(); throw new Error('too_large'); }
+    chunks.push(c);
+  }
   return Buffer.concat(chunks);
+}
+
+async function installApi(req: IncomingMessage, res: ServerResponse, url: URL) {
+  if (req.headers.origin !== undefined) return apiError(res, 403, 'forbidden_origin', '不支持从网页直接领取');
+  if (req.method === 'GET' && url.pathname === '/v1/trial/install/status') {
+    const status = installTrials.status(req.headers.authorization?.match(/^Bearer\s+(\S+)$/i)?.[1]);
+    return status ? json(res, 200, status) : apiError(res, 401, 'invalid_api_key', 'API Key 无效');
+  }
+  if (req.method !== 'POST' || url.pathname !== '/v1/trial/install') return apiError(res, 405, 'method_not_allowed', '不支持的方法');
+  const ip = clientIp(req);
+  if (!installTrials.allowRequest(ip)) return apiError(res, 429, 'rate_limited', '领取请求过于频繁');
+  let body;
+  try {
+    const raw = await readBody(req, 4096);
+    body = raw.length ? JSON.parse(raw.toString()) : {};
+  } catch (err) {
+    return apiError(res, (err as Error).message === 'too_large' ? 413 : 400, 'invalid_request', '请求体须为不超过 4 KiB 的 JSON 对象');
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body) ||
+      ('install_id' in body && (typeof body.install_id !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(body.install_id)))) {
+    return apiError(res, 400, 'invalid_request', 'install_id 格式无效');
+  }
+  const result = installTrials.issue(ip, body.install_id);
+  return json(res, result.status, result.body);
 }
 
 async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
@@ -163,6 +206,7 @@ const server = createServer(async (req, res) => {
   if (!url) return res.writeHead(400).end();
   try {
     if (url.pathname === '/healthz') return json(res, 200, { ok: true, sessions: sessions.size, max: MAX_SESSIONS });
+    if (url.pathname === '/v1/trial/install' || url.pathname === '/v1/trial/install/status') return await installApi(req, res, url);
     if (url.pathname.startsWith('/v1/trial/')) return await trialApi(req, res, url);
     if (url.pathname.startsWith('/v1/')) return await api(req, res, url);
     if (url.pathname === '/' || url.pathname === '/index.html') {
@@ -185,15 +229,48 @@ const wss = new WebSocketServer({
   handleProtocols: protocols => (protocols.has('realtime') ? 'realtime' : false),
 });
 
-const reject = (socket: import('node:stream').Duplex, status: string) => socket.end(`HTTP/1.1 ${status}\r\nContent-Length: 0\r\n\r\n`);
+function reject(socket: import('node:stream').Duplex, status: string, errorCode?: string) {
+  const header = errorCode && /^[a-z0-9_]+$/.test(errorCode) ? `X-Vivic-Error-Code: ${errorCode}\r\n` : '';
+  socket.end(`HTTP/1.1 ${status}\r\n${header}Content-Length: 0\r\n\r\n`);
+}
 
 server.on('upgrade', (req, socket, head) => {
   socket.on('error', () => socket.destroy());
   const url = target(req.url);
   if (!url) return reject(socket, '400 Bad Request');
+  const token = bearer(req);
+  if (token?.startsWith('vt_') && req.headers.origin !== undefined) return reject(socket, '403 Forbidden', 'forbidden_origin');
   if (!originOk(req.headers.origin, req.headers.host)) return reject(socket, '403 Forbidden');
   if (url.pathname !== '/v1/realtime') return reject(socket, '404 Not Found');
   if (!url.searchParams.get('model')) return reject(socket, '400 Bad Request');
+  if (token?.startsWith('vt_')) {
+    const user = url.searchParams.get('user') || undefined;
+    if (user && user.length > 128) return reject(socket, '400 Bad Request');
+    let lease: ReturnType<InstallTrials['acquire']>;
+    try { lease = installTrials.acquire(token, sessions.size >= MAX_SESSIONS); }
+    catch (err) {
+      console.error('trial admission failed', err);
+      return reject(socket, '500 Internal Server Error');
+    }
+    if ('code' in lease) return reject(socket, lease.status, lease.code);
+    let session: RealtimeSession | undefined;
+    const release = () => {
+      try { session?.close(); } catch (err) { console.error('session close failed', err); }
+      try { lease.release(session?.settledCost()); }
+      catch (err) { console.error('trial settlement failed', err); }
+    };
+    socket.once('close', release);
+    try {
+      wss.handleUpgrade(req, socket, head, ws => {
+        lease.start();
+        session = attach(ws, { id: lease.id, name: 'install trial' }, user, false, lease);
+      });
+    } catch {
+      release();
+      socket.destroy();
+    }
+    return;
+  }
   const protocols = String(req.headers['sec-websocket-protocol'] ?? '').split(',').map(s => s.trim());
   const trialToken = protocols.find(p => p.startsWith('bearer.trial.'))?.slice(7);
   if (trialToken) {
@@ -216,7 +293,7 @@ server.on('upgrade', (req, socket, head) => {
   wss.handleUpgrade(req, socket, head, ws => attach(ws, tenant, user));
 });
 
-function attach(ws: WebSocket, tenant: Tenant, user: string | undefined, trial = false) {
+function attach(ws: WebSocket, tenant: Tenant, user: string | undefined, trial = false, lease?: InstallLease) {
   // A client that stops reading must not make us buffer without bound.
   const slow = () => {
     if (ws.bufferedAmount < 2_000_000) return false;
@@ -228,21 +305,60 @@ function attach(ws: WebSocket, tenant: Tenant, user: string | undefined, trial =
     sendJson: event => { if (ws.readyState === ws.OPEN && !slow()) ws.send(JSON.stringify(event)); },
     sendBinary: data => { if (ws.readyState === ws.OPEN && !slow()) ws.send(data, { binary: true }); },
     close: (code, reason) => ws.close(code, reason),
-  }, { tenant: tenant.id, user, store: trial ? undefined : store, voiceOnly: trial });
+  }, { tenant: tenant.id, user, store: trial ? undefined : store,
+    mode: lease ? 'install_trial' : trial ? 'website_trial' : 'full',
+    allowSearch: lease?.search,
+    onMeter: lease && (() => {
+      if (lease.costReached(session.inFlightCost())) closeInstall();
+    }),
+  });
+  let closing = false;
+  function closeInstall(idle = false) {
+    if (!lease || closing) return;
+    closing = true;
+    let code = idle ? 'idle' : 'trial_session_limit';
+    try {
+      session.abortResponse();
+      code = lease.release(session.settledCost()) ?? code;
+      if (code !== 'idle' && ws.readyState === ws.OPEN) ws.send(JSON.stringify({ action: 'session.closing', data: { code, reason: '本次语音试用通话已结束', reconnect: false } }));
+    } catch (err) {
+      console.error('trial close failed', err);
+      ws.terminate();
+    } finally {
+      session.close(code);
+      ws.close(1000, code);
+      setTimeout(() => ws.terminate(), 1500).unref();
+    }
+  }
   sessions.set(session, tenant.id);
   const openedAt = Date.now();
-  const maxTimer = setTimeout(() => {
+  const checkpoint = lease && setInterval(() => {
+    try {
+      if (!closing && (lease.checkpoint(session.settledCost()) || lease.costReached(session.inFlightCost()))) closeInstall();
+    } catch (err) {
+      console.error('trial checkpoint failed', err);
+      session.close();
+      ws.terminate();
+    }
+  }, 15_000);
+  function expire() {
+    if (lease) {
+      const left = lease.deadline - Date.now();
+      if (left > 0) { maxTimer = setTimeout(expire, left); return; }
+      return closeInstall();
+    }
     ws.send(JSON.stringify({ action: 'session.closing', data: trial
       ? { code: 'trial_limit', reason: `体验时长 ${TRIAL_SECONDS % 60 ? TRIAL_SECONDS + " 秒" : TRIAL_SECONDS / 60 + " 分钟"}已到`, reconnect: false }
       : { code: 'max_duration', reason: '单场会话已达 1 小时上限', reconnect: false } }));
     ws.close(1000, trial ? 'trial limit' : 'max duration');
     if (trial) { session.close(); setTimeout(() => ws.terminate(), 1500).unref(); } // stop billing now, do not wait for the peer
-  }, trial ? TRIAL_SECONDS * 1000 : 3_600_000);
-  let lastSeen = Date.now();
-  const idle = setInterval(() => { if (Date.now() - lastSeen > 90_000) ws.close(1000, 'idle'); }, 10_000);
+  }
+  let maxTimer = setTimeout(expire, lease ? lease.deadline - Date.now() : trial ? TRIAL_SECONDS * 1000 : 3_600_000);
+  const idle = setTimeout(() => lease ? closeInstall(true) : ws.close(1000, 'idle'), lease ? 60_000 : 90_000);
   let budgetStart = Date.now(), budgetBytes = 0;
   ws.on('message', (data, isBinary) => {
-    lastSeen = Date.now();
+    if (ws.readyState !== ws.OPEN) return;
+    idle.refresh();
     // Uplink faster than ~2x real time (16 kHz PCM16 = 32 kB/s) is abuse.
     budgetBytes += (data as Buffer).length;
     if (Date.now() - budgetStart > 5000) { budgetStart = Date.now(); budgetBytes = 0; }
@@ -255,8 +371,9 @@ function attach(ws: WebSocket, tenant: Tenant, user: string | undefined, trial =
     }
   });
   ws.on('close', () => {
-    clearTimeout(maxTimer); clearInterval(idle);
+    clearTimeout(maxTimer); clearTimeout(idle); clearInterval(checkpoint);
     try { session.close(); } catch (err) { console.error('session close failed', err); }
+    try { lease?.release(session.settledCost()); } catch (err) { console.error('trial settlement failed', err); }
     sessions.delete(session);
     if (trial) {
       trials.active = Math.max(0, trials.active - 1);
@@ -264,6 +381,7 @@ function attach(ws: WebSocket, tenant: Tenant, user: string | undefined, trial =
     }
   });
   ws.on('error', () => ws.terminate());
+  return session;
 }
 
 server.listen(cfg.port, cfg.host, () => {

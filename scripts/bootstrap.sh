@@ -32,7 +32,7 @@ main() {
       --help|-h)
         echo "用法：curl -fsSL https://vivic.edsionc.top/install | bash -s -- [参数]"
         echo "  不加参数    安装或更新 Vivic（装到 ${target}）"
-        echo "  --yes       跳过安装插件前的那次确认"
+        echo "  --yes       跳过插件安装确认和试用结束后的语音密钥提问"
         echo "  --dry-run   只预览，不改动电脑"
         return 0 ;;
     esac
