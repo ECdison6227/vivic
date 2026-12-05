@@ -15,10 +15,13 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
+import { createRequire } from 'node:module';
 import { delimiter, dirname, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { Writable } from 'node:stream';
+import { isInstallTrialEndpoint, isLoopbackSocket, OFFICIAL_VOICE_URL, resolveVoiceConnection } from '../../plugins/voice/src/trial-endpoint.js';
 
 export const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 // 2026.11.10 起 OpenAI 目录才有 gpt-6.2-astra、gpt-6.2-sol，向导写入的推荐模型要靠它。
@@ -156,13 +159,13 @@ export function buildPluginConfirmPrompt(plugins) {
 }
 
 export class SetupStepError extends Error {
-  constructor({ step, command = '', rawOutput = '', hint = RETRY_SETUP_HINT, exitCode = 1 }) {
-    super(step);
+  constructor({ step, command = '', rawOutput = '', hint = RETRY_SETUP_HINT, exitCode = 1, redactSecrets = [] }) {
+    super(redactText(step, redactSecrets));
     this.name = 'SetupStepError';
-    this.step = step;
-    this.command = command;
-    this.rawOutput = rawOutput;
-    this.hint = hint;
+    this.step = this.message;
+    this.command = redactText(command, redactSecrets);
+    this.rawOutput = redactText(rawOutput, redactSecrets);
+    this.hint = redactText(hint, redactSecrets);
     this.exitCode = typeof exitCode === 'number' && exitCode !== 0 ? exitCode : 1;
     this.logged = false;
   }
@@ -417,6 +420,30 @@ export function createReadlineConfirm(input = process.stdin, output = process.st
   };
 }
 
+export function createSecretReader(input = process.stdin, output = process.stdout) {
+  return async prompt => {
+    const wasRaw = input.isRaw === true;
+    const wasFlowing = input.readableFlowing === true;
+    const muted = new Writable({ write(_chunk, _encoding, done) { done(); } });
+    const rl = createInterface({ input, output: muted, terminal: Boolean(input.isTTY), historySize: 0 });
+    try {
+      return await new Promise((resolve, reject) => {
+        rl.once('line', resolve);
+        rl.once('SIGINT', () => resolve(''));
+        rl.once('close', () => resolve(''));
+        rl.once('error', reject);
+        output.write(prompt);
+      });
+    } finally {
+      rl.close();
+      if (input.isTTY && wasRaw && !input.isRaw) input.setRawMode(true);
+      if (wasFlowing && !input.destroyed) input.resume();
+      muted.end();
+      output.write('\n');
+    }
+  };
+}
+
 export async function renderTerminalQr(setupCode, options = { type: 'terminal', small: true }) {
   const mod = await import('qrcode');
   const toString = mod.default?.toString ?? mod.toString;
@@ -618,6 +645,9 @@ function redactText(text, secrets = []) {
   let out = text;
   for (const secret of secrets) {
     if (typeof secret === 'string' && secret.length > 0) {
+      // config patch errors can quote the input as JSON (e.g. keys containing a backslash).
+      const json = JSON.stringify(secret).slice(1, -1);
+      if (json !== secret) out = out.split(json).join('<已隐藏>');
       out = out.split(secret).join('<已隐藏>');
     }
   }
@@ -690,6 +720,7 @@ function normalizeContext(options = {}) {
     bin,
     npmBin,
     exec,
+    fetch: options.fetch !== undefined ? options.fetch : options.exec ? null : globalThis.fetch,
     io,
     rootDir,
     homeDir,
@@ -698,6 +729,7 @@ function normalizeContext(options = {}) {
     isStdinTTY,
     isStdoutTTY,
     confirm,
+    readSecret: options.readSecret ?? options.confirm ?? createSecretReader(),
     sleep,
     isWritable,
     addToProfilePath,
@@ -740,13 +772,19 @@ async function execOrThrow(
   const execOpts = { stdio };
   if (input !== undefined) execOpts.input = input;
   if (cwd) execOpts.cwd = cwd;
-  const result = await ctx.exec(bin, args, execOpts);
+  let result;
+  try { result = await ctx.exec(bin, args, execOpts); }
+  catch (error) {
+    if (!redactSecrets.length) throw error;
+    result = { error, status: 1 };
+  }
   const ok = !result?.error && result?.status === 0;
   if (!ok) {
     throw new SetupStepError({
       step,
-      command: redactText(formatCommand(bin, displayArgs ?? args), redactSecrets),
-      rawOutput: collectRawOutput(result, redactSecrets),
+      command: formatCommand(bin, displayArgs ?? args),
+      rawOutput: collectRawOutput(result),
+      redactSecrets,
       hint,
       exitCode: typeof result?.status === 'number' && result.status !== 0 ? result.status : 1,
     });
@@ -754,7 +792,7 @@ async function execOrThrow(
   return result;
 }
 
-async function readConfigJson(ctx, step, configPath) {
+async function readConfigJson(ctx, step, configPath, redactSecrets = []) {
   const args = ['config', 'get', configPath, '--json'];
   const result = await ctx.exec(ctx.bin, args, { stdio: 'pipe' });
   if (result?.error || result?.status !== 0) {
@@ -765,6 +803,7 @@ async function readConfigJson(ctx, step, configPath) {
       step,
       command: formatCommand(ctx.bin, args),
       rawOutput: collectRawOutput(result),
+      redactSecrets,
       exitCode: result?.status || 1,
     });
   }
@@ -783,6 +822,7 @@ async function readConfigJson(ctx, step, configPath) {
       step,
       command: formatCommand(ctx.bin, args),
       rawOutput: trimmed,
+      redactSecrets,
     });
   }
 }
@@ -1845,6 +1885,385 @@ async function installWorkspaceTemplates(ctx, workspace) {
   }
 }
 
+const VOICE_TRIAL_URL = 'https://edsionc.top/duplex/v1/trial/install';
+const VOICE_KEY_COMMAND = 'cd ~/Vivic && npm run voice-key';
+const VOICE_TRIAL_OFFLINE = `暂时连不上语音服务，先跳过免费试用，不影响文字聊天。网络恢复后重跑安装命令（${INSTALL_COMMAND}）即可补领。`;
+const voiceDate = timestamp => new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+}).format(timestamp);
+
+async function voiceInstallId(ctx) {
+  const dir = resolve(await resolveOpenClawStateDir(ctx), 'vivic-setup');
+  const file = resolve(dir, 'voice-install-id');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const readId = () => {
+    const id = readFileSync(file, 'utf8').trim();
+    if (!/^[0-9a-f]{32}$/.test(id)) throw new Error('设备编号格式无效');
+    return id;
+  };
+  try { return readId(); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+  const id = randomBytes(16).toString('hex');
+  try { writeFileSync(file, id, { flag: 'wx', mode: 0o600 }); }
+  catch (err) { if (err.code === 'EEXIST') return readId(); throw err; }
+  return id;
+}
+
+async function saveVoiceKey(ctx, key, defaults = {}, chosenUrl) {
+  const vivic = { apiKey: key, ...(chosenUrl && { url: chosenUrl }) };
+  const realtime = { ...defaults, providers: { vivic } };
+  const input = JSON.stringify({ talk: { realtime } });
+  for (const flags of [['--dry-run'], []]) {
+    await execOrThrow(ctx, { step: '保存语音密钥', args: ['config', 'patch', '--stdin', ...flags], input, redactSecrets: [key] });
+  }
+}
+
+async function promptVoiceKey(ctx, replacement) {
+  const raw = await ctx.readSecret(replacement
+    ? '请粘贴语音密钥并回车（直接回车取消，不改动现有设置）：'
+    : '请粘贴语音密钥并回车（直接回车跳过，不影响文字聊天）：');
+  const key = raw.trim();
+  if (/\s/.test(key)) throw new SetupStepError({ step: '填写语音密钥', hint: '密钥里不能包含空格或换行。', redactSecrets: [key] });
+  return key;
+}
+
+async function offerVoiceKey(ctx) {
+  if (!ctx.isStdinTTY || !ctx.isStdoutTTY || ctx.yes) return;
+  const key = await promptVoiceKey(ctx, false);
+  if (key && await saveManualVoiceKey(ctx, key)) {
+    ctx.io.log('已保存语音密钥。');
+  } else ctx.io.log(`已跳过语音设置，文字聊天不受影响。之后可运行 ${VOICE_KEY_COMMAND} 补填。`);
+}
+
+async function readVoiceEnvFiles(ctx, gateway, pathNames, manager) {
+  const environments = [];
+  let uncertain = false;
+  try {
+    const { resolveStateDir, resolveRequiredHomeDir } = await import('openclaw/plugin-sdk/state-paths');
+    // Use the same parser as this installation of OpenClaw, without loading
+    // secret values into the installer's process.env.
+    const { parse } = createRequire(import.meta.resolve('openclaw/plugin-sdk/state-paths'))('dotenv');
+    // The command snapshot resolves systemd EnvironmentFile/drop-ins and
+    // launchd wrappers. launchd can silently omit an unreadable wrapper file.
+    // Check its actual plist arguments too, without executing the wrapper.
+    if (ctx.platform === 'darwin' && gateway.command?.sourcePath) {
+      try {
+        const plist = await ctx.exec('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', gateway.command.sourcePath], { stdio: 'pipe' });
+        const definition = plist.status === 0 && JSON.parse(plist.stdout);
+        if (!definition) uncertain = true;
+        else {
+          environments.push(definition.EnvironmentVariables ?? {});
+          const args = definition.ProgramArguments;
+          const index = args[0] === '/bin/sh' ? 1 : 0;
+          if (args[index]?.endsWith('-env-wrapper.sh')) readFile(args[index + 1], true);
+        }
+      } catch { uncertain = true; }
+    }
+    const files = new Set([resolve(process.cwd(), '.env'), resolve(ctx.rootDir, '.env')]);
+    if (gateway.command?.workingDirectory) files.add(resolve(gateway.command.workingDirectory, '.env'));
+    const definitionEnv = Object.assign({}, ...environments, gateway.command?.environment);
+    const runtimeEnv = Object.assign({}, ...gateway.environments);
+    // An explicitly configured but hidden home/state path can select an
+    // entirely different set of dotenv files when the service starts.
+    const knownPath = value => typeof value === 'string' && value !== OPENCLAW_REDACTED_MARKER;
+    if (pathNames.some(name => gateway.declared.includes(name) &&
+      !knownPath(definitionEnv[name]) && !knownPath(runtimeEnv[name]))) uncertain = true;
+    const startupEnv = { ...ctx.env, ...manager, ...definitionEnv };
+    for (const env of [ctx.env, startupEnv, { ...startupEnv, ...runtimeEnv }]) {
+      try {
+        const home = resolveRequiredHomeDir(env, () => ctx.homeDir);
+        const state = resolveStateDir(env, () => ctx.homeDir);
+        files.add(resolve(state, '.env'));
+        if (env.OPENCLAW_CONFIG_PATH?.trim()) files.add(resolve(dirname(expandHome(env.OPENCLAW_CONFIG_PATH, home)), '.env'));
+        // OpenClaw's global fallback is relative to its effective home, even
+        // with XDG set. A separate explicit state dir isolates that instance.
+        if (!env.OPENCLAW_STATE_DIR?.trim() || state === resolve(home, '.openclaw')) {
+          files.add(resolve(home, '.config/openclaw/gateway.env'));
+          if (env.XDG_CONFIG_HOME?.trim()) files.add(resolve(expandHome(env.XDG_CONFIG_HOME, home), 'openclaw/gateway.env'));
+        }
+      } catch { uncertain = true; }
+    }
+    files.add(resolve(await resolveOpenClawStateDir(ctx), '.env'));
+    if (ctx.configPath) files.add(resolve(dirname(expandHome(ctx.configPath, ctx.homeDir)), '.env'));
+    if (gateway.daemonConfigPath) files.add(resolve(dirname(gateway.daemonConfigPath), '.env'));
+
+    function readFile(file, required = false) {
+      try {
+        const stat = statSync(file, { throwIfNoEntry: false });
+        if (!required && !stat && !lstatSync(file, { throwIfNoEntry: false })) return;
+        if (!stat?.isFile() || stat.size > 1_048_576) uncertain = true;
+        else environments.push(parse(readFileSync(file)));
+      } catch { uncertain = true; }
+    }
+    for (const file of files) readFile(file);
+  } catch { uncertain = true; }
+  return { environments, uncertain };
+}
+
+// A stopped gateway can still inherit environment.d or launchctl settings
+// when started. Even without a manager bus on a fresh install, the voice
+// provider prefers paid keys, setup leaves the URL alone, and the bridge
+// restricts vt_ to the single official endpoint.
+async function voiceManagerEnvironment(ctx, wanted, hasGateway) {
+  const values = {};
+  let uncertain = false;
+  async function query(bin, args) {
+    try { return await ctx.exec(bin, args, { stdio: 'pipe' }); }
+    catch { return null; }
+  }
+  if (ctx.platform === 'linux') {
+    const args = ['--user', 'show-environment'];
+    const result = await query('systemctl', args);
+    if (result?.status !== 0 || typeof result.stdout !== 'string') return { values, uncertain: hasGateway };
+    for (const line of result.stdout.split('\n')) {
+      const at = line.indexOf('=');
+      const name = line.slice(0, at);
+      if (at < 1 || !wanted.includes(name)) continue;
+      const word = line.slice(at + 1);
+      if (/^'[^']*'$/.test(word)) values[name] = word.slice(1, -1);
+      else if (/^"(?:[^"\\]|\\["\\$`])*"$/.test(word)) values[name] = word.slice(1, -1).replace(/\\(["\\$`])/g, '$1');
+      else if (/^(?:[^'"\\\s]|\\.)*$/.test(word)) values[name] = word.replace(/\\(.)/g, '$1');
+      else {
+        // For mixed quotes and ANSI-C escapes, let systemd return the exact
+        // bytes as JSON. Older managers without JSON support are ambiguous.
+        const report = await query('systemctl', [...args, '--output=json']);
+        const env = report?.status === 0 && parseJsonOutput(report);
+        if (!env || typeof env[name] !== 'string') uncertain = true;
+        else {
+          Object.assign(values, Object.fromEntries(wanted.filter(key => typeof env[key] === 'string').map(key => [key, env[key]])));
+          break;
+        }
+      }
+    }
+  } else if (ctx.platform === 'darwin') {
+    for (const name of wanted) {
+      const result = await query('launchctl', ['getenv', name]);
+      if (result?.status === 0 && typeof result.stdout === 'string') values[name] = result.stdout.replace(/\n$/, '');
+      else if (hasGateway && (result?.status !== 1 || result.error || result.stderr?.trim())) uncertain = true;
+    }
+  }
+  return { values, uncertain };
+}
+
+function voiceSocketUrl(value) {
+  if (typeof value !== 'string' || !/^wss?:\/\//i.test(value.trim())) return undefined;
+  const url = URL.parse(value.trim());
+  if (url && !url.href.includes('#') && (url.protocol === 'wss:' || isLoopbackSocket(url))) return url.href;
+}
+
+async function readVoiceSettings(ctx, realtime, redactSecrets = []) {
+  let uncertain = false;
+  async function inspectConfig(path) {
+    try { return (await readConfigJson(ctx, '检查语音配置', path, redactSecrets)).value; }
+    catch { uncertain = true; }
+  }
+  let config;
+  try { ({ config } = await ctx.readServiceEnvSources()); }
+  catch { config = null; }
+  if (config === null) uncertain = true;
+  realtime ??= (await inspectConfig('talk'))?.realtime ?? config?.talk?.realtime;
+  if (!uncertain) realtime ??= {};
+  const talk = providerSetting(realtime?.providers, 'vivic');
+  const plugin = await inspectConfig('plugins.entries.vivic-voice.config');
+  const rawTalk = providerSetting(config?.talk?.realtime?.providers, 'vivic');
+  const rawPlugin = config?.plugins?.entries?.['vivic-voice']?.config;
+  const original = (shown, raw) => {
+    if (shown === OPENCLAW_REDACTED_MARKER && hasNonEmptyCredentialValue(raw)) return raw;
+    return shown ?? raw;
+  };
+  const envNames = ['VIVIC_VOICE_KEY', 'VIVIC_VOICE_URL'];
+  const pathNames = ['HOME', 'OPENCLAW_HOME', 'OPENCLAW_STATE_DIR', 'OPENCLAW_CONFIG_PATH', 'OPENCLAW_PROFILE', 'XDG_CONFIG_HOME'];
+  const wanted = [...envNames, ...pathNames];
+  const gateway = await gatewayEnvironment(ctx, wanted);
+  const manager = await voiceManagerEnvironment(ctx, wanted, gateway.installed || gateway.running);
+  const files = await readVoiceEnvFiles(ctx, gateway, pathNames, manager.values);
+  uncertain ||= !gateway.inspected || gateway.uncertainService || manager.uncertain || files.uncertain;
+  const envs = [ctx.env, ...gateway.environments, manager.values, ...files.environments];
+  // Compare each source. An unresolved service value or SecretRef can select a
+  // different endpoint when the background gateway is restarted.
+  for (const name of gateway.declared) {
+    const value = gateway.command?.environment?.[name];
+    if (envNames.includes(name) && (!hasNonEmptyCredentialValue(value) || value === OPENCLAW_REDACTED_MARKER)) uncertain = true;
+  }
+  const reported = await inspectConfig('env');
+  for (const [shown, raw] of [[reported, config?.env], [reported?.vars, config?.env?.vars]]) {
+    envs.push(Object.fromEntries(envNames.map(name => [name, original(shown?.[name], raw?.[name])])));
+    if (raw) envs.push(raw);
+  }
+  const talkUrl = original(talk?.url, rawTalk?.url);
+  const pluginUrl = original(plugin?.url, rawPlugin?.url);
+  const envUrls = envs.map(env => env.VIVIC_VOICE_URL);
+  const destinations = [talkUrl, rawTalk?.url, pluginUrl, rawPlugin?.url, ...envUrls];
+  const distinctUrls = new Set();
+  let hasInvalidUrl = false;
+  let hasObjectUrl = false;
+  for (const value of destinations) {
+    if (value == null || (typeof value === 'string' && !value.trim())) continue;
+    if (typeof value !== 'string') { hasObjectUrl = true; continue; }
+    const url = voiceSocketUrl(value);
+    if (url) distinctUrls.add(url);
+    else hasInvalidUrl = true;
+  }
+  const talkKey = original(talk?.apiKey, rawTalk?.apiKey);
+  const pluginKey = original(plugin?.apiKey, rawPlugin?.apiKey);
+  const envKeys = envs.map(env => env.VIVIC_VOICE_KEY);
+  const keys = [talkKey, pluginKey, ...envKeys, rawTalk?.apiKey, rawPlugin?.apiKey]
+    .filter(hasNonEmptyCredentialValue).map(k => typeof k === 'string' ? k.trim() : k);
+  // A lower-layer key with no URL can target the official default even when
+  // the only explicit URL is a higher-layer custom address. Preserve the dialer's conflict on re-entry.
+  const conflictingKeys = new Set();
+  if (typeof keys[0] === 'string' && keys[0].startsWith('vt_')) {
+    const text = value => typeof value === 'string' ? value.trim() || undefined : undefined;
+    const layer = (key, url) => ({ readKey: () => text(key), url: text(url) });
+    const urls = [...new Set(envUrls.map(text).filter(Boolean))];
+    for (const envKey of new Set(envKeys.map(text))) {
+      for (const url of urls.length ? urls : [undefined]) {
+        const route = resolveVoiceConnection([layer(talkKey, talkUrl), layer(pluginKey, pluginUrl), layer(envKey, url)]);
+        if (route.urlConflict) conflictingKeys.add(route.apiKey);
+      }
+    }
+  }
+  // Keys outside talk.realtime survive a voice-key save, and the dialer prefers
+  // any paid key there over a vt_ trial key written to talk.realtime.
+  const lowerKeys = [pluginKey, rawPlugin?.apiKey, ...envKeys].filter(hasNonEmptyCredentialValue);
+  const paidLowerKey = lowerKeys.some(k => typeof k !== 'string' || !k.trim().startsWith('vt_'));
+  return { realtime, keys, talkKey, talkUrl, distinctUrls: [...distinctUrls], conflictingKeys, paidLowerKey,
+    needsVerification: Boolean(uncertain || hasInvalidUrl || hasObjectUrl) };
+}
+
+async function configureVoiceTrial(ctx, realtime) {
+  const { keys, distinctUrls, needsVerification, conflictingKeys } = await readVoiceSettings(ctx, realtime);
+  const key = keys[0];
+  if (key) {
+    if (typeof key !== 'string' || !key.startsWith('vt_')) return;
+    if (conflictingKeys.size) {
+      const conflict = '检测到语音密钥与语音服务地址配置不一致。';
+      if (ctx.yes || !ctx.isStdinTTY || !ctx.isStdoutTTY) {
+        ctx.io.log(`${conflict}请在电脑终端运行 ${VOICE_KEY_COMMAND}，确认这把密钥对应的服务地址。`);
+        return;
+      }
+      ctx.io.log(conflict + '请粘贴要使用的语音密钥并确认对应服务地址：');
+      return offerVoiceKey(ctx);
+    }
+    if (keys.some(k => typeof k !== 'string' || !k.startsWith('vt_'))) return;
+  } else if (needsVerification || distinctUrls.some(url => !isInstallTrialEndpoint(url))) return;
+  let res, body;
+  try {
+    res = key
+      ? await ctx.fetch(VOICE_TRIAL_URL + '/status', { method: 'GET', headers: { Authorization: 'Bearer ' + key },
+        redirect: 'error', signal: AbortSignal.timeout(5000) })
+      : await ctx.fetch(VOICE_TRIAL_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ install_id: await voiceInstallId(ctx) }), redirect: 'error', signal: AbortSignal.timeout(8000) });
+    if ([200, 409, 429].includes(res.status)) body = await res.json().catch(() => null);
+  } catch {
+    ctx.io.log(key ? '暂时连不上语音服务，已保留现有语音试用。' : VOICE_TRIAL_OFFLINE);
+    return;
+  }
+  const date = Number.isFinite(body?.expires_at) && Number.isFinite(new Date(body.expires_at).valueOf()) && voiceDate(body.expires_at);
+  if (key) {
+    if (res.status === 200 && body?.active === true && date && Number.isFinite(body.remaining_seconds)) {
+      const mins = Math.max(1, Math.ceil(body.remaining_seconds / 60));
+      ctx.io.log(`免费语音试用还能用（剩约 ${mins} 分钟，有效期至 ${date}），已保留。想换语音密钥可运行：${VOICE_KEY_COMMAND}`);
+      return;
+    }
+    const reasons = { exhausted: '免费语音试用已用完', expired: date ? `免费语音试用已过期（${date}）` : '免费语音试用已过期', disabled: '之前的免费语音试用已失效' };
+    const status = res.status === 401 ? 'disabled' : res.status === 200 ? body?.status : undefined;
+    if (!Object.hasOwn(reasons, status)) { ctx.io.log('暂时无法查询试用状态，已保留现有语音试用。'); return; }
+    ctx.io.log(reasons[status] + '。想继续用语音，可粘贴语音密钥，或访问 https://vivic.edsionc.top 开通。');
+    return offerVoiceKey(ctx);
+  }
+  if (res.status === 200 && typeof body?.api_key === 'string' && /^vt_\S+$/.test(body.api_key) && date && Number.isFinite(body.quota_minutes)) {
+    await saveVoiceKey(ctx, body.api_key);
+    ctx.io.log(`已开通免费语音试用（共 ${body.quota_minutes} 分钟，有效期至 ${date}），配对手机后就能直接语音通话。`);
+  } else if (res.status === 409 && body?.error?.code === 'already_issued') {
+    ctx.io.log('这台电脑之前领过免费语音试用，原凭证已不在配置中。想继续用语音，可粘贴语音密钥，或访问 https://vivic.edsionc.top 开通。');
+    await offerVoiceKey(ctx);
+  } else if (res.status === 429) {
+    ctx.io.log(['rate_limited', 'busy'].includes(body?.error?.code)
+      ? '现在领免费试用的人较多，先跳过这一步，不影响文字聊天。过几分钟重跑安装命令即可补领。'
+      : `今天的免费语音试用名额已领完，不影响文字聊天。明天重跑安装命令可再领，或运行 ${VOICE_KEY_COMMAND} 填语音密钥。`);
+  } else ctx.io.log(VOICE_TRIAL_OFFLINE);
+}
+
+async function chooseVoiceUrl(ctx, key, { talkKey, talkUrl, distinctUrls, needsVerification, keys, conflictingKeys }) {
+  const trial = key.startsWith('vt_');
+  const currentTalkKey = typeof talkKey === 'string' ? talkKey.trim() : '';
+  const rotatingTalkKey = !trial && currentTalkKey.length > 0 && currentTalkKey !== OPENCLAW_REDACTED_MARKER &&
+    !currentTalkKey.startsWith('vt_') && distinctUrls.length === 1 && voiceSocketUrl(talkUrl) === distinctUrls[0];
+  if (!needsVerification && !conflictingKeys.size &&
+      (distinctUrls.every(isInstallTrialEndpoint) || rotatingTalkKey)) return undefined;
+
+  const candidates = trial ? [OFFICIAL_VOICE_URL] : [...new Set([...distinctUrls, OFFICIAL_VOICE_URL])];
+  const lines = [trial
+    ? '试用凭证只能用于 Vivic 官方语音服务。要将语音地址一并改为官方入口吗？'
+    : '请核对这把密钥对应的语音服务，选定的地址会和密钥一起保存。'];
+  for (const [index, url] of candidates.entries()) {
+    const label = isInstallTrialEndpoint(url) ? '（Vivic 官方语音服务）' : '';
+    lines.push(`${index + 1}. ${redactText(url, [key, ...keys])}${label}`);
+  }
+  if (!trial) lines.push(`${candidates.length + 1}. 手动输入其他语音服务地址`);
+  lines.push('请输入编号（直接回车取消，不改动现有设置）：');
+  const answer = (await ctx.confirm(lines.join('\n'))).trim();
+  if (!answer) return null;
+  if (!trial && answer === String(candidates.length + 1)) {
+    const value = (await ctx.confirm('请输入语音服务地址（wss:// 开头，直接回车取消）：')).trim();
+    if (!value) return null;
+    const url = voiceSocketUrl(value);
+    if (url) return url;
+    throw new SetupStepError({ step: '选择语音服务地址', hint: '请输入有效的 wss:// 地址，本机服务也可使用 ws://。' });
+  }
+  const chosen = candidates.find((_, index) => answer === String(index + 1));
+  if (chosen) return chosen;
+  throw new SetupStepError({ step: '选择语音服务地址', hint: '请输入列表中的编号，或直接回车取消。' });
+}
+
+async function saveManualVoiceKey(ctx, key, fillDefaults = false) {
+  // Recheck after the user enters the key, including when returning from a trial status request.
+  const settings = await readVoiceSettings(ctx, undefined, [key]);
+  if (key.startsWith('vt_') && settings.paidLowerKey) {
+    ctx.io.log('这台电脑的语音插件设置或环境变量里已有正式语音密钥，通话会优先用它，填入的试用凭证不会生效。' +
+      '如要改用试用，请先删掉那里的 VIVIC_VOICE_KEY 或插件里的密钥，再重新运行本命令。');
+    return false;
+  }
+  const chosenUrl = await chooseVoiceUrl(ctx, key, settings);
+  if (chosenUrl === null) return false;
+  const defaults = {};
+  const { realtime } = settings;
+  if (fillDefaults && realtime) {
+    const selected = realtime.provider?.trim().toLowerCase();
+    const otherProvider = selected ? selected !== 'vivic' : Object.keys(realtime.providers ?? {}).some(id => id.toLowerCase() !== 'vivic');
+    if (!otherProvider) {
+      for (const [field, value] of Object.entries(TALK_DEFAULTS)) {
+        if (field !== 'providers' && !realtime[field]) defaults[field] = value;
+      }
+    }
+  }
+  await saveVoiceKey(ctx, key, defaults, chosenUrl);
+  return true;
+}
+
+export async function runVoiceKey(options = {}) {
+  const ctx = normalizeContext(options);
+  if (ctx.dryRun) {
+    logDryRun(ctx, ['config', 'patch', '--stdin'], '更新 talk.realtime.providers.vivic.apiKey，需要选址时一并保存地址，后台网关正在运行时重启网关');
+    return { ok: true, dryRun: true };
+  }
+  if (!ctx.isStdinTTY || !ctx.isStdoutTTY) throw new SetupStepError({ step: '填写语音密钥', hint: `请在终端窗口运行 ${VOICE_KEY_COMMAND}` });
+  const key = await promptVoiceKey(ctx, true);
+  if (!key || !await saveManualVoiceKey(ctx, key, true)) {
+    ctx.io.log('已取消，原来的设置没动。');
+    return { ok: true, cancelled: true };
+  }
+  let status;
+  try { status = parseJsonOutput(await ctx.exec(ctx.bin, ['gateway', 'status', '--json'], { stdio: 'pipe' })); }
+  catch { /* Treat an unavailable status as offline after the configuration was saved. */ }
+  if (isForegroundOnlyGateway(status)) ctx.io.log('语音密钥已保存。重启正在运行的 OpenClaw 网关后生效。');
+  else if (isGatewayServiceInstalled(status) && isGatewayRuntimeRunning(status)) {
+    await execOrThrow(ctx, { step: '重启语音网关', args: ['gateway', 'restart'], redactSecrets: [key] });
+    ctx.io.log('语音密钥已保存并生效，现在可以直接语音通话了。');
+  } else ctx.io.log('语音密钥已保存，启动网关后即可直接语音通话。');
+  return { ok: true };
+}
+
 export async function stepApplyDefaults(options = {}) {
   const ctx = normalizeContext(options);
   const step = '第 6/11 步：写入 Vivic 默认设置';
@@ -1852,6 +2271,7 @@ export async function stepApplyDefaults(options = {}) {
 
   if (ctx.dryRun) {
     logDryRun(ctx, ['config', 'get', 'agents', '--json'], '定位主助手的工作区，保留用户起过的名字，缺少或仍为原版的人设文件换成中文模板');
+    ctx.io.log('[dry-run] 未配置语音密钥时，自动向官方语音服务申请短期免费试用额度。');
     ctx.io.log('[dry-run] 没有既有语音选择或已用 Vivic 时，补齐缺少的 Talk 设置。');
     logDryRun(ctx, ['config', 'patch', '--stdin', '--dry-run'], '只补齐 onboard 前尚未设置的默认项');
     logDryRun(ctx, ['config', 'patch', '--stdin'], '只补齐 onboard 前尚未设置的默认项');
@@ -1884,9 +2304,11 @@ export async function stepApplyDefaults(options = {}) {
   }
 
   const { value: agents } = await readConfigJson(ctx, step, 'agents');
+  let trialRealtime;
   if (!preOnboardDefaults.has('talk.realtime')) {
     const { realtime, preserve } = await readTalkDefaults(ctx, step, agents);
     if (!preserve) {
+      trialRealtime = realtime;
       for (const [key, value] of Object.entries(TALK_DEFAULTS)) {
         const path = key === 'providers' ? 'talk.realtime.providers.vivic' : `talk.realtime.${key}`;
         const exists = key === 'providers' ? providerSetting(realtime.providers, 'vivic') : realtime[key]?.trim();
@@ -1980,6 +2402,7 @@ export async function stepApplyDefaults(options = {}) {
     generatedAuth = true;
   }
 
+  if (ctx.fetch && trialRealtime) await configureVoiceTrial(ctx, trialRealtime);
   await installWorkspaceTemplates(ctx, workspace);
   return { ok: true, appliedDefaults, missingPaths, generatedAuth };
 }
@@ -2245,36 +2668,59 @@ async function mediaEnvironmentKeys(ctx, step, registry) {
     `${id.toUpperCase()}_API_KEY`, ...(meta.envVars ?? []),
   ]))];
   if (registry.has('xai')) wanted.push('XAI_API_KEYS', 'OPENCLAW_LIVE_XAI_KEY');
-  const report = await ctx.exec(ctx.bin, ['gateway', 'status', '--no-probe', '--json'], { stdio: 'pipe' });
+  const gateway = await gatewayEnvironment(ctx, wanted);
+  for (const key of gateway.keys) keys.add(key);
+  if (!gateway.inspected) for (const key of wanted) keys.add(key);
+  return { keys, configEnv };
+}
+
+async function gatewayEnvironment(ctx, wanted) {
+  let report;
+  try { report = await ctx.exec(ctx.bin, ['gateway', 'status', '--no-probe', '--json'], { stdio: 'pipe' }); }
+  catch { /* An unavailable gateway report leaves the runtime unverified. */ }
   const gateway = report?.status === 0 ? parseJsonOutput(report) : undefined;
   const service = gateway?.service;
-  for (const key of Object.keys(service?.command?.environmentValueSources ?? {})) keys.add(key);
+  const declared = Object.keys(service?.command?.environmentValueSources ?? {});
+  const keys = new Set(declared);
+  const environments = [service?.command?.environment ?? {}];
+  for (const [key, value] of Object.entries(environments[0])) if (hasConfiguredKey(value)) keys.add(key);
   // 在检查不到正在用的网关环境时，未绑定的附件路由无法排除平台密钥。固定会员仍可保留。
   let inspected = true;
   const listener = gateway?.port?.listeners?.find((item) => /\bopenclaw-gateway\b|\bopenclaw(?:\.mjs)?\s+gateway\b/i
     .test(item.commandLine || item.command));
-  const pid = service?.runtime?.status === 'running' ? service.runtime.pid : listener?.pid;
+  const running = isGatewayRuntimeRunning(gateway) || Boolean(listener);
+  const installed = Boolean(service?.command) || isGatewayServiceInstalled(gateway);
+  const absent = !installed && !running && (service === null || service === false || service?.loaded === false ||
+    service?.installed === false || service?.runtime?.missingUnit || gateway?.serviceInstalled === false || gateway?.installed === false);
+  const pid = (service?.runtime?.status === 'running' && service.runtime.pid) || listener?.pid;
   if (Number.isSafeInteger(pid) && pid > 1) {
     try {
+      const inherited = {};
+      environments.push(inherited);
       if (ctx.platform === 'linux') {
         for (const pair of readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0')) {
           const at = pair.indexOf('=');
-          if (at > 0 && pair.slice(at + 1).trim()) keys.add(pair.slice(0, at));
+          if (at <= 0 || !pair.slice(at + 1).trim()) continue;
+          const key = pair.slice(0, at);
+          keys.add(key);
+          if (wanted.includes(key)) inherited[key] = pair.slice(at + 1);
         }
       } else {
         const { readProcessCommand } = await import('@openclaw/proc-safe/inspect');
         const command = readProcessCommand(pid, { environmentKeys: wanted });
         inspected = Boolean(command);
         for (const [key, value] of Object.entries(command?.environment ?? {})) {
-          if (hasConfiguredKey(value)) keys.add(key);
+          if (hasConfiguredKey(value)) { keys.add(key); inherited[key] = value; }
         }
       }
     } catch { inspected = false; }
-  } else if (!service || isGatewayRuntimeRunning(gateway) || gateway.port?.status === 'busy') {
+  } else if ((!service && !absent) || running || gateway?.port?.status === 'busy') {
     inspected = false;
   }
-  if (!inspected) for (const key of wanted) keys.add(key);
-  return { keys, configEnv };
+  const uncertainService = !absent && (service?.command?.stateIdentityUnverified || service?.runtimeIntent?.status === 'unknown' ||
+    (installed && !service?.command) || gateway?.config?.mismatch);
+  return { keys, inspected, declared, environments, command: service?.command, uncertainService,
+    installed, running, daemonConfigPath: gateway?.config?.daemon?.path };
 }
 
 async function mediaOAuthFlows(ctx, inventory) {

@@ -124,6 +124,8 @@ export class DeepSeekChunkedAsr extends EventEmitter {
   private async recognise(pcm: Buffer): Promise<string> {
     if (pcm.length < 0.25 * 1000 * BYTES_PER_MS) return '';
     this.audioMs += Math.ceil(pcm.length / BYTES_PER_MS / 1000) * 1000; // billed per started second
+    this.emit('meter');
+    if (this.closed) return '';
     const form = new FormData();
     form.append('file', new Blob([new Uint8Array(wavFromPcm(pcm))], { type: 'audio/wav' }), 'speech.wav');
     const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(15_000)]);

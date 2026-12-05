@@ -37,7 +37,7 @@ export interface Recogniser {
   on(event: string, listener: (...args: any[]) => void): this;
 }
 import { synthesize, warmTts } from './providers/volcTts.ts';
-import { chat, type ChatMessage, type ToolCall, type ToolSpec } from './providers/llm.ts';
+import { chat, type ChatMessage, type LlmUsage, type ToolCall, type ToolSpec } from './providers/llm.ts';
 import {
   formatCue, hasMarkTokens, MarkExtractor, MAX_MARKS_PER_RUN, peekVisibleHead,
   SentenceChunker, stripMarks, stripMarkTokens, unmaskMarks, unpackMarkedSegment,
@@ -278,6 +278,7 @@ export class RealtimeSession {
   private delegations = new Map<string, Delegation>();
   private appendIds = new Map<string, string>(); // event_id -> payload hash
   private startedAt = Date.now();
+  private readonly pendingLlm = new Set<LlmUsage>();
   private usage = { llmPrompt: 0, llmCached: 0, llmCompletion: 0, ttsChars: 0, ttsBillingDeepSeek: 0, asrMs: 0, turns: 0, interrupts: 0 };
   private latencies: number[] = [];
 
@@ -286,21 +287,26 @@ export class RealtimeSession {
   private readonly tenant: string;
   private readonly user?: string;
   private readonly store?: Store;
-  private readonly voiceOnly: boolean;
+  private readonly mode: 'full' | 'website_trial' | 'install_trial';
+  private readonly onMeter?: () => void;
+  private readonly allowSearch?: () => boolean;
   private memoryScope: 'session' | 'user' = 'session';
   private memory: string[] = [];
   private attachedFiles: FileRecord[] = [];
   private searchCalls = 0;
   private turnsSinceMemory = 0;
 
-  constructor(cfg: Config, transport: Transport, deps: { createAsr?: (cfg: Config['asr'], provider: 'volc' | 'deepseek' | 'local') => Recogniser; tenant?: string; user?: string; store?: Store; voiceOnly?: boolean } = {}) {
+  constructor(cfg: Config, transport: Transport, deps: { createAsr?: (cfg: Config['asr'], provider: 'volc' | 'deepseek' | 'local') => Recogniser; tenant?: string; user?: string; store?: Store; voiceOnly?: boolean;
+    mode?: 'full' | 'website_trial' | 'install_trial'; onMeter?: () => void; allowSearch?: () => boolean } = {}) {
     this.cfg = cfg;
     this.t = transport;
     this.tenant = deps.tenant ?? 'default';
     this.user = deps.user;
     this.store = deps.store;
-    this.voiceOnly = !!deps.voiceOnly;
-    this.speaker = this.voiceOnly && cfg.tts.provider === 'volc' && !voiceById(cfg.tts.defaultSpeaker) ? DEFAULT_VOICE.id : cfg.tts.defaultSpeaker;
+    this.mode = deps.mode ?? (deps.voiceOnly ? 'website_trial' : 'full');
+    this.onMeter = deps.onMeter;
+    this.allowSearch = deps.allowSearch;
+    this.speaker = this.mode !== 'full' && cfg.tts.provider === 'volc' && !voiceById(cfg.tts.defaultSpeaker) ? DEFAULT_VOICE.id : cfg.tts.defaultSpeaker;
     this.asrProvider = cfg.asr.provider;
     this.createAsr = deps.createAsr ?? ((c, provider) => provider === 'deepseek'
       ? new DeepSeekChunkedAsr({ apiKey: cfg.deepseek.apiKey, baseUrl: cfg.deepseek.baseUrl, endWindowMs: c.endWindowMs })
@@ -311,6 +317,7 @@ export class RealtimeSession {
   // ================================================================ inbound
 
   onText(raw: string) {
+    if (this.closed) return;
     let msg: Json;
     try { msg = JSON.parse(raw); } catch { return this.error('invalid_public_request', '消息不是合法 JSON'); }
     const action = msg?.action;
@@ -322,7 +329,7 @@ export class RealtimeSession {
       case 'change_voice':
         if (typeof msg.voice_name !== 'string' || !msg.voice_name || msg.voice_name.length > 128) return this.error('invalid_public_request', 'voice_name 无效');
         if (this.cfg.tts.provider === 'local' && (voiceById(msg.voice_name) || DEEPSEEK_VOICES.includes(msg.voice_name))) return this.error('invalid_public_request', '本地语音模式不支持云端音色');
-        if (this.voiceOnly && (this.cfg.tts.provider !== 'volc' || !voiceById(msg.voice_name))) return this.error('invalid_public_request', '当前会话不支持这个音色');
+        if (this.mode !== 'full' && (this.cfg.tts.provider !== 'volc' || !voiceById(msg.voice_name))) return this.error('invalid_public_request', '当前会话不支持这个音色');
         return this.setSpeaker(msg.voice_name, 'client');
       case 'media.mode':
         this.tagged = msg.binary_protocol === 'tagged-v1';
@@ -367,16 +374,20 @@ export class RealtimeSession {
     if (!this.micEnabled) pcm = Buffer.alloc(pcm.length);
     this.remember(pcm);
     this.asr?.push(pcm);
+    if (this.closed) return;
     const event = this.vad.step(this.micEnabled ? rms(pcm) : 0, pcm.length / 32);
     if (event === 'start') this.onSpeechStart();
     else if (event === 'end') this.onSpeechStop();
   }
 
+  abortResponse() { this.current?.abort.abort(); }
+
   close(reason = 'client_closed') {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.drainTimer);
-    if (this.current) { this.current.abort.abort(); this.clearRunTimers(this.current); this.current.phase = 'done'; }
+    this.abortResponse();
+    if (this.current) { this.clearRunTimers(this.current); this.current.phase = 'done'; }
     for (const d of this.delegations.values()) d.abort?.abort(); // tasks are bound to the session, as in MOSS server mode
     if (this.asr) { this.usage.asrMs += this.asr.audioMs; this.asr.audioMs = 0; this.asr.close(); }
     void this.logUsage(reason);
@@ -397,13 +408,14 @@ export class RealtimeSession {
     if (this.attached) return this.error('session_option_mismatch', '会话已建立');
     const type = msg.delegation?.type;
     // server = our hosted sandbox agent (web search / files / data)
-    this.delegation = this.voiceOnly ? 'none' : type === 'client' ? 'client' : type === 'server' ? 'server' : 'none';
-    const scope = msg.memory_scope ?? 'session';
+    this.delegation = type === 'client' && this.mode !== 'website_trial' ? 'client'
+      : type === 'server' && this.mode === 'full' ? 'server' : 'none';
+    const scope = this.mode === 'install_trial' ? 'session' : msg.memory_scope ?? 'session';
     if (scope !== 'session' && scope !== 'user') return this.error('invalid_memory_scope', 'memory_scope 只能是 session 或 user');
     if (scope === 'user' && !this.user) return this.error('memory_scope_requires_user', '使用 memory_scope=user 时 URL 需带 user 参数');
     this.memoryScope = scope;
     // Extension (not in MOSS): pick the speech recogniser per session for A/B testing.
-    if (msg.asr_provider === 'deepseek' || msg.asr_provider === 'volc' || msg.asr_provider === 'local') {
+    if (this.mode !== 'install_trial' && ['deepseek', 'volc', 'local'].includes(msg.asr_provider)) {
       if (msg.asr_provider === 'volc' && !this.cfg.asr.apiKey) return this.error('invalid_public_request', '未配置火山语音识别');
       if (msg.asr_provider === 'deepseek' && !this.cfg.deepseek.apiKey) return this.error('invalid_public_request', '未配置 DeepSeek Key');
       this.asrProvider = msg.asr_provider;
@@ -543,6 +555,7 @@ export class RealtimeSession {
     const asr = this.createAsr(this.cfg.asr, this.asrProvider);
     if (asr instanceof DeepSeekChunkedAsr) asr.partialsWanted = () => !!this.current && this.current.phase !== 'done';
     this.asr = asr;
+    if (this.onMeter) asr.on('meter', this.onMeter);
     this.asrStartedAt = Date.now();
     asr.on('utterance', (u: AsrUtterance) => { this.asrFailures = 0; this.onUtterance(u); });
     asr.on('error', (err: Error) => console.error(`[${this.id}] asr error: ${err.message}`));
@@ -845,8 +858,27 @@ export class RealtimeSession {
       for (const s of chunker.push(masked)) pushPiece(s, true);
     };
 
+    const pending: LlmUsage = { promptTokens: 0, cachedTokens: 0, completionTokens: 0 };
+    const signal = run.abort.signal;
+    const progress = (usage: LlmUsage) => {
+      if (this.closed || signal.aborted) return;
+      Object.assign(pending, usage);
+      this.pendingLlm.add(pending);
+      this.onMeter?.();
+    };
+    // Abort listeners run synchronously, including on socket close. The
+    // voucher and the usage bill therefore see exactly the same settlement.
+    const settle = () => {
+      if (!this.pendingLlm.delete(pending)) return;
+      this.usage.llmPrompt += pending.promptTokens;
+      this.usage.llmCached += pending.cachedTokens;
+      this.usage.llmCompletion += pending.completionTokens;
+      if (!this.closed) this.onMeter?.();
+    };
+    signal.addEventListener('abort', settle, { once: true });
     try {
-      for await (const ev of chat(this.cfg.llm, messages, speechOnly ? [] : this.llmTools(run), run.abort.signal)) {
+      for await (const ev of chat(this.cfg.llm, messages, speechOnly ? [] : this.llmTools(run), signal, 800, progress)) {
+        if (this.closed || run.abort.signal.aborted) break;
         if (ev.type === 'text') {
           fullText += ev.delta;
           if (silent) continue;
@@ -867,14 +899,15 @@ export class RealtimeSession {
           callsComplete = ev.complete;
         } else if (ev.type === 'end') {
           textTruncated = ev.truncated;
-        } else {
-          this.usage.llmPrompt += ev.promptTokens; this.usage.llmCached += ev.cachedTokens; this.usage.llmCompletion += ev.completionTokens;
         }
       }
     } catch (err) {
       llmDone = true; notify();
       if (run.abort.signal.aborted) { await tts; if (run.failed) this.failRun(run); return; }
       throw err;
+    } finally {
+      signal.removeEventListener('abort', settle);
+      settle();
     }
     const hasVoiceCall = toolCalls.some(c => c.function.name === 'change_voice');
     if (hasVoiceCall) { fullText = ''; maskedText = ''; carryMarks.length = 0; silentMarks.length = 0; } // Only the tool's actual outcome may be spoken.
@@ -1121,6 +1154,8 @@ export class RealtimeSession {
       : 'volc';
     if (ttsProvider === 'deepseek') this.usage.ttsBillingDeepSeek += deepseekBillingChars(text);
     else if (ttsProvider === 'volc') this.usage.ttsChars += codepoints(text);
+    this.onMeter?.();
+    if (this.closed) return;
     const bytesPerMs = (run.rate * 2) / 1000;
     const chunkBytes = bytesPerMs * CHUNK_MS;
     let leftover: Buffer | null = null;
@@ -1566,8 +1601,14 @@ export class RealtimeSession {
         continue;
       }
       if (name === 'web_search') {
+        if (this.mode === 'install_trial' && !this.allowSearch?.()) {
+          toolReply('免费试用的联网搜索次数已用完');
+          continue;
+        }
         toolReply('（正在搜索）');
         this.searchCalls++;
+        this.onMeter?.();
+        if (this.closed) return;
         const inputTurn = run.inputTurn;
         void webSearch(this.cfg.search, String(args.query ?? ''))
           .then(results => results.length ? JSON.stringify(results.slice(0, 6)) : '没有搜到相关结果。')
@@ -1704,6 +1745,7 @@ export class RealtimeSession {
   }
 
   private attachFiles(msg: Json) {
+    if (this.mode === 'install_trial') return this.error('invalid_public_request', '试用会话不支持挂载服务端文件');
     const eventId = typeof msg.event_id === 'string' ? msg.event_id.slice(0, 128) : '';
     if (this.delegation !== 'server' || !this.store) return this.error('files_unavailable', '当前会话未启用平台托管任务', eventId);
     if ([...this.delegations.values()].some(d => d.status === 'running')) return this.error('files_attach_failed', '任务运行期间不能添加文件', eventId);
@@ -1881,16 +1923,35 @@ export class RealtimeSession {
     } catch (err) { console.error(`[${this.id}] memory update failed: ${(err as Error).message}`); }
   }
 
-  private async logUsage(reason: string) {
-    const minutes = (Date.now() - this.startedAt) / 60000;
+  private llmCost(prompt: number, cached: number, completion: number) {
+    return isLoopbackUrl(this.cfg.llm.baseUrl) ? 0 : ((prompt - cached) * 2 + cached * 0.04 + completion * 8) / 1e6;
+  }
+
+  private costs() {
     // List prices (元). DeepSeek speech is 50% off for now; we meter at list price to stay conservative.
     const asrPerHour = this.asrProvider === 'local' ? 0 : this.asrProvider === 'deepseek' ? 0.78 : /seedasr/.test(this.cfg.asr.resourceId) ? 1 : 4.5;
     const perSearch = { deepseek: 0.005, bocha: 0.036, tavily: 0.056, bing: 0 }[this.cfg.search.provider];
-    const cost = {
-      asr: (this.usage.asrMs / 3600000) * asrPerHour + this.searchCalls * perSearch,
+    return {
+      asr: ((this.usage.asrMs + (this.asr?.audioMs ?? 0)) / 3600000) * asrPerHour + this.searchCalls * perSearch,
       tts: (this.cfg.tts.provider === 'local' ? 0 : (this.usage.ttsChars / 10000) * 3) + (this.usage.ttsBillingDeepSeek / 10000) * 3,
-      llm: isLoopbackUrl(this.cfg.llm.baseUrl) ? 0 : ((this.usage.llmPrompt - this.usage.llmCached) * 2 + this.usage.llmCached * 0.04 + this.usage.llmCompletion * 8) / 1e6,
+      llm: this.llmCost(this.usage.llmPrompt, this.usage.llmCached, this.usage.llmCompletion),
     };
+  }
+
+  settledCost() {
+    const cost = this.costs();
+    return cost.asr + cost.tts + cost.llm;
+  }
+
+  inFlightCost() {
+    let cost = this.settledCost();
+    for (const usage of this.pendingLlm) cost += this.llmCost(usage.promptTokens, usage.cachedTokens, usage.completionTokens);
+    return cost;
+  }
+
+  private async logUsage(reason: string) {
+    const minutes = (Date.now() - this.startedAt) / 60000;
+    const cost = this.costs();
     const total = cost.asr + cost.tts + cost.llm;
     const sorted = [...this.latencies].sort((a, b) => a - b);
     const record = {

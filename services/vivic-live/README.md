@@ -9,7 +9,7 @@
 ## 一览
 
 - **做什么**：接收客户端的语音流，识别、判断要不要打断、调对话模型、合成语音回传；带工具调用、后台委派（`src/sandbox/agent.ts`：查网页、读附件、整理成文件）、按句板书标记同步（默认识别句中 `[cue:...]` 并在对应音频块前推送 `response.cue`，`session.update` 传 `cues: true` 时额外注入标记规则并兼容 `{{...}}`）、自定义角色名（`persona.name`）、长期记忆和按密钥计量。官网首页的语音体验也走它。
-- **入口**：`src/server.ts`（HTTP 和 WebSocket）→ `src/session.ts`（一次通话的状态机：协议事件、打断、工具与委派）。配置 `src/config.ts`，打断判断 `src/turn.ts`，数据（密钥、用量、记忆、文件，SQLite）`src/store.ts`，官网体验限额 `src/trial.ts`。
+- **入口**：`src/server.ts`（HTTP 和 WebSocket）→ `src/session.ts`（一次通话的状态机：协议事件、打断、工具与委派）。配置 `src/config.ts`，打断判断 `src/turn.ts`，数据（密钥、用量、记忆、文件，SQLite）`src/store.ts`，官网体验限额 `src/trial.ts`，安装试用限额和记账 `src/installTrial.ts`。
 - **对外接口**（鉴权都是 `Authorization: Bearer <密钥>`，浏览器可用 WebSocket 子协议 `["realtime", "bearer.<密钥>"]`；每把密钥是一个独立租户）：
   - `WSS /v1/realtime?model=…&user=…`：实时语音，协议见 `docs/reference/moss-live-realtime-api.txt`
   - `/v1/files`：上传（multipart，`file` + `purpose=user_data`）、列出、读取、下载内容、删除
@@ -23,7 +23,7 @@
 
 ## 环境变量
 
-全部在 `src/config.ts`、`src/server.ts`、`src/trial.ts` 里读取，密钥只从环境变量来，不写进日志。常用的：
+全部在 `src/config.ts`、`src/server.ts`、`src/trial.ts`、`src/installTrial.ts` 里读取，密钥只从环境变量来，不写进日志。常用的：
 
 | 变量 | 作用 | 默认 |
 | --- | --- | --- |
@@ -42,6 +42,12 @@
 | `LIVE_ALLOWED_ORIGINS` | 允许直连的网页来源 | 空 |
 | `TRIAL_SECONDS`、`TRIAL_SITE_MINUTES`、`TRIAL_MAX_CONCURRENT`、`TRIAL_PER_PERSON`、`TRIAL_ORIGINS` | 官网体验：单次时长、全站每天总分钟、同时体验人数、每人次数（0 不限）、允许的网页 | `180`、`300`、`4`、`0`、官网三个域名 |
 | `LIVE_DATA_DIR` | SQLite 和文件存放目录 | `data` |
+
+## 安装试用
+
+安装向导通过 `POST /v1/trial/install` 领券，通过 `GET /v1/trial/install/status` 查余额。凭证以 `vt_` 开头，数据库只保存 SHA-256 摘要。向导只写密钥，插件只向 `wss://edsionc.top/duplex/v1/realtime` 发送该凭证。若首次保存失败，同一安装编号可在首次建连前换发密钥。旧密钥立即失效，额度和到期日期沿用原券。安装试用使用单独的每日计数与并发名额，按北京时间划分日期。服务每 15 秒保存通话进度，断开时结清，每次成功连接至少扣 3 秒，最多扣到券内剩余额度。跨北京时间零点的预占和已用毫秒按各自所属日期计算。默认每券最多搜索 15 次，累计估算成本达到 3 元时结束试用。收到首个模型选择（含只有助手角色的首包）时，服务按请求和输出的 UTF-8 字节保守估算费用，真实用量报告优先。同批先核对报告再判断是否触顶。推理已开始的轮次如果在收到报告前中断，按已发生的估算结算。通话在排队期间结束时，响应头、保活注释、空行和空选择列表产生的模型费用为零。已经发生的语音识别费用照常结算。账单按 `itr_` 开头的编号保存在用量表。
+
+在本服务目录，运行 `node src/admin.ts trials list` 查看各券用量，`node src/admin.ts trials stats` 查看每日领取数和通话毫秒数，`node src/admin.ts trials disable <id>` 停用指定券。已连接的会话在下一次记账时检查停用状态。安装试用参数均以 `INSTALL_TRIAL_` 开头。各参数默认值、握手响应头和通话关闭原因见[安装试用接口](../../docs/dev/interfaces.md#安装试用)。
 
 ## 密钥和用量
 

@@ -195,16 +195,22 @@
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `apiKey` | 无 | 字符串，或 `{ source, provider, id }`。都没有时用环境变量 `VIVIC_VOICE_KEY` |
+| `apiKey` | 无 | 字符串，或 `{ source, provider, id }`。正式密钥优先于试用凭证，同类按 Talk、插件、网关环境变量 `VIVIC_VOICE_KEY` 的顺序选择 |
 | `model` | `duplex-live-1` | 写进连接地址的 `model` |
-| `url` | `wss://edsionc.top/duplex/v1/realtime` | 也可用环境变量 `VIVIC_VOICE_URL`。必须是 `wss`，本机回环才允许 `ws` |
+| `url` | `wss://edsionc.top/duplex/v1/realtime` | 依次取 Talk、插件、网关环境变量 `VIVIC_VOICE_URL` 和默认地址。仅正式密钥连接本机回环时允许 `ws` |
 | `voice` | 无 | 语气偏好，例如「轻声」，写入角色提示 |
 | `speaker` | 无 | 默认合成音色标识，例如 `zh_female_vv_uranus_bigtts`。仅主人可通过网关配置修改。解析顺序为 `raw.speakerId ?? raw.speaker ?? defaults.speaker` |
 | `cards` | `false` | 是否在实时语音会话中启用推卡片。通话配置的布尔值优先于插件配置 |
 
+当低优先级的正式密钥替代高优先级的试用凭证时，插件从正式密钥所在层向下取首个显式地址（缺省使用官方入口），若目标地址无效或任一更高层显式地址与其规范化 URL 不一致，插件会在创建 WebSocket 前报错。
+
+`npm run voice-key` 和安装向导第 6 步补填密钥时，共同核对 Talk、插件、展开 `$include` 的配置、终端、网关进程、服务管理器及其环境文件。等价地址按规范化的 `href` 合并。来源可核实且无冲突时，如果所有地址都为空或指向官方入口，向导只更新密钥。Talk 中已有正式密钥和唯一自建地址时，也可在该地址直接更换正式密钥。其余情况须选址。正式密钥可选已有地址、官方入口或手输地址（`wss://`，本机也可用 `ws://`），试用凭证只可确认官方入口。确认后，向导用一次 `config patch --stdin` 同时写入 `talk.realtime.providers.vivic` 的 `apiKey` 和 `url`，写入前先执行同一补丁的预检。回车取消会保留原配置。
+
+第 6 步检测到试用凭证与正式密钥跨层选址冲突时，直接引导换钥和选址，跳过领券及余额查询。非交互模式和 `--yes` 会打印修复命令 `cd ~/Vivic && npm run voice-key`。
+
 连接时请求头 `Authorization: Bearer <apiKey>`，查询参数 `model` 和 `user=vivic-core`。握手后发送 `{ action:"attach_session", delegation:{ type:"client" } }`。收到 `session_attached` 后，若配置了非空 `speaker`，先发送 `{ action:"change_voice", voice_name: speaker }`，随后发送 `session.update`，显式传入 `session.cards`、人设名 `Vivic` 和本轮工具。上行音频被转成 16 kHz、16 位、单声道，每帧 640 字节（20 毫秒）。下行二进制帧交给 OpenClaw 播放。
 
-插件认识的服务端动作包括：`session_attached`、`session.updated`、`pong`、`input.speech.started`、`input.speech.stopped`、`input.transcript.updated`、`input.transcript.done`、`input.transcript.revised`、`output.transcript.updated`、`output.transcript.done`，以及工具和音频相关事件（`src/bridge.js` 的 `receive`）。`input.transcript.revised` 插件会处理；当前语音服务的 `session.ts` 没有发出这个动作。
+插件认识的服务端动作包括：`session_attached`、`session.updated`、`session.closing`、`pong`、`input.speech.started`、`input.speech.stopped`、`input.transcript.updated`、`input.transcript.done`、`input.transcript.revised`、`output.transcript.updated`、`output.transcript.done`，以及工具和音频相关事件（`src/bridge.js` 的 `receive`）。`input.transcript.revised` 插件会处理；当前语音服务的 `session.ts` 没有发出这个动作。
 
 收到 `input.speech.started` 时，插件重置用户的临时转写并通知宿主。用户附和后，同一轮音频可以继续播放。服务端通过 `response.audio.stop` 或 `response.interrupted` 确认打断，宿主也可通过 `handleBargeIn()` 主动打断。
 
@@ -250,11 +256,11 @@ openclaw migrate apply vivicloud --yes
 - 请求头 `Authorization: Bearer <密钥>`。
 - 浏览器建不了这个头时，用 WebSocket 子协议 `["realtime", "bearer.<密钥>"]`。服务要求子协议里有 `realtime`，选中的也是 `realtime`。密钥从 `bearer.` 后面取出。
 
-密钥来自环境变量 `LIVE_API_KEYS`（逗号分隔，每个密钥算一个租户），或数据目录里另行记入的密钥（`store.tenantFor`）。两边都空、且 `LIVE_DEV_OPEN=1`、并且只绑在本机时，才不做校验；同样条件下绑到非本机地址，进程直接退出（`server.ts` 第 31 行）。没设 `LIVE_DEV_OPEN` 又没有密钥时进程照常监听，正式接口一律返回 401，体验接口不受影响。
+密钥来自环境变量 `LIVE_API_KEYS`（逗号分隔，每个密钥算一个租户），或数据目录里另行记入的密钥（`store.tenantFor`）。两边都空、且 `LIVE_DEV_OPEN=1`、并且只绑在本机时，才不做校验；同样条件下绑到非本机地址，进程直接退出。没设 `LIVE_DEV_OPEN` 又没有密钥时进程照常监听，正式接口一律返回 401，体验接口不受影响。
 
-注意：`LIVE_API_KEYS` 里的多把密钥目前共用同一个租户，附件和用量互相看得见。要分给不同客户，先改成每把密钥独立租户（已记入待修）。
+`LIVE_API_KEYS` 中的每把密钥按摘要生成独立租户编号，附件和用量按租户查询。
 
-体验接口不用这把密钥。它只接受 `TRIAL_ORIGINS` 里的网页来源，令牌放在子协议 `bearer.trial.xxxx`。见 `docs/website-trial.md`。
+官网体验接口不用这把密钥。它只接受 `TRIAL_ORIGINS` 里的网页来源，令牌放在子协议 `bearer.trial.xxxx`。见 `docs/website-trial.md`。
 
 ### HTTP
 
@@ -268,15 +274,49 @@ openclaw migrate apply vivicloud --yes
 | `GET /v1/files`、`GET /v1/files/:id`、`GET /v1/files/:id/content`、`DELETE /v1/files/:id` | 需要密钥。文件按租户隔离 |
 | `GET /v1/trial/status` | 官网体验余量。返回 `remaining_today`、`site_minutes_left`、`max_seconds` |
 | `POST /v1/trial/token` | 发一次性令牌，60 秒内有效。成功体含 `token`、`expires_in`、`max_seconds`、`remaining_today`、`url`、`protocols` |
+| `POST /v1/trial/install`、`GET /v1/trial/install/status` | 安装试用领券、查询本券状态。详见下节 |
 | 其他 `/v1/*` | 404 |
 
-体验的具体限制、错误码和前端写法以 `docs/website-trial.md` 为准，数值默认来自 `src/trial.ts`：单次 180 秒，全站每天 300 分钟，同时 4 路，每人每天默认不限。
+官网体验的具体限制、错误码和前端写法以 `docs/website-trial.md` 为准，数值默认来自 `src/trial.ts`：单次 180 秒，全站每天 300 分钟，同时 4 路，每人每天默认不限。
 
 带 `Origin` 的正式请求：来源必须在 `LIVE_ALLOWED_ORIGINS` 里，或与 `Host` 相同且是 https（本机也允许 http）。体验来源会自动并进这张允许表。
 
+### 安装试用
+
+公开地址为 `https://edsionc.top/duplex` 加下列路径。领券、查询和使用安装试用凭证的语音握手均拒绝带 `Origin` 的请求（403，`forbidden_origin`）。
+
+| 请求 | 结果 |
+| --- | --- |
+| `POST /v1/trial/install` | 请求体可为空或最多 4096 字节的 JSON 对象。可选 `install_id` 由 16 至 128 个英文字母、数字、下划线或短横线组成。成功返回 `api_key`、`quota_minutes`、`quota_seconds`、`valid_days`、`expires_at`、`max_session_seconds` 和实时通话 `url` |
+| 重复领取或超限 | 同一安装编号的券仍有效且从未建连、没有用量时，重试返回 200 和新密钥，旧密钥立即失效，原券的到期时间、额度和发券计数均保留。其他重复领取返回 409 `already_issued`，附 `status`、`expires_at`、`remaining_seconds`。每个地址每分钟最多请求 5 次，超出返回 429 `rate_limited`。地址或全站领券额度不足时返回 429 `ip_quota_exhausted` 或 `site_quota_exhausted`。格式无效返回 400 `invalid_request`，超长返回 413 |
+| `GET /v1/trial/install/status` | 传 `Authorization: Bearer vt_…`。返回 `status`、`active`、`remaining_seconds`、`quota_seconds`、`used_seconds`、`expires_at`（毫秒时间戳）和 `max_session_seconds`。状态依次判定为 `disabled`、`expired`、`exhausted`、`active`。距到期不足一秒计为 `expired`，时长余额不足一秒计为 `exhausted`。凭证无效返回 401 `invalid_api_key` |
+
+领券前，向导还会检查用户服务管理器的环境（Linux 的 systemd 和 macOS 的 launchd）。签发成功只写入 `talk.realtime.providers.vivic.apiKey`。安装试用的所有通话限定在 `wss://edsionc.top/duplex/v1/realtime` 的标准 443 端口。插件添加模型和用户参数前验证入口。
+
+模型流首次返回有效 `choices[0]` 或用量报告时开始计量。仅收到响应头、`: keep-alive`、空行或空 `choices` 时模型用量为零。同批有用量报告时按报告结算。
+
+试用凭证只能查询本券和建立语音通话。通话支持客户端工具、客户端委派和卡片，使用会话记忆和默认识别器。服务端文件、长期记忆、后台委派、正式用量和模型接口须使用正式密钥。官网继续使用 `trial.*` 一次性令牌。
+
+语音握手用 `X-Vivic-Error-Code` 指明原因。401 对应 `trial_invalid`，402 对应 `trial_expired`、`trial_exhausted`，429 对应 `trial_concurrent_limit`（同券正在通话）、`trial_rate_limited`（每小时建连上限）、`trial_site_exhausted`（全站时长用完）或 `trial_busy`（并发已满）。通话中先发 `session.closing`，其中 `data` 含 `code`、`reason` 和 `reconnect: false`，再以 1000 正常关闭。单次到时但券还有余额为 `trial_session_limit`，其他原因沿用失效、到期、耗尽或全站时长错误码。
+
+| 服务端环境变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `INSTALL_TRIAL_QUOTA_MINUTES` | 15 | 单券累计通话分钟数 |
+| `INSTALL_TRIAL_VALID_DAYS` | 14 | 自签发起有效天数 |
+| `INSTALL_TRIAL_MAX_SESSION_SECONDS` | 300 | 单次最长秒数 |
+| `INSTALL_TRIAL_MAX_COST_YUAN` | 3 | 单券累计估算成本上限，人民币元 |
+| `INSTALL_TRIAL_MAX_SEARCHES` | 15 | 单券累计联网搜索次数 |
+| `INSTALL_TRIAL_ISSUES_PER_IP_DAY` | 2 | 每个地址北京时间每日领取数 |
+| `INSTALL_TRIAL_ISSUES_PER_IP_MONTH` | 5 | 每个地址滚动 30 天领取数 |
+| `INSTALL_TRIAL_SITE_ISSUES_PER_DAY` | 100 | 全站北京时间每日领取数 |
+| `INSTALL_TRIAL_SITE_MINUTES` | 300 | 全站每日通话分钟数，含在途预占 |
+| `INSTALL_TRIAL_MAX_CONCURRENT` | 3 | 全站安装试用并发通话数 |
+| `INSTALL_TRIAL_HOURLY_CONNECTS` | 20 | 单券滚动一小时建连数 |
+
+
 ### WebSocket `/v1/realtime`
 
-查询参数 `model` 必填，否则握手被拒。`user` 可选，最长 128。全进程同时会话默认 10，每个密钥默认 5，超出 429。单场最长 1 小时；体验会话按 `TRIAL_SECONDS`。90 秒没有任何消息则关闭。
+查询参数 `model` 必填，否则握手被拒。`user` 可选，最长 128。全进程同时会话默认 10，每个密钥默认 5，超出 429。单场最长 1 小时；体验会话按 `TRIAL_SECONDS`。正式与官网会话空闲 90 秒关闭，安装试用会话空闲 60 秒关闭。
 
 客户端发来的文本消息都是 `{ action, ... }`。连接后除 `ping` 外必须先 `attach_session`。`src/session.ts` 的 `onText` 接受：
 
