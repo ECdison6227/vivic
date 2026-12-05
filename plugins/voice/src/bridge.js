@@ -13,6 +13,16 @@ export const VOICE_URL_CONFLICT_MESSAGE = '语音密钥与语音服务地址配�
 const FRAME_BYTES = 640; // 20 ms of mono 16 kHz PCM16
 const connectionError = () => new Error('语音服务连接失败');
 const nonEmptyString = value => typeof value === 'string' && value.trim().length > 0;
+const panelTypes = new Set(['text', 'sentence', 'stats', 'countdown', 'progress', 'stages', 'list', 'table', 'links']);
+
+function panelFence({ title, icon, blocks }) {
+  if (blocks.length > 4 || !blocks.every(block => panelTypes.has(block?.type)) ||
+      (icon !== undefined && typeof icon !== 'string')) return;
+  const clean = title.replace(/[\r\n\u2028\u2029]/g, '').replaceAll('"', '”').replaceAll('`', "'").trim();
+  const heading = [...clean].slice(0, 40).join('') || '卡片';
+  const fence = '```card panel title="' + heading + '"\n' + JSON.stringify({ title, icon, blocks }) + '\n```';
+  if (fence.length <= 8000) return fence;
+}
 
 const exhausted = '免费语音已用完。在电脑重跑安装填密钥，或去 vivic.edsionc.top 开通。';
 const invalid = '语音试用凭证已失效。在电脑重跑安装填密钥，或去 vivic.edsionc.top 开通。';
@@ -66,7 +76,8 @@ export class VivicVoiceBridge {
     this.input = createStreamingPcmResampler(this.format.sampleRateHz, 16_000);
     this.remainder = Buffer.alloc(0);
     this.pendingAudio = createRealtimeVoiceAudioQueue('reject-newest', () => this.finish(new Error('语音服务待发送音频过多')));
-    this.output = new VivicOutput(request, this.format, event => this.send(event));
+    this.cardIds = new Set();
+    this.output = new VivicOutput(request, this.format, event => this.send(event), (run, text) => this.flushCards(run, text));
     this.tools = new VivicTools(request, event => this.send(event), () => this.output.start());
     this.supportsToolResultContinuation = true;
     // The voice service has no silent completion for a native delegation's commentary.
@@ -144,6 +155,13 @@ export class VivicVoiceBridge {
   }
 
   send(event) { this.write(JSON.stringify(event)); }
+
+  flushCards(run, finalText) {
+    if (!run?.pendingCards?.length) return;
+    const cards = run.pendingCards.splice(0);
+    if (run.partialText) transcript(this.request, 'assistant', run, typeof finalText === 'string' ? finalText : run.partialText, true);
+    for (const fence of cards) this.request.onTranscript?.('assistant', fence, true);
+  }
 
   sendAudio(audio) {
     if (!audio.length || this.state === 'closed') return;
@@ -241,6 +259,7 @@ export class VivicVoiceBridge {
         if (run && !run.stopped && typeof data.text === 'string') {
           transcript(this.request, 'assistant', run, data.text, action === 'output.transcript.done');
           run.finalTranscript = action === 'output.transcript.done' ? data.text : undefined;
+          if (action === 'output.transcript.done') this.flushCards(run);
         }
         break;
       }
@@ -265,6 +284,18 @@ export class VivicVoiceBridge {
           ...(nonEmptyString(data.run_id) && { responseId: data.run_id }),
           ...(nonEmptyString(data.card_id) && { itemId: data.card_id }),
         });
+        if (this.config.cards === false || !nonEmptyString(data.run_id) ||
+            !nonEmptyString(data.card_id) || this.cardIds.has(data.card_id)) break;
+        const fence = panelFence(card);
+        if (!fence) break;
+        this.cardIds.add(data.card_id);
+        const run = this.output.active;
+        if (run?.partialText) {
+          (run.pendingCards ??= []).push(fence);
+        } else {
+          if (!run && !this.output.finished.has(data.run_id)) this.output.start(data);
+          this.request.onTranscript?.('assistant', fence, true);
+        }
         break;
       }
       case 'response.interrupted':
@@ -273,7 +304,7 @@ export class VivicVoiceBridge {
         const run = this.output.active;
         if (interrupted && run && (!data.run_id || !run.runId || data.run_id === run.runId) &&
             typeof data.text === 'string' && data.text !== run.finalTranscript) {
-          this.request.onTranscript?.('assistant', data.text, true);
+          transcript(this.request, 'assistant', run, data.text, true);
         }
         this.output.end(data, interrupted);
         this.tools.endSpeech(data.run_id);
@@ -333,6 +364,8 @@ export class VivicVoiceBridge {
     clearInterval(this.heartbeat);
     this.pendingAudio.clear();
     this.tools.close();
+    this.flushCards(this.output.active);
+    this.cardIds.clear();
     this.output.close();
     this.connection?.reject(error ?? new Error('语音服务会话已关闭'));
     this.socket?.terminate();

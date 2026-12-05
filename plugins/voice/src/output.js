@@ -5,10 +5,11 @@ import { pcmToMulaw, resamplePcm } from 'openclaw/plugin-sdk/realtime-voice-prov
 const sampleRate = 48_000;
 
 export class VivicOutput {
-  constructor(request, format, send) {
+  constructor(request, format, send, beforeEnd) {
     this.request = request;
     this.format = format;
     this.send = send;
+    this.beforeEnd = beforeEnd;
     this.contexts = [];
     this.marks = new Map();
     this.playing = new Set();
@@ -122,11 +123,13 @@ export class VivicOutput {
 
   end(data, interrupted) {
     const run = this.active;
-    if (interrupted) this.interrupt(data.run_id ?? run?.runId);
+    const runId = data.run_id ?? run?.runId;
+    if (interrupted) this.interrupt(runId);
+    if (runId) this.finished.add(runId);
     if (!run || (data.run_id && run.runId && data.run_id !== run.runId)) return;
+    this.beforeEnd(run, data.text);
     this.audioDone(data);
     this.active = undefined;
-    if (run.runId || data.run_id) this.finished.add(run.runId || data.run_id);
     this.dropUnscopedAudio = run.stopped;
     const cancelled = interrupted || run.stopped;
     this.request.onResponseDone?.({ responseId: run.id, status: cancelled ? 'cancelled' : 'completed' });

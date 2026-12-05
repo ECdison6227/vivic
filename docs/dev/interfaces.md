@@ -200,7 +200,7 @@
 | `url` | `wss://edsionc.top/duplex/v1/realtime` | 依次取 Talk、插件、网关环境变量 `VIVIC_VOICE_URL` 和默认地址。仅正式密钥连接本机回环时允许 `ws` |
 | `voice` | 无 | 语气偏好，例如「轻声」，写入角色提示 |
 | `speaker` | 无 | 默认合成音色标识，例如 `zh_female_vv_uranus_bigtts`。仅主人可通过网关配置修改。解析顺序为 `raw.speakerId ?? raw.speaker ?? defaults.speaker` |
-| `cards` | `false` | 是否在实时语音会话中启用推卡片。通话配置的布尔值优先于插件配置 |
+| `cards` | `true` | 是否在实时语音会话中启用推卡片。通话配置的布尔值优先于插件配置 |
 
 当低优先级的正式密钥替代高优先级的试用凭证时，插件从正式密钥所在层向下取首个显式地址（缺省使用官方入口），若目标地址无效或任一更高层显式地址与其规范化 URL 不一致，插件会在创建 WebSocket 前报错。
 
@@ -214,7 +214,7 @@
 
 收到 `input.speech.started` 时，插件重置用户的临时转写并通知宿主。用户附和后，同一轮音频可以继续播放。服务端通过 `response.audio.stop` 或 `response.interrupted` 确认打断，宿主也可通过 `handleBargeIn()` 主动打断。
 
-合法的 `response.card` 仅触发本次通话的 `onEvent` 诊断回调，只携带事件方向、类型，以及有值的 `responseId`（来自 `run_id`）和 `itemId`（来自 `card_id`）。`voice_changed` 同样只触发本地诊断，音色名 `data.name` 为非空字符串时记录在 `detail`。
+合法的 `response.card` 通过 `onTranscript('assistant', text, true)` 将 [panel 回答卡](../cards-protocol.md#一回答卡片对话里) 发给宿主，供手机实时显示并保存到聊天记录。同一通话按 `card_id` 去重，流式转写定稿后按接收顺序补发卡片。诊断事件仍只携带方向、类型，以及有值的 `responseId`（来自 `run_id`）和 `itemId`（来自 `card_id`）。围栏超过 8000 字符时只发诊断。`voice_changed` 只触发本地诊断，音色名 `data.name` 为非空字符串时记录在 `detail`。
 
 口头换声仅在当前连接生效。下一通电话重新使用主人的网关配置。若服务端对握手时的 `change_voice` 返回 `invalid_public_request`，插件继续握手，本次通话使用服务端默认音色。
 
@@ -238,7 +238,7 @@ openclaw migrate apply vivicloud --yes
 
 手机、大屏和插件共用 [cards-protocol.md](../cards-protocol.md)。
 
-- 第一节是对话里的回答卡：`summary`、`template`、`table`、`links`、`confirm`，以及安卓如何用终稿替换流式草稿。整理发生在 `plugins/replies`。
+- 第一节约定对话里的 `summary`、`template`、`table`、`links`、`confirm` 和语音通话的 `panel` 回答卡，以及安卓如何用终稿替换流式草稿。整理发生在 `plugins/replies`。
 - 第二节是首页和大屏上的固定面板：组件、来源、按钮、刷新、待办。写入发生在 `plugins/space`。`space-web/packages/contracts/src/` 是网页侧的同一套校验。
 
 改字段时三处一起改：卡片约定、`plugins/space/lib/tools.js` 与 `lib/blocks.js`、`space-web/packages/contracts`。

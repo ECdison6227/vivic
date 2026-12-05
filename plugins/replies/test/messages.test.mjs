@@ -185,6 +185,65 @@ function sameOnClient(input) {
     return direct;
 }
 
+test('语音 panel 独占一条，保留标题中的引号并将组件正文规范为单行', () => {
+    const header = 'panel title="行程”A”"';
+    for (const blocks of [
+        [{ type: 'text', text: '九点出发。\n带伞。' }, { type: 'sentence', runs: [{ text: '去公园' }] },
+            { type: 'stats', items: [{ label: '人数', value: '3' }] }, { type: 'countdown', items: [{ label: '截止', date: '2026-12-05' }] }],
+        [{ type: 'progress', items: [{ label: '准备', value: 75 }] }, { type: 'stages', items: [{ label: '出发', state: 'done' }] },
+            { type: 'list', items: [{ title: '车票' }] }, { type: 'table', columns: ['座位'], rows: [['A1']] }],
+    ]) {
+        const panel = { title: '行程"A"', icon: 'calendar', blocks };
+        const body = JSON.stringify(panel);
+        const messages = sameOnClient('出发了。\n' + card(header, JSON.stringify(panel, null, 2)) + '\n回头见。');
+        assert.deepEqual(messages.map(m => m.type), ['text', 'panel', 'text']);
+        assert.deepEqual(messages[1], { type: 'panel', title: '行程”A”', body, text: card(header, body) });
+    }
+});
+
+test('panel 的 links 删接口项，list 只删接口网址，公开文档和授权页保留', () => {
+    const header = 'panel title="资料"';
+    const blocked = { title: '接口', url: '/tools/invoke' };
+    const publicDoc = { title: '文档', url: 'https://api.example.org/v1/docs/guide' };
+    const consent = { title: '授权', url: 'https://api.example.org/oauth/authorize' };
+    const listItem = { title: '核对报名', lines: ['周五前'], done: false };
+    const panel = { title: '资料', blocks: [
+        { type: 'links', items: [publicDoc, blocked] }, { type: 'links', items: [blocked] },
+        { type: 'list', items: [{ ...listItem, url: 'http://localhost:8000' }, consent] },
+    ] };
+    const [result] = sameOnClient(card(header, JSON.stringify(panel)));
+    assert.deepEqual(JSON.parse(result.body).blocks, [
+        { type: 'links', items: [publicDoc] }, { type: 'list', items: [listItem, consent] },
+    ]);
+});
+
+test('panel 的接口链接全被移除、坏 JSON 或非法组件均降级为可读文字', () => {
+    const header = 'panel title="提醒"';
+    const blocks = [{ type: 'unknown', text: '九点出发' }, { type: 'sentence', runs: [{ text: '记得' }, { text: '带伞' }] },
+        { type: 'list', items: [{ title: '核对座位', value: 'A1' }] }];
+    for (const [body, expected] of [
+        [JSON.stringify({ blocks: [{ type: 'links', items: [{ title: '接口', url: 'https://api.example.org/private' }] }] }), '提醒'],
+        ['{"blocks":[', '提醒'], ['[]', '提醒'], ['null', '提醒'], ['{"blocks":[]}', '提醒'],
+        ['{"blocks":[null]}', '提醒'], [JSON.stringify({ blocks }), '提醒\n九点出发\n记得带伞\n核对座位 A1'],
+    ]) {
+        const input = card(header, body);
+        assert.equal(guardReply(input), expected);
+        const [message] = splitReply(input);
+        assert.equal(message.type, 'text');
+        assert.ok(message.issue);
+    }
+});
+
+test('panel 逐字校验整段正文和组件数量的上限', () => {
+    const header = 'panel title="提醒"';
+    const block = { type: 'text', text: '带伞' };
+    const body = JSON.stringify({ title: '提醒', blocks: [block] });
+    assert.equal(guardReply(card(header, body.padEnd(8000))), card(header, body));
+    assert.equal(guardReply(card(header, body.padEnd(8001))), '提醒\n带伞');
+    const five = card(header, JSON.stringify({ blocks: Array(5).fill(block) }));
+    assert.equal(guardReply(five), '提醒' + '\n带伞'.repeat(5));
+});
+
 test('付款请求和完整明细可恢复确认卡，报价、示例和金额不明的文字保留原样', () => {
     const ask = '请确认是否付款？';
     const rows = '项目：门票\n数量：2 张\n合计：160 元';

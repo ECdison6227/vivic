@@ -3,7 +3,8 @@ import { Lexer } from 'marked';
 import { cleanProse, containerEnd, inlineSpans, isJsonText, literalBlockEnd, safeTitle, summaryLead, summaryTitle, tableTitle } from './prose.js';
 
 const cardInfo = /^card\b/i;
-const cardHeader = /^card (summary|template|table|confirm) (title|label)="([^"\r\n]+)"$/;
+const cardHeader = /^card (summary|template|table|confirm|panel) (title|label)="([^"\r\n]+)"$/;
+const panelTypes = new Set(['text', 'sentence', 'stats', 'countdown', 'progress', 'stages', 'list', 'table', 'links']);
 const missingFence = '卡片缺少结束围栏';
 
 // Explicit Vivic card headers and closers are part of the wire protocol.
@@ -159,6 +160,44 @@ function validTable(lines) {
         header.length > 0 && divider.length === header.length && divider.every(s => /^:?-+:?$/.test(s.trim()));
 }
 
+function readPanel(body) {
+    let card;
+    try { card = JSON.parse(body.trim()); }
+    catch { return; }
+    if (!Array.isArray(card?.blocks)) return { card };
+    const blocks = card.blocks;
+    const valid = body.length <= 8000 && blocks.length >= 1 && blocks.length <= 4 &&
+        blocks.every(block => panelTypes.has(block?.type));
+    const hasEndpoint = url => typeof url === 'string' && (endpoint(url) || containsEndpoint(url));
+    card.blocks = blocks.filter(block => {
+        if (block?.type === 'links') {
+            if (!Array.isArray(block.items)) return false;
+            block.items = block.items.filter(item => !hasEndpoint(item?.url));
+            return block.items.length > 0;
+        }
+        if (block?.type === 'list' && Array.isArray(block.items)) {
+            for (const item of block.items) if (hasEndpoint(item?.url)) delete item.url;
+        }
+        return true;
+    });
+    if (!valid || !card.blocks.length) return { card };
+    const normalized = JSON.stringify({ title: card.title, icon: card.icon, blocks: card.blocks });
+    return { card, body: normalized.length <= 8000 ? normalized : undefined };
+}
+
+// Only render display fields from a rejected panel. URLs, metadata and JSON syntax stay out of prose.
+function panelBlockText(block) {
+    const words = values => values.filter(v => typeof v === 'string' || typeof v === 'number').join(' ');
+    const array = value => Array.isArray(value) ? value : [];
+    return [
+        block?.title, block?.text, array(block?.runs).map(run => typeof run?.text === 'string' ? run.text : '').join(''),
+        block?.aside, block?.empty,
+        ...array(block?.items).map(item => words([item?.title, item?.label, item?.value, item?.unit, item?.suffix,
+            item?.day, item?.date, item?.tag, item?.note, ...array(item?.lines)])),
+        words(array(block?.columns)), ...array(block?.rows).map(row => words(array(row?.cells ?? row))),
+    ].filter(v => typeof v === 'string' && v.trim()).join('\n');
+}
+
 function cardMessage(info, type, title, body) {
     // A Markdown example in a summary can itself end with three backticks.
     let width = 3;
@@ -186,11 +225,14 @@ function readCard(info, lines, closed, inferred = false) {
             return closed ? { type: 'empty-links' } : { type: 'empty-links', issue: missingFence };
     }
     const body = lines.join('\n');
+    const panelHeader = /^card\s+panel\b/i.test(info);
+    const panel = panelHeader && readPanel(body);
     let issue;
     if (!closed) issue = missingFence;
     else if (!type || info.includes('`')) issue = '卡片类型或标题格式无效';
     else if (header && (!title || header[2] !== (type === 'template' ? 'label' : 'title'))) issue = '卡片缺少正确的 title 或 label';
     else if (!body.trim()) issue = '卡片正文为空';
+    else if (type === 'panel' && !panel?.body) issue = '面板正文或组件无效';
     else if (type === 'summary' ? nestedCard(lines) : lines.some(line => /^ {0,3}(`{3,}|~{3,})\s*card\b/i.test(line))) issue = '卡片中出现另一张卡片';
     else if (type === 'links' && !lines.every(line => linkUrl(line))) issue = '链接行需要网址或「标题 | 网址」';
     else if (type === 'confirm' && !validConfirm(lines)) issue = '核对行需要「项目 | 值」，合计只能放在末行';
@@ -205,11 +247,23 @@ function readCard(info, lines, closed, inferred = false) {
         }
         // An ambiguous bare header stays prose unless we removed an endpoint from its body.
         if (inferred && !filtered) return;
-        const readable = [title, lines.join('\n')].filter(Boolean).join('\n') || (linksHeader ? 'links' : info);
+        let name = title;
+        if (panelHeader) {
+            if (typeof panel?.card?.title === 'string') name = panel.card.title.trim() || title;
+            name ||= '卡片';
+            lines = Array.isArray(panel?.card?.blocks) ? panel.card.blocks.map(panelBlockText).filter(Boolean) : [];
+        }
+        const readable = [name, lines.join('\n')].filter(Boolean).join('\n') || (linksHeader ? 'links' : info);
         // After removing the outer fence, its literal contents must not open another fence.
         const text = readable.split('\n').map(line => bareInfo(line) ? '\\' + line :
             line.replace(/^( {0,3})(?=`{3,}|~{3,})/, '$1\\')).join('\n');
         return { type: 'text', text, issue };
+    }
+    if (type === 'panel') {
+        const original = typeof panel.card.title === 'string' ? panel.card.title : title;
+        const clean = original.replace(/[\r\n\u2028\u2029]/g, '').replaceAll('"', '”').replaceAll('`', "'").trim();
+        const name = [...clean].slice(0, 40).join('') || '卡片';
+        return cardMessage(`card panel title="${name}"`, type, name, panel.body);
     }
     const content = type === 'links' || type === 'confirm' ? lines.map(line => fieldsOf(line).join(' | ')).join('\n') : body;
     return cardMessage(info, type, title, content);
