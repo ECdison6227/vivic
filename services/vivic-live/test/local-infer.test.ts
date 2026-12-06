@@ -831,7 +831,7 @@ test('sglang 默认拒绝注册及派发客户端工具和客户端委派，模�
   while (!events.some(e => e.action === 'response.card') && Date.now() < deadline) await sleep(10);
   assert.equal(events.find(e => e.action === 'response.card')?.data.card.title, '本地卡片');
   assert.equal(requests.length, 2);
-  assert.deepEqual(requests[0].tools.map((t: ToolSpec) => t.function.name), ['show_card']);
+  assert.deepEqual(requests[0].tools.map((t: ToolSpec) => t.function.name), ['show_card', 'end_call']);
   assert.match(requests[1].messages[0].content, /show_card/);
   for (const request of requests) assert.doesNotMatch(JSON.stringify(request.messages), /openclaw_agent_consult|delegate_task|web_search/);
   assert.ok(!events.some(e => ['response.function_call_arguments.done', 'session.delegation.created', 'response.done'].includes(e.action)));

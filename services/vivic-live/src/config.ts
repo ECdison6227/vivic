@@ -120,6 +120,8 @@ export interface Config {
   search: { provider: 'deepseek' | 'bing' | 'bocha' | 'tavily' | 'off'; key?: string };
   /** Directory for the SQLite database and stored files. */
   dataDir: string;
+  /** Short buffer (ms) after farewell audio is sent before closing WebSocket on end_call (default 2500). */
+  farewellCloseDelayMs: number;
   /** Debug only: append conversation events (with text) to this file. Off unless LIVE_TRANSCRIPT_LOG is set. */
   transcriptLog?: string;
 }
@@ -145,6 +147,13 @@ function parseToolFallback(raw: string | undefined, fallback: LlmToolFallback): 
   if (v === 'none') return 'off';
   if (v === 'prompt' || v === 'off') return v;
   throw new Error(`LIVE_LLM_TOOL_FALLBACK 只能是 prompt 或 off（当前值：${raw}）`);
+}
+
+function nonNegativeMs(raw: string | undefined, fallback: number, name: string): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) throw new Error(`${name} 必须是非负毫秒数`);
+  return Math.round(n);
 }
 
 function optionalMs(raw: string | undefined, fallback: number | undefined, name: string): number | undefined {
@@ -301,6 +310,7 @@ export function loadConfig(env = process.env): Config {
     // DeepSeek Search (5 元/千次) when a DeepSeek key exists; LIVE_SEARCH_PROVIDER overrides. Off under sglang.
     search: pickSearch(env, dsKey, profile),
     dataDir: env.LIVE_DATA_DIR || 'data',
+    farewellCloseDelayMs: nonNegativeMs(env.LIVE_FAREWELL_CLOSE_DELAY_MS, 2500, 'LIVE_FAREWELL_CLOSE_DELAY_MS'),
     transcriptLog: env.LIVE_TRANSCRIPT_LOG || undefined,
   };
 }

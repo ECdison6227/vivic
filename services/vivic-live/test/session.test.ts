@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { harness, llmText, llmTool, sleep } from './helpers.ts';
+import { readCard } from '../src/tools/card.ts';
 import { resolveVoice } from '../src/tools/voice.ts';
 
 const vivi = 'zh_female_vv_uranus_bigtts';
@@ -1009,4 +1010,421 @@ test('literal {{template_var}} and unextracted [cue:...] survive intact in deleg
   await h.waitFor('response.audio.done', 3);
   const failedAssistant = h.requests[3].messages.filter((m: any) => m.role === 'assistant').at(-1);
   assert.equal(failedAssistant.content, '……（语音中断）');
+});
+
+test('end_call waits for playback.completed (or remaining-duration fallback) before starting farewellCloseDelayMs and gently closing', async t => {
+  await t.test('normal spoken farewell waits for playback.completed before counting down farewellCloseDelayMs', async t => {
+    const farewell = '好的，今天先聊到这，拜拜！';
+    const h = harness({
+      llm: () => llmTool('bye_1', 'end_call', JSON.stringify({ reason: 'user_farewell' }), farewell),
+      ttsChunks: 8, // 800 ms per segment x 2 segments = 1600 ms > LEAD_MS (500 ms)
+      ttsDelayMs: 5,
+    }, { farewellCloseDelayMs: 80 });
+    t.after(() => h.session.close());
+
+    h.asr.say('今天先聊到这，拜拜', true);
+    const [ending] = await h.waitFor('session.ending');
+    assert.equal(ending.data.reason, 'user_farewell');
+    assert.ok(ending.data.run_id && ending.data.turn_id);
+    assert.equal(h.closes.length, 0);
+    assert.equal(h.find('response.audio.done').length, 0);
+
+    const sys = String(h.requests[0].messages[0].content);
+    assert.match(sys, /end_call/);
+    assert.match(sys, /排除转述或故事/);
+    const endTool = h.requests[0].tools.find((x: any) => x.function.name === 'end_call');
+    assert.ok(endTool);
+    assert.deepEqual(endTool.function.parameters.properties.reason.enum, ['user_farewell', 'completed']);
+    assert.equal(endTool.function.parameters.required, undefined);
+
+    const [audioDone] = await h.waitFor('response.audio.done');
+    assert.equal(audioDone.data.run_id, ending.data.run_id);
+    assert.equal(h.ttsRequests.length, 2);
+    assert.equal(h.binaries, 16, 'all farewell audio chunks across both segments sent');
+    assert.equal(h.find('output.transcript.done')[0].data.text, farewell);
+    assert.equal(h.find('response.function_call_arguments.done').length, 0, 'end_call stays server-internal');
+
+    // Hold longer than farewellCloseDelayMs (80 ms) BEFORE sending playback.completed: must NOT close yet.
+    await sleep(180);
+    assert.equal(h.closes.length, 0, 'countdown must not start before playback.completed');
+    assert.equal(h.find('response.ended').length, 0);
+
+    // Client reports playback.completed -> response.ended fires, then farewellCloseDelayMs (80 ms) closes gently.
+    h.send({ action: 'playback.completed', ...audioDone.data });
+    assert.deepEqual(h.find('response.ended').map(e => e.data), [
+      { run_id: ending.data.run_id, turn_id: ending.data.turn_id, status: 'completed' },
+    ]);
+    assert.equal(h.closes.length, 0, 'still in farewellCloseDelayMs buffer right after playback.completed');
+
+    const closeDeadline = Date.now() + 1000;
+    while (!h.closes.length && Date.now() < closeDeadline) await sleep(10);
+    assert.deepEqual(h.closes, [{ code: 1000, reason: 'user_farewell' }]);
+  });
+
+  await t.test('missing playback.completed falls back after remaining estimated playback duration, then enters farewell buffer', async t => {
+    const h = harness({
+      llm: () => llmTool('bye_fallback', 'end_call', JSON.stringify({ reason: 'completed' })),
+      ttsChunks: 4, // 400 ms estimated playback duration
+    }, { farewellCloseDelayMs: 90 });
+    t.after(() => h.session.close());
+
+    // Use server playback mode (fallback = remaining ~400 ms + 50 ms) and also verify textless fallback speech.
+    h.send({ action: 'media.configure', playback: 'server' });
+    h.asr.say('没别的事了，挂了吧', true);
+    const [ending] = await h.waitFor('session.ending');
+    assert.equal(ending.data.reason, 'completed');
+    await h.waitFor('response.audio.done');
+    assert.deepEqual(h.ttsRequests.map(r => r.text), ['好的，再见！']);
+
+    // At 200 ms (< ~450 ms remaining playback fallback), neither response.ended nor close has happened.
+    await sleep(200);
+    assert.equal(h.find('response.ended').length, 0, 'waits for remaining estimated audio duration');
+    assert.equal(h.closes.length, 0);
+
+    // Once remaining audio fallback fires response.ended, it enters the 90 ms farewell buffer before closing.
+    await h.waitFor('response.ended');
+    assert.equal(h.closes.length, 0, 'enters farewell buffer after fallback completion');
+    const closeDeadline = Date.now() + 1000;
+    while (!h.closes.length && Date.now() < closeDeadline) await sleep(10);
+    assert.deepEqual(h.closes, [{ code: 1000, reason: 'user_farewell' }]);
+  });
+});
+
+test('user barge-in and VAD speech windows during farewell speech or farewellCloseDelayMs pause, cancel or resume hangup accurately', async t => {
+  const speechOnsetPcm = Buffer.alloc(120 * 32, 0x20); // 120 ms loud PCM16 -> input.speech.started
+  const silenceHangoverPcm = Buffer.alloc(400 * 32, 0); // 400 ms silent PCM16 -> input.speech.stopped
+
+  await t.test('barge-in while farewell audio is streaming cancels hangup', async t => {
+    let turn = 0;
+    const h = harness({
+      llm: () => ++turn === 1
+        ? llmTool('bye_mid', 'end_call', '{}', '好的，祝你今天一切顺利，我们下次再接着聊，再见！')
+        : llmText('还在呢，你说。'),
+      ttsChunks: 30,
+      ttsDelayMs: 20,
+    }, { farewellCloseDelayMs: 100 });
+    t.after(() => h.session.close());
+
+    h.asr.say('先这样，拜拜', true);
+    await h.waitFor('session.ending');
+    await h.waitFor('response.audio.started');
+    await sleep(60);
+
+    h.asr.say('等等，还有个事想问', true);
+    await h.waitFor('response.interrupted');
+    const [, done2] = await h.waitFor('response.audio.done', 1);
+    const secondDone = done2 ?? h.find('response.audio.done')[0];
+    assert.equal(h.find('output.transcript.done')[0].data.text, '还在呢，你说。');
+    h.send({ action: 'playback.completed', ...secondDone.data });
+    await sleep(220);
+    assert.equal(h.closes.length, 0, 'hangup cancelled after mid-speech barge-in');
+  });
+
+  await t.test('VAD speech.started + speech.stopped pauses farewell countdown for ASR final; valid speech cancels hangup', async t => {
+    let turn = 0;
+    const h = harness({
+      llm: () => {
+        const idx = ++turn;
+        if (idx === 1) return llmTool('bye_buf_1', 'end_call', '{"reason":"user_farewell"}', '好的，再见！');
+        if (idx === 2) return llmText('明天上午九点营业。');
+        return llmTool('bye_buf_2', 'end_call', '{"reason":"user_farewell"}', '不客气，拜拜！');
+      },
+      ttsChunks: 1,
+    }, { farewellCloseDelayMs: 100, farewellAsrWaitMs: 600 });
+    t.after(() => h.session.close());
+
+    h.asr.say('拜拜', true);
+    await h.waitFor('session.ending', 1);
+    const [done1] = await h.waitFor('response.audio.done', 1);
+    h.send({ action: 'playback.completed', ...done1.data });
+    await h.waitFor('response.ended', 1);
+
+    // 30 ms into the 100 ms buffer: user opens mouth -> speech.started, then finishes speaking -> speech.stopped.
+    await sleep(30);
+    h.session.onBinary(speechOnsetPcm);
+    assert.equal(h.find('input.speech.started').length, 1);
+    h.session.onBinary(silenceHangoverPcm);
+    assert.equal(h.find('input.speech.stopped').length, 1);
+
+    // Wait 180 ms (> original 100 ms farewellCloseDelayMs) while ASR is still finalizing: must stay open!
+    await sleep(180);
+    assert.equal(h.closes.length, 0, 'farewell countdown stays paused after speech.stopped while awaiting ASR final');
+
+    // Delayed ASR final transcript arrives -> cancels hangup and answers new question.
+    h.asr.say('慢着，明天几点营业', true);
+    const [, done2] = await h.waitFor('response.audio.done', 2);
+    assert.equal(h.find('output.transcript.done')[1].data.text, '明天上午九点营业。');
+    h.send({ action: 'playback.completed', ...done2.data });
+    await sleep(200);
+    assert.equal(h.closes.length, 0);
+
+    // User says goodbye again -> playback.completed -> closes cleanly.
+    h.asr.say('好嘞谢谢，再见', true);
+    await h.waitFor('session.ending', 2);
+    const [, , done3] = await h.waitFor('response.audio.done', 3);
+    h.send({ action: 'playback.completed', ...done3.data });
+    const closeDeadline = Date.now() + 1000;
+    while (!h.closes.length && Date.now() < closeDeadline) await sleep(10);
+    assert.deepEqual(h.closes, [{ code: 1000, reason: 'user_farewell' }]);
+  });
+
+  await t.test('false trigger / empty recognition or bounded ASR timeout resumes farewell hangup', async t => {
+    // Subcase 1: empty recognition ("") after speech.stopped immediately resumes remaining buffer.
+    const hEmpty = harness({
+      llm: () => llmTool('bye_empty', 'end_call', '{}', '再见！'),
+      ttsChunks: 1,
+    }, { farewellCloseDelayMs: 90, farewellAsrWaitMs: 2000 });
+    t.after(() => hEmpty.session.close());
+
+    hEmpty.asr.say('拜拜', true);
+    const [d1] = await hEmpty.waitFor('response.audio.done');
+    hEmpty.send({ action: 'playback.completed', ...d1.data });
+    await sleep(25);
+    hEmpty.session.onBinary(speechOnsetPcm);
+    hEmpty.session.onBinary(silenceHangoverPcm);
+    await sleep(120);
+    assert.equal(hEmpty.closes.length, 0, 'still waiting for ASR final before empty transcript');
+
+    hEmpty.asr.say('   ', true); // empty ASR final -> resumes remaining ~65 ms buffer without waiting 2000 ms
+    const emptyDeadline = Date.now() + 400;
+    while (!hEmpty.closes.length && Date.now() < emptyDeadline) await sleep(10);
+    assert.deepEqual(hEmpty.closes, [{ code: 1000, reason: 'user_farewell' }]);
+
+    // Subcase 2: pure VAD false trigger with zero ASR events resumes after bounded farewellAsrWaitMs.
+    const hNoise = harness({
+      llm: () => llmTool('bye_noise', 'end_call', '{}', '再见！'),
+      ttsChunks: 1,
+    }, { farewellCloseDelayMs: 60, farewellAsrWaitMs: 160 });
+    t.after(() => hNoise.session.close());
+
+    hNoise.asr.say('再见', true);
+    const [d2] = await hNoise.waitFor('response.audio.done');
+    hNoise.send({ action: 'playback.completed', ...d2.data });
+    await sleep(20);
+    hNoise.session.onBinary(speechOnsetPcm); // continuous noise holds VAD speaking=true, ASR emits nothing
+    await sleep(90);
+    assert.equal(hNoise.closes.length, 0, 'paused while within farewellAsrWaitMs');
+    const noiseDeadline = Date.now() + 600;
+    while (!hNoise.closes.length && Date.now() < noiseDeadline) await sleep(10);
+    assert.deepEqual(hNoise.closes, [{ code: 1000, reason: 'user_farewell' }]);
+  });
+});
+
+test('auto_end_call=false disables end_call, preserves reserved name check, and resumes queued tool follow-ups when cancelling farewell', async t => {
+  await t.test('validation, disable/enable toggle, and reserved name enforcement', async t => {
+    const h = harness({
+      llm: () => llmTool('forced_end', 'end_call', '{"reason":"user_farewell"}', '好的，拜拜！'),
+      ttsChunks: 1,
+    }, { farewellCloseDelayMs: 60 });
+    t.after(() => h.session.close());
+
+    h.send({ action: 'session.update', session: { auto_end_call: 'false' } });
+    assert.match(h.find('session.updated').at(-1).data.error, /auto_end_call/);
+
+    h.send({ action: 'session.update', session: { tools: [{ name: 'end_call', description: '客户端自定义挂断' }] } });
+    assert.match(h.find('session.updated').at(-1).data.error, /end_call/);
+
+    h.send({ action: 'session.update', session: { auto_end_call: false, tools: [{ name: 'end_call', description: '仍不可覆盖保留名' }] } });
+    assert.match(h.find('session.updated').at(-1).data.error, /end_call/);
+
+    h.send({ action: 'session.update', session: { auto_end_call: false } });
+    assert.deepEqual(h.find('session.updated').at(-1).data, { error: '', tools: [] });
+
+    h.asr.say('拜拜', true);
+    const [done1] = await h.waitFor('response.audio.done', 1);
+    assert.ok(!h.requests[0].tools.some((x: any) => x.function.name === 'end_call'));
+    assert.ok(!String(h.requests[0].messages[0].content).includes('end_call'));
+    assert.equal(h.find('session.ending').length, 0);
+    h.send({ action: 'playback.completed', ...done1.data });
+    await sleep(140);
+    assert.equal(h.closes.length, 0);
+
+    h.send({ action: 'session.update', session: { auto_end_call: true } });
+    h.asr.say('再见啦', true);
+    await h.waitFor('session.ending', 1);
+    assert.ok(h.requests[1].tools.some((x: any) => x.function.name === 'end_call'));
+    assert.match(h.requests[1].messages.find((m: any) => m.tool_call_id === 'forced_end').content, /已关闭自动挂断/);
+    const [, done2] = await h.waitFor('response.audio.done', 2);
+    h.send({ action: 'playback.completed', ...done2.data });
+    const closeDeadline = Date.now() + 1000;
+    while (!h.closes.length && Date.now() < closeDeadline) await sleep(10);
+    assert.deepEqual(h.closes, [{ code: 1000, reason: 'user_farewell' }]);
+  });
+
+  await t.test('disabling auto_end_call during pending farewell reschedules queued async tool follow-up unless session is closed', async t => {
+    let step = 0;
+    const h = harness({
+      llm: () => {
+        const idx = ++step;
+        if (idx === 1) return llmTool('async_q', 'lookup_order', '{"id":"101"}', '我帮你查一下订单。');
+        if (idx === 2) return llmTool('bye_q', 'end_call', '{"reason":"user_farewell"}', '好的，再见！');
+        return llmText('订单已经发货了。');
+      },
+      ttsChunks: 1,
+    }, { farewellCloseDelayMs: 400 });
+    t.after(() => h.session.close());
+
+    h.send({
+      action: 'session.update',
+      session: { tools: [{ name: 'lookup_order', description: '查订单', execution_mode: 'async_query', read_only: true }] },
+    });
+    h.asr.say('查下101订单', true);
+    const [call] = await h.waitFor('response.function_call_arguments.done');
+    const [done1] = await h.waitFor('response.audio.done', 1);
+    h.send({ action: 'playback.completed', ...done1.data });
+    await h.waitFor('response.ended', 1);
+
+    // User says goodbye before async tool finishes -> enters farewell buffer.
+    h.asr.say('不等了先拜拜', true);
+    await h.waitFor('session.ending', 1);
+    const [, done2] = await h.waitFor('response.audio.done', 2);
+    h.send({ action: 'playback.completed', ...done2.data });
+    await h.waitFor('response.ended', 2);
+
+    // Async tool result arrives while pendingFarewell is suppressing drain().
+    h.send({ action: 'conversation.item.create', item: { type: 'function_call_output', call_id: call.data.call_id, output: '{"status":"shipped"}' } });
+    h.send({ action: 'response.create', response: { call_ids: [call.data.call_id] } });
+    await sleep(60);
+    assert.equal(h.requests.length, 2, 'follow-up suppressed while farewell hangup is still pending');
+
+    // Client disables auto_end_call -> cancels farewell AND immediately resumes queued tool follow-up!
+    h.send({ action: 'session.update', session: { auto_end_call: false } });
+    const [, , done3] = await h.waitFor('response.audio.done', 3);
+    assert.equal(h.find('output.transcript.done')[2].data.text, '订单已经发货了。');
+    h.send({ action: 'playback.completed', ...done3.data });
+    await sleep(450);
+    assert.equal(h.closes.length, 0);
+
+    // Once session is closed, subsequent updates never schedule new LLM requests.
+    h.session.close();
+    const reqCountAfterClose = h.requests.length;
+    h.send({ action: 'session.update', session: { auto_end_call: false } });
+    await sleep(50);
+    assert.equal(h.requests.length, reqCountAfterClose);
+  });
+});
+
+test('links cards support optional cta up to 12 chars, enforce strict public URLs (incl. fec0::/10 & doc IPv6) on links while keeping LAN URLs on list items', async t => {
+  // 1. Backward compatibility (no cta) + optional cta trimming & 12-char truncation + public IPv6 allowed.
+  const cleaned = readCard({
+    title: '推荐入口',
+    blocks: [{
+      type: 'links',
+      items: [
+        { title: '产品主页', url: 'https://vivic.edsionc.top/live', extra: 'ignored' },
+        { title: '在线体验', url: 'https://vivic.edsionc.top/try', note: '免安装试用', cta: '  立即体验  ' },
+        { title: '开发文档', url: 'https://vivic.edsionc.top/docs', cta: '立即点击打开完整开发文档查看' },
+        { title: '公网IPv6节点', url: 'https://[2606:4700:4700::1111]/dns', cta: '查看节点' },
+      ],
+    }],
+  });
+  assert.deepEqual(cleaned, {
+    title: '推荐入口',
+    blocks: [{
+      type: 'links',
+      items: [
+        { title: '产品主页', url: 'https://vivic.edsionc.top/live' },
+        { title: '在线体验', url: 'https://vivic.edsionc.top/try', note: '免安装试用', cta: '立即体验' },
+        { title: '开发文档', url: 'https://vivic.edsionc.top/docs', cta: '立即点击打开完整开发文…' },
+        { title: '公网IPv6节点', url: 'https://[2606:4700:4700::1111]/dns', cta: '查看节点' },
+      ],
+    }],
+  });
+  assert.equal((cleaned.blocks[0] as any).items[2].cta.length, 12);
+  assert.equal('cta' in (cleaned.blocks[0] as any).items[0], false);
+
+  // 2. links block strictly rejects empty/invalid cta, dangerous schemes, private/loopback/site-local/doc/reserved IPs & internal hosts.
+  for (const badItem of [
+    { title: '空按钮', url: 'https://example.com', cta: '   ' },
+    { title: '非文字按钮', url: 'https://example.com', cta: 123 },
+    { title: '脚本', url: 'javascript:alert(1)', cta: '打开' },
+    { title: '数据协议', url: 'data:text/html,<script>alert(1)</script>', cta: '打开' },
+    { title: '本机名', url: 'http://localhost:3000/admin', cta: '打开' },
+    { title: '本机回环', url: 'http://127.0.0.1:18790/v1/usage', cta: '打开' },
+    { title: '内网A类', url: 'http://10.0.0.8/secret', cta: '打开' },
+    { title: '内网B类', url: 'http://172.16.10.2/panel', cta: '打开' },
+    { title: '内网C类', url: 'http://192.168.1.1/login', cta: '打开' },
+    { title: '文档网段v4', url: 'http://192.0.2.10/doc', cta: '打开' },
+    { title: '基准测试v4', url: 'http://198.18.0.1/bench', cta: '打开' },
+    { title: '云元数据', url: 'http://169.254.169.254/latest/meta-data/', cta: '打开' },
+    { title: 'IPv6未指定', url: 'http://[::]/', cta: '打开' },
+    { title: 'IPv6回环', url: 'http://[::1]:8080/', cta: '打开' },
+    { title: 'IPv4映射回环', url: 'http://[::ffff:127.0.0.1]/', cta: '打开' },
+    { title: 'IPv6唯一本地', url: 'http://[fd12:3456::1]/', cta: '打开' },
+    { title: 'IPv6链路本地', url: 'http://[fe80::1]/', cta: '打开' },
+    { title: 'IPv6站点本地fec0', url: 'http://[fec0::1]/', cta: '打开' },
+    { title: 'IPv6站点本地feff', url: 'http://[feff::1]/', cta: '打开' },
+    { title: 'IPv6文档段2001:db8', url: 'http://[2001:db8::1]/', cta: '打开' },
+    { title: 'IPv6新文档段3fff', url: 'http://[3fff::1]/', cta: '打开' },
+    { title: 'IPv6黑洞段100::', url: 'http://[100::1]/', cta: '打开' },
+    { title: 'IPv6协议保留2001:2::', url: 'http://[2001:2::1]/', cta: '打开' },
+    { title: 'IPv6保留6to4', url: 'http://[2002:c0a8:101::1]/', cta: '打开' },
+    { title: 'IPv6保留段0200::', url: 'http://[0200::1]/', cta: '打开' },
+    { title: '单标签内网名', url: 'http://intranet/dashboard', cta: '打开' },
+    { title: '内网域名后缀', url: 'https://metadata.google.internal/v1', cta: '打开' },
+    { title: '账密网址', url: 'https://admin:pass@example.com/console', cta: '打开' },
+  ]) {
+    assert.throws(() => readCard({ title: '测试', blocks: [{ type: 'links', items: [badItem] }] }), badItem.title);
+  }
+
+  // 3. Personal list items keep compliant LAN/local HTTP(S) device URLs without rejecting the card, while still rejecting javascript:/data:.
+  const lanChecklist = readCard({
+    title: '家庭设备巡检',
+    blocks: [{
+      type: 'list',
+      items: [
+        { title: '登录主路由器后台', done: false, url: 'http://192.168.1.1/' },
+        { title: '检查家里 NAS 存储池', done: false, url: 'http://nas.local:5000/' },
+        { title: '查看本机面板', done: true, url: 'http://localhost:8080/status' },
+      ],
+    }],
+  });
+  assert.equal((lanChecklist.blocks[0] as any).items.length, 3);
+  assert.equal((lanChecklist.blocks[0] as any).items[0].url, 'http://192.168.1.1/');
+  assert.equal((lanChecklist.blocks[0] as any).items[1].url, 'http://nas.local:5000/');
+  assert.equal((lanChecklist.blocks[0] as any).items[2].url, 'http://localhost:8080/status');
+  assert.throws(() => readCard({
+    title: '危险清单',
+    blocks: [{ type: 'list', items: [{ title: '恶意脚本', url: 'javascript:alert(1)' }] }],
+  }));
+
+  // 4. Proactive minimalist links card in session when instructions contain recommendable links.
+  const linkCard = {
+    title: '在线体验与文档',
+    blocks: [{
+      type: 'links',
+      items: [
+        { title: '免费语音体验', url: 'https://vivic.edsionc.top/try', cta: '立即查看' },
+        { title: '快速接入指南', url: 'https://vivic.edsionc.top/docs', cta: '打开页面' },
+      ],
+    }],
+  };
+  const spoken = '体验入口和接入指南我放到屏幕上了，你点开就能直接看。';
+  const h = harness({
+    llm: () => llmTool('push_links', 'show_card', JSON.stringify(linkCard), spoken),
+    ttsChunks: 1,
+  });
+  t.after(() => h.session.close());
+
+  h.send({
+    action: 'session.update',
+    session: {
+      instructions: '可推荐链接：免费语音体验 https://vivic.edsionc.top/try ；快速接入指南 https://vivic.edsionc.top/docs',
+    },
+  });
+  h.asr.say('怎么在线体验和接入', true);
+  const [cardEvent] = await h.waitFor('response.card');
+  const [audioDone] = await h.waitFor('response.audio.done');
+  assert.deepEqual(cardEvent.data.card, linkCard);
+  assert.equal(h.find('output.transcript.done')[0].data.text, spoken);
+  assert.equal(h.requests.length, 1, 'natural spoken guidance + link card completes in a single LLM turn');
+
+  const sys = String(h.requests[0].messages[0].content);
+  assert.match(sys, /1 个 links 块/);
+  assert.match(sys, /1～3 条/);
+  assert.match(sys, /不逐字念网址/);
+  const showCardTool = h.requests[0].tools.find((x: any) => x.function.name === 'show_card');
+  assert.match(showCardTool.function.description, /links 卡片/);
+  assert.match(showCardTool.function.description, /cta/);
+  h.send({ action: 'playback.completed', ...audioDone.data });
 });

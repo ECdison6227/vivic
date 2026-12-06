@@ -58,20 +58,21 @@ export function mockFetch(script: Script) {
   return { requests, ttsRequests };
 }
 
-export function harness(script: Script, options: { voiceOnly?: boolean; env?: NodeJS.ProcessEnv } = {}) {
+export function harness(script: Script, options: { voiceOnly?: boolean; env?: NodeJS.ProcessEnv; farewellCloseDelayMs?: number; farewellAsrWaitMs?: number } = {}) {
   const { requests, ttsRequests } = mockFetch(script);
   const events: any[] = [];
+  const closes: { code: number; reason: string }[] = [];
   let binaries = 0;
   const asr = new FakeAsr();
   const cfg = loadConfig({ VOLC_API_KEY: 'k', LIVE_LLM_API_KEY: 'k', LIVE_LLM_BASE_URL: 'https://llm.test', LIVE_LLM_MODEL: 'm', LIVE_USAGE_LOG: '/tmp/duplex-live-test-usage.jsonl', ...options.env });
   const session = new RealtimeSession(cfg, {
     sendJson: e => events.push(e),
     sendBinary: () => { binaries++; },
-    close: () => {},
-  }, { voiceOnly: options.voiceOnly, createAsr: () => asr as any });
+    close: (code, reason) => { closes.push({ code, reason }); },
+  }, { voiceOnly: options.voiceOnly, farewellCloseDelayMs: options.farewellCloseDelayMs, farewellAsrWaitMs: options.farewellAsrWaitMs, createAsr: () => asr as any });
   session.onText(JSON.stringify({ action: 'attach_session', delegation: { type: 'client' } }));
   return {
-    session, asr, events, requests, ttsRequests,
+    session, asr, events, closes, requests, ttsRequests,
     get binaries() { return binaries; },
     send: (o: any) => session.onText(JSON.stringify(o)),
     actions: () => events.map(e => e.action),
