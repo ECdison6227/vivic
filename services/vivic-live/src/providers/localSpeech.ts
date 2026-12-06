@@ -59,12 +59,13 @@ export class LocalStreamingAsr extends EventEmitter {
 }
 
 /** Raw PCM16 at req.sampleRate, streamed by the local TTS server. */
-export async function* synthesizeLocal(opts: { url: string; defaultSpeaker: string }, req: TtsRequest): AsyncGenerator<Buffer> {
+export async function* synthesizeLocal(opts: { url: string; defaultSpeaker: string; offline?: boolean }, req: TtsRequest): AsyncGenerator<Buffer> {
   const speaker = /^\d+$/.test(req.speaker) ? req.speaker : opts.defaultSpeaker;
   // speechRate is Volcengine's -50..100 scale; map it to a speed factor
   const speed = Math.max(.6, Math.min(1.6, 1 + (req.speechRate ?? 0) / 100));
   const response = await fetch(opts.url.replace(/\/+$/, '') + '/tts', {
     method: 'POST', signal: req.signal, headers: { 'Content-Type': 'application/json' },
+    redirect: opts.offline ? 'error' : 'follow',
     body: JSON.stringify({ text: req.text, sample_rate: req.sampleRate, speaker, speed }),
   });
   if (!response.ok || !response.body) throw new Error(`local_tts_http_${response.status}`);
