@@ -32,7 +32,7 @@ function useEnv(t, values) {
 function setup(t, respond, options = {}) {
   const key = randomUUID(), sk = randomUUID();
   const config = options.config ?? {};
-  useEnv(t, { TENCENT_LBS_KEY: key, TENCENT_LBS_SK: sk, ...options.env });
+  useEnv(t, { TENCENT_LBS_KEY: key, TENCENT_LBS_SK: sk, BAIDU_MAP_AK: undefined, BAIDU_MAP_SK: undefined, ...options.env });
   const requests = [], sockets = [], logs = [], agents = [];
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, `https://${req.headers.host}`);

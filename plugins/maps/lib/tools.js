@@ -1,4 +1,5 @@
-import { createMapsClient, MapsError } from './client.js';
+import { createBaiduClient } from './baidu.js';
+import { createMapsClient, createTransport, MapsError, shouldFallback } from './client.js';
 import { geocode, reverseGeocode, searchPlaces } from './places.js';
 import { modes, route } from './routes.js';
 
@@ -37,24 +38,31 @@ const tools = [
   },
 ];
 
-export function registerMaps(api) {
-  const client = createMapsClient();
+async function executeTool(run, input, client, backup, fallbackReason) {
+  const metadata = { source: client.source };
+  if (fallbackReason) metadata.fallbackReason = fallbackReason;
+  try {
+    const result = await run(client, input);
+    const text = JSON.stringify(result, (_key, value) => typeof value === 'string' ? client.redact(value) : value);
+    const details = { ...JSON.parse(text), ...metadata };
+    return { content: [{ type: 'text', text: JSON.stringify(details) }], details };
+  } catch (error) {
+    if (backup && shouldFallback(error)) return executeTool(run, input, backup, undefined, error.category);
+    const message = error instanceof MapsError ? client.redact(error.message) : `${client.name}查询失败，服务返回的数据异常。`;
+    const details = { error: message, ...metadata };
+    if (error instanceof MapsError && error.status !== undefined) details.status = error.status;
+    if (error instanceof MapsError && error.category) details.category = error.category;
+    return { isError: true, content: [{ type: 'text', text: message }], details };
+  }
+}
+
+export function registerMaps(api, { fetch: fetchImpl, now } = {}) {
+  const transport = createTransport(fetchImpl);
+  const tencent = createMapsClient(transport);
+  const baidu = createBaiduClient(transport, now);
+  const primary = !tencent.configured && baidu.configured ? baidu : tencent;
+  const backup = tencent.configured && baidu.configured ? baidu : undefined;
   for (const { run, ...tool } of tools) {
-    api.registerTool({
-      ...tool,
-      async execute(_callId, input) {
-        try {
-          const result = await run(client, input);
-          const text = JSON.stringify(result, (_key, value) => typeof value === 'string' ? client.redact(value) : value);
-          return { content: [{ type: 'text', text }], details: JSON.parse(text) };
-        } catch (error) {
-          const message = error instanceof MapsError ? client.redact(error.message) : '腾讯地图查询失败，服务返回的数据异常。';
-          const details = { error: message };
-          if (error instanceof MapsError && error.status !== undefined) details.status = error.status;
-          if (error instanceof MapsError && error.category) details.category = error.category;
-          return { isError: true, content: [{ type: 'text', text: message }], details };
-        }
-      },
-    });
+    api.registerTool({ ...tool, execute: (_callId, input) => executeTool(run, input, primary, backup) });
   }
 }
