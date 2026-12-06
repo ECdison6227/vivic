@@ -39,7 +39,7 @@ export const llmTool = (id: string, name: string, args: string, text = '', finis
 
 export function mockFetch(script: Script) {
   const requests: any[] = [];
-  const ttsRequests: { speaker: string; text: string }[] = [];
+  const ttsRequests: { speaker: string; text: string; model_id?: string; output_format?: any; voice_settings?: any }[] = [];
   globalThis.fetch = (async (url: string, init: any) => {
     if (init?.method === 'HEAD') return new Response(null, { status: 200 });
     const body = JSON.parse(init.body);
@@ -47,13 +47,28 @@ export function mockFetch(script: Script) {
       requests.push(body);
       return new Response(sse(script.llm(body)), { status: 200 });
     }
-    ttsRequests.push(body.req_params);
+    const isLegacy = String(url).includes('/tts/unidirectional/sse');
+    if (isLegacy) {
+      ttsRequests.push(body.req_params);
+      if (script.ttsFail) return new Response('boom', { status: 500 });
+      const pcm = Buffer.alloc(9600, 1).toString('base64');
+      const n = script.ttsChunks ?? 3;
+      const lines = [...Array(n)].map(() => `data: ${JSON.stringify({ code: 0, data: pcm })}\n\n`).concat(`data: ${JSON.stringify({ code: 20000000 })}\n\n`);
+      return new Response(sse(lines, script.ttsDelayMs ?? 0), { status: 200 });
+    }
+    const match = String(url).match(/\/text-to-speech\/([^/?]+)\/streaming/);
+    const speaker = match ? decodeURIComponent(match[1]) : '';
+    ttsRequests.push({ speaker, text: body.text, model_id: body.model_id, output_format: body.output_format, voice_settings: body.voice_settings });
     if (script.ttsFail) return new Response('boom', { status: 500 });
     // 100 ms of 48 kHz PCM per chunk
     const pcm = Buffer.alloc(9600, 1).toString('base64');
     const n = script.ttsChunks ?? 3;
-    const lines = [...Array(n)].map(() => `data: ${JSON.stringify({ code: 0, data: pcm })}\n\n`).concat(`data: ${JSON.stringify({ code: 20000000 })}\n\n`);
-    return new Response(sse(lines, script.ttsDelayMs ?? 0), { status: 200 });
+    const lines = [
+      `${JSON.stringify({ event: 'ready', session_id: 'mock_sess' })}\n`,
+      ...[...Array(n)].map(() => `${JSON.stringify({ event: 'audio', audio: pcm })}\n`),
+      `${JSON.stringify({ event: 'final', is_final: true, reason: 'TTS_STREAM_FINAL_REASON_CLOSED' })}\n`,
+    ];
+    return new Response(sse(lines, script.ttsDelayMs ?? 0), { status: 200, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
   }) as typeof fetch;
   return { requests, ttsRequests };
 }

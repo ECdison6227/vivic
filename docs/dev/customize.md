@@ -71,7 +71,7 @@ OpenClaw 2026.11.10 把 `imageModel` 和 `pdfModel` 放在 `agents.defaults`，�
 | 插件连哪台语音服务 | 配置 `plugins.entries.vivic-voice.config.url`，或 Talk 里 `talk.realtime.providers.vivic.url`，或环境变量 `VIVIC_VOICE_URL`。默认 `wss://edsionc.top/duplex/v1/realtime` |
 | 语音密钥 | 配置 `apiKey`，或环境变量 `VIVIC_VOICE_KEY`。示例见 `plugins/voice/README.md` |
 | 说话风格（快慢、语气） | 配置字段 `voice`，一段文字。插件只把它写进人设提示，不把它当成火山音色编号 |
-| 服务端默认音色编号 | 环境变量 `LIVE_TTS_SPEAKER`。不设时：火山 `zh_female_vv_uranus_bigtts`，DeepSeek `stella`，本机 `0`（`src/config.ts:87`） |
+| 服务端默认音色编号 | 环境变量 `LIVE_TTS_SPEAKER`。不设时：火山 `multi_female_vv_v3_uranus_bigtts`，DeepSeek `stella`，本机 `0`（`src/config.ts`） |
 | 通话中途换音色 | 客户端发 `change_voice`，字段 `voice_name`（`src/session.ts`）。没有配置文件项 |
 
 识别和合成改走 DeepSeek 或本机时，设 `LIVE_ASR_PROVIDER`、`LIVE_TTS_PROVIDER`，取值 `volc`、`deepseek`、`local`。其余变量表在 [interfaces.md](interfaces.md)。

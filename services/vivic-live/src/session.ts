@@ -36,7 +36,14 @@ export interface Recogniser {
   close(): void;
   on(event: string, listener: (...args: any[]) => void): this;
 }
-import { synthesize, warmTts } from './providers/volcTts.ts';
+import {
+  isLegacyVolcTts,
+  isValidVolcSpeaker,
+  synthesize,
+  volcTtsBillingChars,
+  volcTtsYuanPer10k,
+  warmTts,
+} from './providers/volcTts.ts';
 import { chat, LlmError, type ChatMessage, type LlmUsage, type ToolCall, type ToolSpec } from './providers/llm.ts';
 import {
   formatCue, hasMarkTokens, MarkExtractor, MAX_MARKS_PER_RUN, peekVisibleHead,
@@ -48,7 +55,7 @@ import { runAgent, type AgentUpdate } from './sandbox/agent.ts';
 import type { Store, FileRecord } from './store.ts';
 import { webSearch } from './tools/web.ts';
 import { cardParameters, readCard } from './tools/card.ts';
-import { changeVoiceTool, DEFAULT_VOICE, mayRequestVoiceChange, resolveVoice, voiceById, voiceMenu } from './tools/voice.ts';
+import { canonicalVoiceId, changeVoiceTool, DEFAULT_VOICE, isLegacyV2VoiceId, isUnmappedLegacyVolcVoiceId, legacyVoiceId, mayRequestVoiceChange, resolveVoice, voiceById, voiceMenu } from './tools/voice.ts';
 
 type Json = Record<string, any>;
 
@@ -290,6 +297,7 @@ export class RealtimeSession {
   private cuesConfigured = false;
   private speaker: string;
   private previousSpeaker?: string;
+  private clientVoiceFormat: 'v3' | 'v2' | null = null;
   private speechRate = 0;
   private loudnessRate = 0;
   private volumeDb = 0;
@@ -363,7 +371,12 @@ export class RealtimeSession {
     this.mode = deps.mode ?? (deps.voiceOnly ? 'website_trial' : 'full');
     this.onMeter = deps.onMeter;
     this.allowSearch = deps.allowSearch;
-    this.speaker = this.mode !== 'full' && cfg.tts.provider === 'volc' && !voiceById(cfg.tts.defaultSpeaker) ? DEFAULT_VOICE.id : cfg.tts.defaultSpeaker;
+    const normalizedSpeaker = cfg.tts.provider === 'volc'
+      ? (isLegacyVolcTts(cfg.tts) ? legacyVoiceId(cfg.tts.defaultSpeaker) : canonicalVoiceId(cfg.tts.defaultSpeaker))
+      : cfg.tts.defaultSpeaker;
+    this.speaker = this.mode !== 'full' && cfg.tts.provider === 'volc' && !voiceById(normalizedSpeaker)
+      ? (isLegacyVolcTts(cfg.tts) ? legacyVoiceId(DEFAULT_VOICE.id) : DEFAULT_VOICE.id)
+      : normalizedSpeaker;
     this.asrProvider = cfg.asr.provider;
     this.createAsr = deps.createAsr ?? ((c, provider) => provider === 'deepseek'
       ? new DeepSeekChunkedAsr({ apiKey: cfg.deepseek.apiKey, baseUrl: cfg.deepseek.baseUrl, endWindowMs: c.endWindowMs })
@@ -383,11 +396,24 @@ export class RealtimeSession {
     switch (action) {
       case 'attach_session': return this.attach(msg);
       case 'session.update': return this.sessionUpdate(msg.session);
-      case 'change_voice':
+      case 'change_voice': {
         if (typeof msg.voice_name !== 'string' || !msg.voice_name || msg.voice_name.length > 128) return this.error('invalid_public_request', 'voice_name 无效');
         if (this.cfg.tts.provider === 'local' && (voiceById(msg.voice_name) || DEEPSEEK_VOICES.includes(msg.voice_name))) return this.error('invalid_public_request', '本地语音模式不支持云端音色');
         if (this.mode !== 'full' && (this.cfg.tts.provider !== 'volc' || !voiceById(msg.voice_name))) return this.error('invalid_public_request', '当前会话不支持这个音色');
-        return this.setSpeaker(msg.voice_name, 'client');
+        if (this.cfg.tts.provider === 'volc' && !DEEPSEEK_VOICES.includes(msg.voice_name) && !isValidVolcSpeaker(msg.voice_name)) return this.error('invalid_public_request', 'voice_name 无效');
+        const legacyTts = isLegacyVolcTts(this.cfg.tts);
+        if (this.cfg.tts.provider === 'volc' && !legacyTts && !DEEPSEEK_VOICES.includes(msg.voice_name) && isUnmappedLegacyVolcVoiceId(msg.voice_name)) {
+          return this.error('invalid_public_request', '该旧版音色不支持 3.0 语音合成，请改选 3.0 音色');
+        }
+        if (this.cfg.tts.provider === 'volc' && !legacyTts && !DEEPSEEK_VOICES.includes(msg.voice_name)) {
+          if (isLegacyV2VoiceId(msg.voice_name)) this.clientVoiceFormat = 'v2';
+          else if (voiceById(msg.voice_name)) this.clientVoiceFormat = 'v3';
+        }
+        const resolvedVoice = this.cfg.tts.provider === 'volc' && !DEEPSEEK_VOICES.includes(msg.voice_name)
+          ? (legacyTts ? legacyVoiceId(msg.voice_name) : canonicalVoiceId(msg.voice_name))
+          : msg.voice_name;
+        return this.setSpeaker(resolvedVoice, 'client');
+      }
       case 'media.mode':
         this.tagged = msg.binary_protocol === 'tagged-v1';
         return;
@@ -459,7 +485,10 @@ export class RealtimeSession {
       this.previousSpeaker = this.speaker;
       this.speaker = name;
     }
-    this.emit('voice_changed', { name: this.speaker, label: voiceById(name)?.label ?? name, source });
+    const emittedName = this.clientVoiceFormat === 'v2' && this.cfg.tts.provider === 'volc' && !isLegacyVolcTts(this.cfg.tts)
+      ? legacyVoiceId(this.speaker)
+      : this.speaker;
+    this.emit('voice_changed', { name: emittedName, label: voiceById(this.speaker)?.label ?? this.speaker, source });
   }
 
   private get clientToolsAllowed() {
@@ -1268,7 +1297,7 @@ export class RealtimeSession {
       : DEEPSEEK_VOICES.includes(this.speaker) ? 'deepseek'
       : 'volc';
     if (ttsProvider === 'deepseek') this.usage.ttsBillingDeepSeek += deepseekBillingChars(text);
-    else if (ttsProvider === 'volc') this.usage.ttsChars += codepoints(text);
+    else if (ttsProvider === 'volc') this.usage.ttsChars += volcTtsBillingChars(text, isLegacyVolcTts(this.cfg.tts));
     this.onMeter?.();
     if (this.closed) return;
     const bytesPerMs = (run.rate * 2) / 1000;
@@ -1691,7 +1720,10 @@ export class RealtimeSession {
           voiceReply = result.reason;
           toolReply(result.reason);
         } else {
-          this.setSpeaker(result.voice.id, 'assistant');
+          const targetId = this.cfg.tts.provider === 'volc' && isLegacyVolcTts(this.cfg.tts)
+            ? legacyVoiceId(result.voice.id)
+            : result.voice.id;
+          this.setSpeaker(targetId, 'assistant');
           const changed = `已换成${result.voice.label}的声音。`;
           toolReply(changed);
           const rawReply = typeof args?.spoken_reply === 'string'
@@ -2187,9 +2219,10 @@ export class RealtimeSession {
     // List prices (元). DeepSeek speech is 50% off for now; we meter at list price to stay conservative.
     const asrPerHour = this.asrProvider === 'local' ? 0 : this.asrProvider === 'deepseek' ? 0.78 : /seedasr/.test(this.cfg.asr.resourceId) ? 1 : 4.5;
     const perSearch = { deepseek: 0.005, bocha: 0.036, tavily: 0.056, bing: 0, off: 0 }[this.cfg.search.provider];
+    const volcPer10k = volcTtsYuanPer10k(this.cfg.tts);
     return {
       asr: ((this.usage.asrMs + (this.asr?.audioMs ?? 0)) / 3600000) * asrPerHour + this.searchCalls * perSearch,
-      tts: (this.cfg.tts.provider === 'local' ? 0 : (this.usage.ttsChars / 10000) * 3) + (this.usage.ttsBillingDeepSeek / 10000) * 3,
+      tts: (this.cfg.tts.provider === 'local' ? 0 : (this.usage.ttsChars / 10000) * volcPer10k) + (this.usage.ttsBillingDeepSeek / 10000) * 3,
       llm: this.llmCost(this.usage.llmPrompt, this.usage.llmCached, this.usage.llmCompletion),
     };
   }

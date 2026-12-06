@@ -241,6 +241,7 @@ test('安装试用公开接口、握手、通话与后台管理', async t => {
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (init.method === 'HEAD') return new Response(null);
     if (url.endsWith('/tools/asr')) return Response.json({ text: '' });
+    if (url.includes('/text-to-speech/')) return new Response('{"event":"final","is_final":true,"reason":"TTS_STREAM_FINAL_REASON_CLOSED"}\n');
     if (url.includes('/tts/')) return new Response('data: {"code":20000000}\n\n');
     if (url.endsWith('/tools/search')) { searches++; return Response.json({ results: [] }); }
     if (url.endsWith('/chat/completions')) {

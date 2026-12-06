@@ -9,7 +9,7 @@ for (const [i, text] of phrases.entries()) {
   const path = `test/fixtures/utt${i}.pcm`;
   if (!existsSync(path)) {
     const parts: Buffer[] = [];
-    for await (const c of synthesize(cfg.tts, { text, speaker: 'zh_male_m191_uranus_bigtts', sampleRate: 16000 })) parts.push(c);
+    for await (const c of synthesize(cfg.tts, { text, speaker: 'multi_male_m191_v3_uranus_bigtts', sampleRate: 16000 })) parts.push(c);
     writeFileSync(path, Buffer.concat(parts));
   }
   fixtures.push(readFileSync(path));

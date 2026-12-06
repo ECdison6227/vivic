@@ -1,6 +1,15 @@
 /** Runtime configuration. Secrets come from the environment only and are never logged. */
 import { isIP } from 'node:net';
-import { DEFAULT_VOICE } from './tools/voice.ts';
+import {
+  DEFAULT_VOLC_TTS_V3_MODEL,
+  DEFAULT_VOLC_TTS_V3_URL,
+  isLegacyVolcResource,
+  isLegacyVolcUrl,
+  isV3VolcUrl,
+  LEGACY_VOLC_TTS_V2_RESOURCE,
+  LEGACY_VOLC_TTS_V2_URL,
+} from './providers/volcTts.ts';
+import { canonicalVoiceId, DEFAULT_VOICE, isUnmappedLegacyVolcVoiceId, isUnmappedV3VolcVoiceId, legacyVoiceId } from './tools/voice.ts';
 
 export type LlmProfile = 'deepseek' | 'openai-compatible' | 'sglang';
 export type LlmToolMode = 'native' | 'auto' | 'prompt' | 'off';
@@ -267,6 +276,37 @@ export function loadConfig(env = process.env): Config {
   const dsKey = spec.offline ? '' : (env.DEEPSEEK_API_KEY || (isDeepSeek ? env.LIVE_LLM_API_KEY || '' : ''));
   const asrProvider = pickSpeechProvider(env.LIVE_ASR_PROVIDER, profile, 'LIVE_ASR_PROVIDER');
   const ttsProvider = pickSpeechProvider(env.LIVE_TTS_PROVIDER, profile, 'LIVE_TTS_PROVIDER');
+  const rawTtsUrl = env.VOLC_TTS_URL?.trim();
+  const rawTtsModel = env.VOLC_TTS_MODEL_ID?.trim();
+  const rawTtsResource = env.VOLC_TTS_RESOURCE_ID?.trim();
+  if (rawTtsModel && rawTtsResource && isLegacyVolcResource(rawTtsModel) !== isLegacyVolcResource(rawTtsResource)) {
+    throw new Error(`VOLC_TTS_MODEL_ID (${rawTtsModel}) 与 VOLC_TTS_RESOURCE_ID (${rawTtsResource}) 版本冲突`);
+  }
+  const explicitTtsResource = rawTtsModel || rawTtsResource;
+  const urlIsLegacy = rawTtsUrl ? isLegacyVolcUrl(rawTtsUrl) : false;
+  const urlIsV3 = rawTtsUrl ? isV3VolcUrl(rawTtsUrl) : false;
+  const resourceIsLegacy = explicitTtsResource ? isLegacyVolcResource(explicitTtsResource) : false;
+  const resourceIsV3 = explicitTtsResource ? !resourceIsLegacy : false;
+  if (urlIsLegacy && resourceIsV3) {
+    throw new Error(`VOLC_TTS_URL (${rawTtsUrl}) 为旧版 SSE 地址，不能搭配 3.0 模型 (${explicitTtsResource})`);
+  }
+  if (urlIsV3 && resourceIsLegacy) {
+    throw new Error(`VOLC_TTS_URL (${rawTtsUrl}) 为 3.0 地址，不能搭配旧版资源 (${explicitTtsResource})`);
+  }
+  const volcLegacyTts = urlIsLegacy || resourceIsLegacy;
+  const ttsResourceId = explicitTtsResource || (volcLegacyTts ? LEGACY_VOLC_TTS_V2_RESOURCE : DEFAULT_VOLC_TTS_V3_MODEL);
+  const ttsUrl = rawTtsUrl || (volcLegacyTts ? LEGACY_VOLC_TTS_V2_URL : DEFAULT_VOLC_TTS_V3_URL);
+  const defaultVolcSpeaker = volcLegacyTts ? legacyVoiceId(DEFAULT_VOICE.id) : DEFAULT_VOICE.id;
+  const rawSpeaker = env.LIVE_TTS_SPEAKER?.trim();
+  if (rawSpeaker && ttsProvider === 'volc' && !volcLegacyTts && isUnmappedLegacyVolcVoiceId(rawSpeaker)) {
+    throw new Error(`LIVE_TTS_SPEAKER (${rawSpeaker}) 为旧版 1.0/2.0 音色且无已核实的 3.0 映射，请改选 3.0 音色（如 ${DEFAULT_VOICE.id}）或显式设置 VOLC_TTS_RESOURCE_ID=seed-tts-2.0 保留旧版`);
+  }
+  if (rawSpeaker && ttsProvider === 'volc' && volcLegacyTts && isUnmappedV3VolcVoiceId(rawSpeaker)) {
+    throw new Error(`LIVE_TTS_SPEAKER (${rawSpeaker}) 为 3.0 专属音色且无已核实的 2.0 映射，回退旧版时请改选 2.0 音色（如 ${legacyVoiceId(DEFAULT_VOICE.id)}）`);
+  }
+  const configuredSpeaker = rawSpeaker
+    ? (ttsProvider === 'volc' ? (volcLegacyTts ? legacyVoiceId(rawSpeaker) : canonicalVoiceId(rawSpeaker)) : rawSpeaker)
+    : undefined;
 
   return {
     port: Number(env.PORT || 18790),
@@ -285,9 +325,9 @@ export function loadConfig(env = process.env): Config {
       provider: ttsProvider,
       localUrl: localTtsUrl,
       apiKey: spec.offline ? '' : (env.VOLC_TTS_API_KEY || volcKey),
-      resourceId: env.VOLC_TTS_RESOURCE_ID || 'seed-tts-2.0',
-      url: env.VOLC_TTS_URL || 'https://openspeech.bytedance.com/api/v3/tts/unidirectional/sse',
-      defaultSpeaker: env.LIVE_TTS_SPEAKER || (ttsProvider === 'deepseek' ? 'stella' : ttsProvider === 'local' ? '0' : DEFAULT_VOICE.id),
+      resourceId: ttsResourceId,
+      url: ttsUrl,
+      defaultSpeaker: configuredSpeaker || (ttsProvider === 'deepseek' ? 'stella' : ttsProvider === 'local' ? '0' : defaultVolcSpeaker),
     },
     deepseek: { apiKey: dsKey, baseUrl: spec.offline ? '' : (env.DEEPSEEK_TOOLS_BASE_URL || 'https://api.deepseek.com').replace(/\/+$/, '') },
     llm: {

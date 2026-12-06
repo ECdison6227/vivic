@@ -4,7 +4,7 @@
 
 - 流式语音识别：火山引擎豆包流式语音识别 2.0（`volc.seedasr`），可换 DeepSeek 或本地模型
 - 对话模型：任意 OpenAI 兼容接口，默认 DeepSeek `deepseek-flash`，关闭思考
-- 语音合成：火山引擎豆包语音合成 2.0（`seed-tts-2.0`），可换 DeepSeek 或本地模型
+- 语音合成：火山引擎豆包语音合成 3.0（`doubao-seed-tts-3.0`），可换 DeepSeek 或本地模型
 
 ## 一览
 
@@ -40,7 +40,7 @@
 | `LIVE_LLM_TOOL_MODE`、`LIVE_LLM_TOOL_FALLBACK` | 工具调用策略（`native`、`auto`、`prompt`、`off`）及 `auto` 失败后的降级目标（`prompt`、`off`） | `sglang` 默认 `auto` + `prompt`；其余默认 `native` |
 | `DEEPSEEK_API_KEY` | DeepSeek 的搜索、识别、合成工具 | — |
 | `LIVE_ASR_PROVIDER`、`LIVE_TTS_PROVIDER` | `volc`、`deepseek` 或 `local` | `volc` |
-| `LIVE_TTS_SPEAKER` | 音色 | `zh_female_vv_uranus_bigtts` |
+| `LIVE_TTS_SPEAKER` | 音色 | `multi_female_vv_v3_uranus_bigtts` |
 | `LIVE_SEARCH_PROVIDER` | `deepseek`、`bing`、`bocha`、`tavily`、`off` | 有 DeepSeek 密钥时用 DeepSeek（`sglang` 档案固定 `off`） |
 | `LIVE_MAX_SESSIONS`、`LIVE_MAX_SESSIONS_PER_KEY` | 同时通话上限（总数、每把密钥） | `10`、`5` |
 | `LIVE_ALLOWED_ORIGINS` | 允许直连的网页来源 | 空 |

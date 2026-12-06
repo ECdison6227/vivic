@@ -7,9 +7,9 @@ import { harness, llmText, llmTool, sleep } from './helpers.ts';
 import { readCard } from '../src/tools/card.ts';
 import { resolveVoice } from '../src/tools/voice.ts';
 
-const vivi = 'zh_female_vv_uranus_bigtts';
-const xiaohe = 'zh_female_xiaohe_uranus_bigtts';
-const yunzhou = 'zh_male_m191_uranus_bigtts';
+const vivi = 'multi_female_vv_v3_uranus_bigtts';
+const xiaohe = 'multi_female_xiaohe_taiwan_v3_uranus_bigtts';
+const yunzhou = 'multi_male_m191_v3_uranus_bigtts';
 
 test('session usage charges cloud LLM rates only for non-loopback addresses', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'vivic-usage-'));
@@ -150,12 +150,12 @@ test('client voice changes enforce exact trial IDs and share switch history with
 
 test('voice selectors match IDs, aliases, styles and gender across the six website voices', () => {
   const voices = [
-    [vivi, 'vivi', '自然亲切女声', 'female'],
-    [xiaohe, '小何', '小河', '小禾', '换温柔点的'],
-    ['zh_female_shuangkuaisisi_uranus_bigtts', '思思', '丝丝', '活泼'],
-    [yunzhou, '云舟', '云州', '沉稳', 'male', '换个男生声音', 'other_gender'],
-    ['zh_male_wennuanahu_uranus_bigtts', '阿虎', '温暖', '醇厚男声'],
-    ['zh_male_shaonianzixin_uranus_bigtts', '梓辛', '子欣', '清爽少年男声'],
+    [vivi, 'vivi', '自然亲切女声', 'female', 'zh_female_vv_uranus_bigtts'],
+    [xiaohe, '小何', '小河', '小禾', '换温柔点的', 'zh_female_xiaohe_uranus_bigtts'],
+    ['multi_female_shuangkuaisisi_v3_uranus_bigtts', '思思', '丝丝', '活泼', 'zh_female_shuangkuaisisi_uranus_bigtts'],
+    [yunzhou, '云舟', '云州', '沉稳', 'male', '换个男生声音', 'other_gender', 'zh_male_m191_uranus_bigtts'],
+    ['multi_male_wennuanahu_v3_uranus_bigtts', '阿虎', '温暖', '醇厚男声', 'zh_male_wennuanahu_uranus_bigtts'],
+    ['multi_male_shaonianzixin_v3_uranus_bigtts', '梓辛', '子欣', '清爽少年男声', 'zh_male_shaonianzixin_uranus_bigtts'],
   ];
   for (const [id, ...selectors] of voices) {
     for (const target of [id, ...selectors]) {
@@ -713,13 +713,15 @@ test('plain speech sends UTF-16 sentence ends with the last chunk or a checkpoin
   const mockFetch = globalThis.fetch;
   t.mock.method(globalThis, 'fetch', (url: string, init: RequestInit) => {
     if (init.method === 'HEAD' || String(url).includes('/chat/completions')) return mockFetch(url, init);
-    const { text } = JSON.parse(String(init.body)).req_params;
+    const parsed = JSON.parse(String(init.body));
+    const text = parsed.req_params?.text ?? parsed.text;
     // The first segment has a 50 ms tail. The second has two whole chunks and stays open until both are sent.
     const pcm = Buffer.alloc(text === first ? 14400 : 19200).toString('base64');
     return new Response(new ReadableStream<Uint8Array>({
       async start(controller) {
-        controller.enqueue(Buffer.from('data: ' + JSON.stringify({ code: 0, data: pcm }) + '\n\n'));
+        controller.enqueue(Buffer.from(JSON.stringify({ event: 'ready', session_id: 's1' }) + '\n' + JSON.stringify({ event: 'audio', audio: pcm }) + '\n'));
         if (text === second) await endSecond.promise;
+        controller.enqueue(Buffer.from(JSON.stringify({ event: 'final', is_final: true, reason: 'TTS_STREAM_FINAL_REASON_CLOSED' }) + '\n'));
         controller.close();
       },
     }));
@@ -917,15 +919,17 @@ test('mid-sentence cues bind to the exact chunk containing their target audio_ms
     if (init?.method === 'HEAD' || String(url).includes('/chat/completions')) return baseFetch(url, init);
     const callIdx = ++ttsCall;
     const body = JSON.parse(init.body);
-    h.ttsRequests.push(body.req_params);
+    const match = String(url).match(/\/text-to-speech\/([^/?]+)\/streaming/);
+    h.ttsRequests.push({ speaker: match ? decodeURIComponent(match[1]) : '', text: body.text });
     const pcm = Buffer.alloc(9600, 1).toString('base64');
     const enc = new TextEncoder();
     const nChunks = callIdx === 1 ? 4 : 2;
     return new Response(new ReadableStream<Uint8Array>({
       async start(c) {
-        for (let i = 0; i < nChunks; i++) c.enqueue(enc.encode(`data: ${JSON.stringify({ code: 0, data: pcm })}\n\n`));
+        c.enqueue(enc.encode(`${JSON.stringify({ event: 'ready', session_id: 's2' })}\n`));
+        for (let i = 0; i < nChunks; i++) c.enqueue(enc.encode(`${JSON.stringify({ event: 'audio', audio: pcm })}\n`));
         if (callIdx === 1) await sleep(65);
-        c.enqueue(enc.encode(`data: ${JSON.stringify({ code: 20000000 })}\n\n`));
+        c.enqueue(enc.encode(`${JSON.stringify({ event: 'final', is_final: true, reason: 'TTS_STREAM_FINAL_REASON_CLOSED' })}\n`));
         c.close();
       },
     }), { status: 200 });
@@ -973,7 +977,7 @@ test('literal {{template_var}} and unextracted [cue:...] survive intact in deleg
   globalThis.fetch = (async (url: string, init: any) => {
     if (init?.method !== 'HEAD' && !String(url).includes('/chat/completions')) {
       const body = JSON.parse(init.body);
-      if (String(body.req_params?.text).includes('再看右边')) return new Response('tts_down', { status: 500 });
+      if (String(body.req_params?.text ?? body.text).includes('再看右边')) return new Response('tts_down', { status: 500 });
     }
     return baseFetch(url, init);
   }) as typeof fetch;

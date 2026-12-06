@@ -718,7 +718,7 @@ test('非法卡和超长围栏不写，8000 字符的围栏完整保留', async 
 });
 
 test('默认音色按配置优先级发送，语气偏好只进入提示词', async t => {
-  assert.ok(plugin.configSchema.safeParse({ speaker: 'zh_female_vv_uranus_bigtts' }).success);
+  assert.ok(plugin.configSchema.safeParse({ speaker: 'multi_female_vv_v3_uranus_bigtts' }).success);
   assert.equal(plugin.configSchema.safeParse({ speaker: 1 }).success, false);
   const cfg = { plugins: { entries: { 'vivic-voice': { config: { speaker: 'plugin-speaker', voice: '轻声' } } } } };
   for (const [raw, expected] of [

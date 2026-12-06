@@ -199,7 +199,7 @@
 | `model` | `duplex-live-1` | 写进连接地址的 `model` |
 | `url` | `wss://edsionc.top/duplex/v1/realtime` | 依次取 Talk、插件、网关环境变量 `VIVIC_VOICE_URL` 和默认地址。仅正式密钥连接本机回环时允许 `ws` |
 | `voice` | 无 | 语气偏好，例如「轻声」，写入角色提示 |
-| `speaker` | 无 | 默认合成音色标识，例如 `zh_female_vv_uranus_bigtts`。仅主人可通过网关配置修改。解析顺序为 `raw.speakerId ?? raw.speaker ?? defaults.speaker` |
+| `speaker` | 无 | 默认合成音色标识，例如 `multi_female_vv_v3_uranus_bigtts`。仅主人可通过网关配置修改。解析顺序为 `raw.speakerId ?? raw.speaker ?? defaults.speaker` |
 | `cards` | `true` | 是否在实时语音会话中启用推卡片。通话配置的布尔值优先于插件配置 |
 
 当低优先级的正式密钥替代高优先级的试用凭证时，插件从正式密钥所在层向下取首个显式地址（缺省使用官方入口），若目标地址无效或任一更高层显式地址与其规范化 URL 不一致，插件会在创建 WebSocket 前报错。
@@ -372,9 +372,9 @@ openclaw migrate apply vivicloud --yes
 | `LOCAL_ASR_URL` | `ws://127.0.0.1:6006` | 本机识别 |
 | `LIVE_TTS_PROVIDER` | volc | `volc`、`deepseek` 或 `local` |
 | `VOLC_TTS_API_KEY` | 否则用 `VOLC_API_KEY` | 火山合成密钥 |
-| `VOLC_TTS_RESOURCE_ID` | `seed-tts-2.0` | 火山合成资源 |
-| `VOLC_TTS_URL` | `https://openspeech.bytedance.com/api/v3/tts/unidirectional/sse` | 火山合成地址 |
-| `LIVE_TTS_SPEAKER` | 火山默认 `zh_female_vv_uranus_bigtts`；DeepSeek 默认 `stella`；本机默认 `0` | 默认音色 |
+| `VOLC_TTS_RESOURCE_ID` | `doubao-seed-tts-3.0` | 火山合成模型/资源（支持 `VOLC_TTS_MODEL_ID` 覆盖；仅显式设为 `seed-tts-2.0` 时走旧版 SSE） |
+| `VOLC_TTS_URL` | `https://voice.cn-beijing.volces.com/api/v3/text-to-speech` | 火山合成地址（3.0 自动拼接 `/{voice_id}/streaming`） |
+| `LIVE_TTS_SPEAKER` | 火山默认 `multi_female_vv_v3_uranus_bigtts`；DeepSeek 默认 `stella`；本机默认 `0` | 默认音色（兼容自动映射旧版 2.0 音色 ID） |
 | `LOCAL_TTS_URL` | `http://127.0.0.1:6007` | 本机合成 |
 | `LIVE_LLM_PROFILE` | 基址像 DeepSeek 时为 `deepseek`，否则为 `openai-compatible` | 推理后端档案：`deepseek`、`openai-compatible` 或 `sglang`（详见 [local-inference.md](local-inference.md)） |
 | `LIVE_LLM_BASE_URL` | `sglang` 为 `http://127.0.0.1:30000/v1`，否则 `DEEPSEEK_BASE_URL`，再否则 `https://api.deepseek.com` | 对话接口，要兼容 OpenAI 的写法 |
