@@ -140,7 +140,7 @@ export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 export HIP_VISIBLE_DEVICES=0
 
-# 启动 SGLang OpenAI 兼容服务（端口 30000）
+# 启动 SGLang OpenAI 兼容服务（端口 30000；需 SGLang ≥ 0.5.4 或 1.0+）
 python3 -m sglang.launch_server \
   --model-path /models/Qwen2.5-14B-Instruct \
   --host 127.0.0.1 \
@@ -150,11 +150,12 @@ python3 -m sglang.launch_server \
   --context-length 16384 \
   --mem-fraction-static 0.82 \
   --tool-call-parser qwen
+# 注：若机器预装旧版 SGLang（≤ 0.5.3，尚无 qwen 解析器），把最后一行改为 --tool-call-parser qwen25
 ```
 
 补充说明：
 - 如果使用 Docker 跑 ROCm 版 SGLang（镜像标签如 `lmsysorg/sglang:latest-rocm`，具体 tag 名称属**推测**，以比赛机器预装或赛前拉取核实的镜像为准），需映射 `--device=/dev/kfd --device=/dev/dri --group-add video --ipc=host --network=host` 并挂载本地 `/models` 目录。
-- 示例使用 SGLang 0.5 与 1.0 均支持的 `qwen`。具体解析器名称以所用镜像内 `python -m sglang.launch_server --help` 列出的选项为准。
+- 上述 `--tool-call-parser qwen` 适用于 SGLang **0.5.4 及以上版本（含 1.0+）**；若预装镜像为 **0.5.3 及更早版本**（仅支持 `qwen25`、尚未新增 `qwen`），需改传 `--tool-call-parser qwen25`。具体可用解析器以所用镜像内 `python3 -m sglang.launch_server --help` 列出的选项为准。
 - 如果忘记加 `--tool-call-parser` 或所选模型没有现成解析器，去掉 `--tool-call-parser` 也能跑——`vivic-live` 的 `sglang` 档案会在首次工具调用时自动降级到提示词约束模式。
 - 启动后可用一条命令确认就绪：
   ```sh
