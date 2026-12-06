@@ -1999,7 +1999,8 @@ test('读回重新检查附件凭据，新出现的按量密钥或失效的固�
   }
 });
 
-test('stepShowOwnerQr handles existing mobile owner and TLS-downgraded owner QR accurately', async () => {
+test('stepShowOwnerQr handles existing mobile owner and TLS-downgraded owner QR accurately', async (t) => {
+  const stateDir = tempState(t);
   // 1. Existing iOS owner phone -> requests --limited
   {
     const { logs, io } = createIo();
@@ -2028,6 +2029,7 @@ test('stepShowOwnerQr handles existing mobile owner and TLS-downgraded owner QR 
     const res = await stepShowOwnerQr({
       exec,
       io,
+      stateDir,
       renderQr: async () => '[LIMITED-QR]',
     });
 
@@ -2066,6 +2068,7 @@ test('stepShowOwnerQr handles existing mobile owner and TLS-downgraded owner QR 
     const res = await stepShowOwnerQr({
       exec,
       io,
+      stateDir,
       renderQr: async () => '[DOWNGRADED-QR]',
     });
 
@@ -2337,7 +2340,8 @@ test('runSetup --dry-run works even without TTY and prints planned commands with
   assert.match(output, /\[dry-run\] openclaw qr --json --no-ascii/);
 });
 
-test('runPair displays permission based on actual access field, supports OPENCLAW_BIN and --dry-run', async () => {
+test('runPair displays permission based on actual access field, supports OPENCLAW_BIN and --dry-run', async (t) => {
+  const stateDir = tempState(t);
   const customBin = '/opt/custom/openclaw-cli';
   const { logs, errors, io } = createIo();
 
@@ -2346,7 +2350,7 @@ test('runPair displays permission based on actual access field, supports OPENCLA
     const { calls, exec } = createFakeExec(() => {
       throw new Error('should not execute');
     });
-    await runPair({ dryRun: true, exec, io, env: { OPENCLAW_BIN: customBin } });
+    await runPair({ dryRun: true, exec, io, stateDir, env: { OPENCLAW_BIN: customBin } });
     assert.equal(calls.length, 0);
     assert.ok(logs.some((l) => l.includes(`[dry-run] ${customBin} qr --limited --json --no-ascii`)));
   }
@@ -2359,6 +2363,7 @@ test('runPair displays permission based on actual access field, supports OPENCLA
     await runPair({
       exec,
       io,
+      stateDir,
       env: { OPENCLAW_BIN: customBin },
       renderQr: async (code, opts) => {
         assert.equal(code, 'PAIR-LIMITED-999');
@@ -2383,6 +2388,7 @@ test('runPair displays permission based on actual access field, supports OPENCLA
     await runPair({
       exec,
       io: fullIo,
+      stateDir,
       env: {},
       renderQr: async () => '[FULL-QR]',
     });
@@ -2397,6 +2403,7 @@ test('runPair displays permission based on actual access field, supports OPENCLA
         runPair({
           exec: () => ({ status: 1, stdout: '', stderr: 'gateway not reachable\n', error: null }),
           io,
+          stateDir,
           env: {},
         }),
       (err) => {
