@@ -5,15 +5,17 @@ import { pcmToMulaw, resamplePcm } from 'openclaw/plugin-sdk/realtime-voice-prov
 const sampleRate = 48_000;
 
 export class VivicOutput {
-  constructor(request, format, send, afterEnd) {
+  constructor(request, format, send, afterEnd, onPlaybackComplete) {
     this.request = request;
     this.format = format;
     this.send = send;
     this.afterEnd = afterEnd;
+    this.onPlaybackComplete = onPlaybackComplete;
     this.contexts = [];
     this.marks = new Map();
     this.playing = new Set();
     this.finished = new Set();
+    this.runsWithDroppedAudio = new Set();
   }
 
   start(data = {}) {
@@ -24,7 +26,8 @@ export class VivicOutput {
     }
     if (!this.active) {
       this.active = {
-        id: runId || randomUUID(), runId, turnId: data.turn_id, pending: 0,
+        id: runId || randomUUID(), runId, turnId: data.turn_id, unplayed: [],
+        forwardedBytes: 0, playedBytes: 0, cues: [], chunkCues: new Map(),
         remainder: Buffer.alloc(0), stopped: false, audioDone: false,
       };
       this.event('response.created', this.active);
@@ -44,16 +47,41 @@ export class VivicOutput {
     this.contexts.push(data);
   }
 
+  cue({ run_id, chunk_id, char_offset, audio_ms }) {
+    const run = this.active;
+    if (!run || run.stopped || !run_id || run.runId !== run_id || !Number.isSafeInteger(char_offset) || char_offset <= 0) return;
+    if (chunk_id) {
+      // The service emits these cues before the matching context/binary pair.
+      run.chunkCues.set(chunk_id, Math.max(run.chunkCues.get(chunk_id) ?? 0, char_offset));
+    } else if (chunk_id === null && Number.isFinite(audio_ms) && audio_ms >= 0) {
+      // A cue for a segment already sent has a playhead time instead of a chunk ID.
+      run.cues.push({ offset: char_offset, bytes: audio_ms * sampleRate * 2 / 1000 });
+    }
+  }
+
   audio(raw) {
     const data = this.contexts.shift() ?? {};
-    if (!raw.length || (!data.run_id && !this.active && this.dropUnscopedAudio)) return;
+    if (!raw.length) return;
+    if (!data.run_id && !this.active && this.stoppedRunId) {
+      this.runsWithDroppedAudio.add(this.stoppedRunId);
+      return;
+    }
     const run = this.start(data);
-    if (!run || run.stopped || run.audioDone) return;
+    if (!run) {
+      this.runsWithDroppedAudio.add(data.run_id);
+      return;
+    }
+    if (run.stopped || run.audioDone) return;
     // Carry incomplete sample groups across packets, including odd byte splits.
     const bytes = run.remainder.length ? Buffer.concat([run.remainder, raw]) : raw;
     const group = 2 * sampleRate / this.format.sampleRateHz;
     const end = bytes.length - bytes.length % group;
     run.remainder = Buffer.from(bytes.subarray(end));
+    const offset = run.chunkCues.get(data.chunk_id);
+    if (offset !== undefined) {
+      run.cues.push({ offset, bytes: run.forwardedBytes + bytes.length });
+      run.chunkCues.delete(data.chunk_id);
+    }
     if (!end) return;
     const pcm = resamplePcm(bytes.subarray(0, end), sampleRate, this.format.sampleRateHz);
     const audio = this.format.encoding === 'pcm16' ? pcm : pcmToMulaw(pcm);
@@ -61,10 +89,16 @@ export class VivicOutput {
     this.event('response.audio.delta', run, itemId);
     this.playing.add(run);
     this.request.onAudio(audio, { itemId });
-    if (!this.request.onMark || run.stopped) return;
+    run.forwardedBytes += end;
+    if (!this.request.onMark) {
+      run.playedBytes = run.forwardedBytes;
+      return;
+    }
+    if (run.stopped) return;
+    const block = { run, chunk: data.chunk_id, end: run.forwardedBytes };
+    run.unplayed.push(block);
     const mark = randomUUID();
-    this.marks.set(mark, { run, chunk: data.chunk_id });
-    run.pending++;
+    this.marks.set(mark, block);
     this.request.onMark(mark, () => this.acknowledge(mark));
   }
 
@@ -73,7 +107,9 @@ export class VivicOutput {
     if (!entry) return;
     this.marks.delete(mark);
     const { run, chunk } = entry;
-    run.pending--;
+    entry.played = true;
+    // A later receipt cannot confirm text across a gap in playback.
+    while (run.unplayed[0]?.played) run.playedBytes = run.unplayed.shift().end;
     if (chunk && run.runId && run.turnId) this.send({
       action: 'playback.chunk.completed', run_id: run.runId, turn_id: run.turnId, chunk_id: chunk,
     });
@@ -81,7 +117,11 @@ export class VivicOutput {
   }
 
   completePlayback(run) {
-    if (!run.audioDone || run.pending || !this.playing.delete(run)) return;
+    if (!(run.audioDone || run.serviceEnded) || run.unplayed.length || !this.playing.delete(run)) return;
+    if (run.audioDone) {
+      run.playbackComplete = true;
+      this.onPlaybackComplete(run);
+    }
     if (this.request.onMark && run.runId && run.turnId) this.send({
       action: 'playback.completed', run_id: run.runId, turn_id: run.turnId,
     });
@@ -94,7 +134,7 @@ export class VivicOutput {
     for (const [mark, entry] of this.marks) {
       if (entry.run === run) this.marks.delete(mark);
     }
-    run.pending = 0;
+    run.unplayed.length = 0;
     if (run.runId && run.turnId) this.send({
       action: 'playback.stopped', run_id: run.runId, turn_id: run.turnId,
     });
@@ -127,15 +167,16 @@ export class VivicOutput {
     if (interrupted) this.interrupt(runId);
     if (runId) this.finished.add(runId);
     if (!run || (data.run_id && run.runId && data.run_id !== run.runId)) return;
-    this.audioDone(data);
+    run.serviceEnded = !interrupted;
+    this.completePlayback(run);
     this.active = undefined;
-    this.dropUnscopedAudio = run.stopped;
+    this.stoppedRunId = run.stopped ? run.runId ?? run.id : undefined;
     const cancelled = interrupted || run.stopped;
     this.request.onResponseDone?.({ responseId: run.id, status: cancelled ? 'cancelled' : 'completed' });
     // A Gateway-initiated cancellation drains on this event even after the host
     // has closed its turn and can no longer adopt a typed response outcome.
     if (cancelled) this.event('response.cancelled', run);
-    this.afterEnd();
+    this.afterEnd(run);
   }
 
   close() {
@@ -143,6 +184,7 @@ export class VivicOutput {
     this.contexts.length = 0;
     this.playing.clear();
     this.finished.clear();
+    this.runsWithDroppedAudio.clear();
     this.active = undefined;
   }
 }

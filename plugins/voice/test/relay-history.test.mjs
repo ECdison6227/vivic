@@ -10,7 +10,7 @@ import '../scripts/local-sdk.mjs';
 const dist = dirname(dirname(fileURLToPath(import.meta.resolve('openclaw/plugin-sdk/plugin-entry'))));
 const stockRelay = join(dist, 'handlers-D0yWjaxZ.mjs');
 
-test('原版 OpenClaw 2026.11.10 安卓取消播报后，聊天历史保留同轮卡片一次', {
+test('原版 OpenClaw 2026.11.10 聊天历史保留已播口播和同轮卡片', {
   skip: !existsSync(stockRelay) && '需要 OpenClaw 2026.11.10 网关发行包',
 }, async t => {
   const dir = await mkdtemp(join(import.meta.dirname, '.relay-'));
@@ -87,10 +87,14 @@ test('原版 OpenClaw 2026.11.10 安卓取消播报后，聊天历史保留同�
     assert.ok(result?.ok, JSON.stringify(result?.error));
     return result.payload;
   }
-  const { sessionId } = await rpc('talk.session.create', { sessionKey, mode: 'realtime', transport: 'gateway-relay' });
-  socket.emit('open');
-  socket.event('session_attached');
-  socket.event('session.updated');
+  async function openCall() {
+    const { sessionId } = await rpc('talk.session.create', { sessionKey, mode: 'realtime', transport: 'gateway-relay' });
+    socket.emit('open');
+    socket.event('session_attached');
+    socket.event('session.updated');
+    return sessionId;
+  }
+  const sessionId = await openCall();
   async function stopAfterCard(id, card) {
     const run = { run_id: id, turn_id: 'turn-' + id };
     const data = { ...run, card_id: id, card };
@@ -115,14 +119,64 @@ test('原版 OpenClaw 2026.11.10 安卓取消播报后，聊天历史保留同�
   socket.event('response.interrupted', { ...first, text: '九点' });
   socket.event('response.ended', first);
   const expected = ['九点', fence];
-  await t.waitFor(async () => (await history()).includes(fence), { interval: 40, timeout: 7000 });
-  assert.deepEqual(await history(), expected);
+  await t.waitFor(async () => assert.deepEqual(await history(), expected), { interval: 40, timeout: 7000 });
   assert.equal(events.filter(e => e.type === 'audio').length, 1);
 
   const otherCard = { ...card, title: '回程' };
   await stopAfterCard('second', otherCard);
   await rpc('talk.session.close', { sessionId, disposition: 'detach' });
-  assert.deepEqual(await history(), [...expected,
-    '```card panel title="回程"\n' + JSON.stringify(otherCard) + '\n```']);
+  expected.push('```card panel title="回程"\n' + JSON.stringify(otherCard) + '\n```');
+  assert.deepEqual(await history(), expected);
   assert.ok(!events.some(e => e.type === 'error'));
+
+  const firstPart = '上午看展。';
+  const full = firstPart + '下午返程。';
+  for (const [title, heard] of [['正常播完', full], ['播到一半挂断', firstPart], ['未播即挂断', '']]) {
+    await t.test(title, async t => {
+      const sessionId = await openCall();
+      let closed = false;
+      t.after(async () => {
+        if (!closed) await rpc('talk.session.close', { sessionId, disposition: 'detach' });
+      });
+      const run = { run_id: title, turn_id: 'turn-' + title };
+      const card = { title, blocks: [{ type: 'text', text: '当日安排' }] };
+      const data = { ...run, card_id: title, card };
+      const fence = '```card panel title="' + title + '"\n' + JSON.stringify(card) + '\n```';
+      function sendChunk(id, offset) {
+        const chunk = { ...run, chunk_id: id };
+        socket.event('response.cue', { ...chunk, char_offset: offset });
+        socket.event('response.audio.context', chunk);
+        socket.emit('message', Buffer.alloc(1920, 1), true);
+        assert.equal(events.at(-1).type, 'mark');
+        return events.at(-1).markName;
+      }
+      const start = events.length;
+      socket.event('response.audio.started', run);
+      socket.event('output.transcript.updated', { ...run, text: firstPart });
+      socket.event('response.card', data);
+      socket.event('output.transcript.done', { ...run, text: full });
+      const hasFinal = () => events.slice(start).some(e => e.type === 'transcript' && e.role === 'assistant' && e.final);
+      assert.equal(hasFinal(), false);
+      assert.deepEqual(await history(), expected);
+      if (heard) {
+        const first = sendChunk('first', firstPart.length);
+        await rpc('talk.session.acknowledgeMark', { sessionId, markName: first });
+      }
+      if (heard === full) {
+        const last = sendChunk('last', full.length);
+        socket.event('response.audio.done', run);
+        assert.equal(hasFinal(), false);
+        assert.deepEqual(await history(), expected);
+        await rpc('talk.session.acknowledgeMark', { sessionId, markName: last });
+        socket.event('response.ended', run);
+        await t.waitFor(async () => assert.deepEqual(await history(), [...expected, full, fence]), { interval: 40, timeout: 7000 });
+      }
+      socket.event('response.card', data);
+      await rpc('talk.session.close', { sessionId, disposition: 'detach' });
+      closed = true;
+      if (heard) expected.push(heard);
+      expected.push(fence);
+      assert.deepEqual(await history(), expected);
+    });
+  }
 });
