@@ -22,6 +22,14 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { Writable } from 'node:stream';
 import { isInstallTrialEndpoint, isLoopbackSocket, OFFICIAL_VOICE_URL, resolveVoiceConnection } from '../../plugins/voice/src/trial-endpoint.js';
+import {
+  buildPublicUrl,
+  checkRelayGatewayCompatibility,
+  hasLoopbackTrustedProxy,
+  isValidTunnelId,
+  loadIdentityIfExists,
+  readRelayStatus,
+} from '../../plugins/relay/lib/identity.js';
 
 export const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 // 2026.11.10 起 OpenAI 目录才有 gpt-6.2-astra、gpt-6.2-sol，向导写入的推荐模型要靠它。
@@ -86,6 +94,7 @@ export const PLUGIN_DIRS = [
   'plugins/voice',
   'plugins/replies',
   'plugins/phone',
+  'plugins/relay',
   'plugins/migrate',
 ];
 export const DEFAULT_CONFIG_ENTRIES = [
@@ -106,7 +115,67 @@ const TALK_DEFAULTS = {
   providers: { vivic: {} },
 };
 const VOICE_STREAMING_PATH = 'plugins.entries.voice-call.config.streaming';
-const SNAPSHOT_PATHS = [...DEFAULT_CONFIG_ENTRIES.map(([path]) => path), 'talk', 'agents', VOICE_STREAMING_PATH, 'tools.media'];
+const DEVICE_PAIR_PUBLIC_URL_PATH = 'plugins.entries.device-pair.config.publicUrl';
+const GATEWAY_TRUSTED_PROXIES_PATH = 'gateway.trustedProxies';
+const RELAY_LOOPBACK_PROXIES = ['127.0.0.1', '::1'];
+const SNAPSHOT_PATHS = [
+  ...DEFAULT_CONFIG_ENTRIES.map(([path]) => path),
+  'talk',
+  'agents',
+  VOICE_STREAMING_PATH,
+  'tools.media',
+  GATEWAY_TRUSTED_PROXIES_PATH,
+];
+
+export async function resolveRelayStateDir(ctx) {
+  if (ctx.stateDir) return expandHome(ctx.stateDir, ctx.homeDir);
+  try {
+    const { resolveStateDir } = await import('openclaw/plugin-sdk/state-paths');
+    const env = { ...ctx.env };
+    if (!env.OPENCLAW_HOME && ctx.homeDir) env.OPENCLAW_HOME = ctx.homeDir;
+    return resolveStateDir(env, () => ctx.homeDir);
+  } catch {
+    return resolve(ctx.homeDir, '.openclaw');
+  }
+}
+
+async function resolveActiveRelayPublicUrl(ctx, step) {
+  const relayStateDir = await resolveRelayStateDir(ctx);
+  const status = readRelayStatus(relayStateDir);
+  if (!status || status.connected !== true || !isValidTunnelId(status.tunnelId)) return null;
+  if (typeof status.publicUrl !== 'string' || !/^wss:\/\/[^\s]+$/.test(status.publicUrl)) return null;
+  const identity = loadIdentityIfExists(relayStateDir);
+  if (!identity || identity.tunnelId !== status.tunnelId) return null;
+
+  const tailscale = await readConfigJson(ctx, `${step}（检查 Tailscale）`, 'gateway.tailscale.mode');
+  const tsMode = typeof tailscale.value === 'string' ? tailscale.value.toLowerCase() : '';
+  if (tsMode === 'serve' || tsMode === 'funnel') return null;
+
+  const customPublic = await readConfigJson(ctx, `${step}（检查自定义公网地址）`, DEVICE_PAIR_PUBLIC_URL_PATH);
+  if (typeof customPublic.value === 'string' && customPublic.value.trim()) return null;
+
+  const relayCfgRes = await readConfigJson(ctx, `${step}（检查远程中继配置）`, 'plugins.entries.vivic-relay.config');
+  const relayCfg = relayCfgRes.value && typeof relayCfgRes.value === 'object' ? relayCfgRes.value : {};
+  if (relayCfg.enabled === false) return null;
+
+  const authModeRes = await readConfigJson(ctx, `${step}（检查认证模式）`, 'gateway.auth.mode');
+  const insecureRes = await readConfigJson(ctx, `${step}（检查安全认证设置）`, 'gateway.controlUi.allowInsecureAuth');
+  const proxiesRes = await readConfigJson(ctx, `${step}（检查受信任代理）`, GATEWAY_TRUSTED_PROXIES_PATH);
+  const compat = checkRelayGatewayCompatibility({
+    gateway: {
+      auth: { mode: authModeRes.value },
+      controlUi: { allowInsecureAuth: insecureRes.value === true },
+      trustedProxies: proxiesRes.value,
+    },
+  });
+  if (!compat.ok) return null;
+
+  const explicitBase = typeof relayCfg.publicBaseUrl === 'string' ? relayCfg.publicBaseUrl.trim() : '';
+  const resolvedPublicUrl = explicitBase ? buildPublicUrl(explicitBase, identity.tunnelId) : status.publicUrl;
+  if (typeof resolvedPublicUrl !== 'string' || !/^wss:\/\/[^\s]+$/.test(resolvedPublicUrl)) return null;
+
+  return resolvedPublicUrl;
+}
 const WORKSPACE_TEMPLATES = [
   ['IDENTITY.md', '# IDENTITY.md - Who Am I?', '_(pick something you like)_'],
   ['SOUL.md', '# SOUL.md - Who You Are', "_You're not a chatbot."],
@@ -135,6 +204,7 @@ export const PLUGIN_CAPABILITIES = {
   'vivic-voice': '语音：提供实时语音对话',
   'vivic-replies': '回答卡片：读取对话内容，把回答整理成卡片',
   'vivic-phone': '虚拟平板：读取对话内容，在电脑上专用的虚拟平板里替你操作应用',
+  'vivic-relay': '远程中继：让手机在 4G、5G 或任意 Wi-Fi 下异地扫码配对并连接本机网关',
   'vivic-migrate': '旧资料迁移：把旧版 Vivic 的资料搬到新系统',
 };
 export const LEGACY_MIGRATE_CONFIRM_PROMPT = '发现旧版 Vivic 的资料，要现在搬过来吗？[y/N] ';
@@ -946,9 +1016,13 @@ function parseQrOutput(stdout, bin, args, step, hint) {
 }
 
 async function issueAndDisplayQr(ctx, { step, requestedLimited, hint = RETRY_SETUP_HINT }) {
+  const activeRelayUrl = await resolveActiveRelayPublicUrl(ctx, step);
   const args = requestedLimited
     ? ['qr', '--limited', '--json', '--no-ascii']
     : ['qr', '--json', '--no-ascii'];
+  if (activeRelayUrl) {
+    args.push('--public-url', activeRelayUrl);
+  }
   const result = await execOrThrow(ctx, {
     step,
     args,
@@ -1332,6 +1406,9 @@ export async function snapshotPreOnboardDefaults(options = {}) {
     if (key !== 'providers' && realtime[key]?.trim()) existingPaths.add(`talk.realtime.${key}`);
   }
   if (providerSetting(realtime.providers, 'vivic')) existingPaths.add('talk.realtime.providers.vivic');
+  if ((await readConfigJson(ctx, step, GATEWAY_TRUSTED_PROXIES_PATH)).found) {
+    existingPaths.add(GATEWAY_TRUSTED_PROXIES_PATH);
+  }
   return existingPaths;
 }
 
@@ -2300,6 +2377,32 @@ export async function stepApplyDefaults(options = {}) {
     if (!preOnboardDefaults.has(configPath)) {
       setNestedPath(defaultsPatch, configPath, defaultValue);
       missingPaths.push(configPath);
+    }
+  }
+
+  // 非 Tailscale Serve/Funnel 且网关兼容中继时，仅补充受信任回环代理，不把临时中继地址写死进原版永久配置
+  const authModeRes = await readConfigJson(ctx, `${step}（读取认证模式）`, 'gateway.auth.mode');
+  const insecureRes = await readConfigJson(ctx, `${step}（读取安全认证设置）`, 'gateway.controlUi.allowInsecureAuth');
+  const relayCfgRes = await readConfigJson(ctx, `${step}（读取远程中继设置）`, 'plugins.entries.vivic-relay.config');
+  const relayCfg = relayCfgRes.value && typeof relayCfgRes.value === 'object' ? relayCfgRes.value : {};
+  const compat = checkRelayGatewayCompatibility(
+    {
+      gateway: {
+        auth: { mode: authModeRes.value },
+        controlUi: { allowInsecureAuth: insecureRes.value === true },
+      },
+    },
+    { requireTrustedProxies: false },
+  );
+  if (!keepBind && relayCfg.enabled !== false && compat.ok) {
+    const proxiesRes = await readConfigJson(ctx, `${step}（读取受信任代理列表）`, GATEWAY_TRUSTED_PROXIES_PATH);
+    if (
+      !hasLoopbackTrustedProxy(proxiesRes.value) &&
+      !proxiesRes.found &&
+      !preOnboardDefaults.has(GATEWAY_TRUSTED_PROXIES_PATH)
+    ) {
+      setNestedPath(defaultsPatch, GATEWAY_TRUSTED_PROXIES_PATH, RELAY_LOOPBACK_PROXIES);
+      missingPaths.push(GATEWAY_TRUSTED_PROXIES_PATH);
     }
   }
 
@@ -3560,19 +3663,33 @@ export async function runSetup(options = {}) {
 
 export async function runPair(options = {}) {
   const ctx = normalizeContext(options);
-  const step = '生成其他设备配对码';
-  ctx.io.log('正在为其他手机生成受限配对二维码...');
+  let requestedLimited = options.owner !== true;
+  const step = requestedLimited ? '生成其他设备配对码' : '生成主人设备配对码';
+  ctx.io.log(requestedLimited ? '正在为其他手机生成受限配对二维码...' : '正在为主人手机生成完整权限配对二维码...');
 
   if (ctx.dryRun) {
-    logDryRun(ctx, ['qr', '--limited', '--json', '--no-ascii']);
+    logDryRun(ctx, requestedLimited ? ['qr', '--limited', '--json', '--no-ascii'] : ['qr', '--json', '--no-ascii']);
     ctx.io.log('以上为演练模式（--dry-run），未实际执行任何命令。');
     return { ok: true, dryRun: true };
   }
 
   try {
+    if (!requestedLimited) {
+      const devicesRes = await execOrThrow(ctx, {
+        step: `${step}（检查是否已有主人设备）`,
+        args: ['devices', 'list', '--json'],
+        stdio: 'pipe',
+        hint: RETRY_PAIR_HINT,
+      });
+      if (hasOwnerDevice(devicesRes.stdout)) {
+        requestedLimited = true;
+        ctx.io.log('已配对过主人设备，按安全规则本次自动改为生成受限权限配对码（不能改设置）。');
+      }
+    }
+
     const qr = await issueAndDisplayQr(ctx, {
       step,
-      requestedLimited: true,
+      requestedLimited,
       hint: RETRY_PAIR_HINT,
     });
     if (qr.limited) {

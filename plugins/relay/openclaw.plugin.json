@@ -1,0 +1,18 @@
+{
+  "id": "vivic-relay",
+  "name": "Vivic 远程中继",
+  "description": "将本机 Vivic 网关通过公网中继安全暴露给异地手机配对与连接",
+  "configContracts": { "secretInputs": { "paths": [{ "path": "token", "expected": "string" }] } },
+  "uiHints": { "token": { "label": "自建中继令牌", "sensitive": true } },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "enabled": { "type": "boolean", "default": true, "description": "是否启用公网远程中继通道" },
+      "relayUrl": { "type": "string", "minLength": 1, "default": "wss://vivic.edsionc.top/r/_tunnel" },
+      "publicBaseUrl": { "type": "string", "minLength": 1, "default": "wss://vivic.edsionc.top/r" },
+      "tunnelId": { "type": "string", "pattern": "^[a-z0-9]{12,32}$" },
+      "token": { "type": "string", "minLength": 1 }
+    }
+  }
+}
