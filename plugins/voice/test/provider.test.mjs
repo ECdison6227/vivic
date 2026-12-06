@@ -340,7 +340,7 @@ test('转写映射、插话截断、晚到的音频和回执不进入下一轮',
   assert.deepEqual(observed.onResponseDone, [[{ responseId: 'old', status: 'cancelled' }]]);
   assert.deepEqual(observed.onTranscript, [
     ['user', '你', false], ['user', '好', false], ['user', '你好', true], ['user', '您好', true],
-    ['assistant', '您', false], ['assistant', '您好', true],
+    ['assistant', '您', false],
   ]);
   socket.event('response.audio.started', { run_id: 'new' });
   socket.event('response.audio.stop', run);
@@ -386,11 +386,9 @@ function pushCard(socket, id, card = { title: id, blocks: [{ type: 'text', text:
 }
 const fenceFor = (title, card) => '```card panel title="' + title + '"\n' + JSON.stringify(card) + '\n```';
 
-function audioChunk(socket, run, id, offset) {
-  const chunk = { ...run, chunk_id: id };
-  if (offset !== undefined) socket.event('response.cue', { ...chunk, char_offset: offset });
-  socket.event('response.audio.context', chunk);
-  socket.audio(Buffer.alloc(1920));
+function audioChunk(socket, run, id, charOffset, byteLength = 1920) {
+  socket.event('response.audio.context', { ...run, chunk_id: id, char_offset: charOffset });
+  socket.audio(Buffer.alloc(byteLength));
 }
 
 test('首张卡先建立输出，再写独立终稿；同编号只写一次，晚到卡不重开已结束轮次', async t => {
@@ -437,12 +435,13 @@ for (const ending of ['output.transcript.done', 'response.interrupted', 'respons
     for (const id of ['卡一', '卡一', '卡二']) pushCard(socket, id);
     socket.event('response.ended', { run_id: 'other' });
     assert.deepEqual(observed.onTranscript, [['assistant', '部分', false]]);
-    const final = ['output.transcript.done', 'response.interrupted'].includes(ending) ? '定稿' : undefined;
+    const final = { 'output.transcript.done': '定稿', 'response.interrupted': '部分' }[ending];
     if (ending === 'close') bridge.close();
     else if (ending === 'barge-in') bridge.handleBargeIn();
     else if (ending === 'next-run') socket.event('response.audio.started', { run_id: 'next' });
     else {
-      if (final) audioChunk(socket, cardRun, 'first');
+      if (final) audioChunk(socket, cardRun, 'first', final.length);
+      if (ending === 'response.interrupted') observed.onMark[0][1]();
       socket.event(ending, ending === 'response.ended' ? cardRun : { ...cardRun, text: final });
       if (ending === 'output.transcript.done') {
         socket.event('response.audio.done', cardRun);
@@ -479,7 +478,9 @@ test('先到的多张卡等同轮口播定稿，其他轮的卡留在各自轮�
   ];
   assert.deepEqual(observed.onTranscript, expected);
   socket.event('response.ended', cardRun);
-  audioChunk(socket, other, 'other');
+  socket.event('output.transcript.done', { ...other, text: '换车' });
+  audioChunk(socket, other, 'other', '换车'.length);
+  observed.onMark[1][1]();
   socket.event('response.interrupted', { ...other, text: '换车' });
   assert.deepEqual(observed.onTranscript, [...expected, ['assistant', '换车', true],
     ['assistant', fenceFor('另一轮', card('另一轮')), true]]);
@@ -536,7 +537,10 @@ test('迟到或乱序的回执只确认本轮连续播完的文字，服务端�
     const text = parts.join('');
     pushCard(socket, 'card', card);
     socket.event('output.transcript.done', { ...cardRun, text });
-    for (let i = 0; i < parts.length; i++) audioChunk(socket, cardRun, String(i), parts.slice(0, i + 1).join('').length);
+    for (let i = 0; i < parts.length; i++) {
+      socket.event('response.cue', { ...cardRun, chunk_id: String(i), char_offset: parts.slice(0, i + 1).join('').length });
+      audioChunk(socket, cardRun, String(i));
+    }
     socket.event('response.audio.done', cardRun);
     socket.event('response.ended', cardRun);
     const [first, second, last] = observed.onMark.map(([, ack]) => ack);
@@ -556,6 +560,81 @@ test('迟到或乱序的回执只确认本轮连续播完的文字，服务端�
   }
 });
 
+for (const boundary of ['context', 'checkpoint', 'audio_ms']) {
+  test('普通口播挂断只保存手机确认的首句，句末来自 ' + boundary, async t => {
+    const { socket, bridge, ready, observed } = fixture(t);
+    await ready();
+    const first = '看到🌙了。';
+    const text = first + '我们回家吧。';
+    socket.event('output.transcript.updated', { ...cardRun, text });
+    // 24 kHz output needs groups of four input bytes. Two bytes carry into the next block.
+    audioChunk(socket, cardRun, 'first', boundary === 'context' ? first.length : undefined, 1922);
+    observed.onMark[0][1]();
+    if (boundary !== 'context') {
+      const knownChunk = boundary === 'checkpoint';
+      socket.event('output.transcript.checkpoint', { ...cardRun, chunk_id: knownChunk ? 'first' : 'unmapped',
+        char_offset: first.length, audio_ms: knownChunk ? 1922 / 96 : 20 });
+    }
+    audioChunk(socket, cardRun, 'second', text.length, 1918);
+    bridge.close();
+    observed.onMark[1][1](); // the late receipt cannot extend history
+    assert.deepEqual(observed.onTranscript, [['assistant', text, false], ['assistant', first, true]]);
+  });
+}
+
+test('普通口播插话只保留连续确认的前缀，服务端可以截短已播文字', async t => {
+  const first = '上午看展。';
+  const text = first + '下午回家。';
+  for (const [offset, acknowledged, cut, expected] of [
+    [first.length, true, text, first],
+    [first.length, true, '上午', '上午'],
+    [first.length, true, '下午', first],
+    [first.length, false, text, ''],
+    [undefined, true, text, ''], // older service with no transcript boundaries
+  ]) {
+    const { socket, bridge, ready, observed } = fixture(t);
+    await ready();
+    socket.event('output.transcript.done', { ...cardRun, text });
+    audioChunk(socket, cardRun, 'first', offset);
+    if (acknowledged) observed.onMark[0][1]();
+    bridge.handleBargeIn();
+    socket.event('response.interrupted', { ...cardRun, text: cut });
+    assert.deepEqual(observed.onTranscript, expected ? [['assistant', expected, true]] : []);
+  }
+});
+
+test('句末尾包不足一个采样组时要等拼齐后的音频收到回执', async t => {
+  for (const heardTail of [false, true]) {
+    const { socket, bridge, ready, observed } = fixture(t);
+    await ready();
+    const first = '看到月亮了。';
+    socket.event('output.transcript.done', { ...cardRun, text: first + '回家吧。' });
+    audioChunk(socket, cardRun, 'body');
+    observed.onMark[0][1]();
+    audioChunk(socket, cardRun, 'tail', first.length, 2);
+    assert.equal(observed.onMark.length, 1);
+    audioChunk(socket, cardRun, 'next', undefined, 2);
+    if (heardTail) observed.onMark[1][1]();
+    bridge.close();
+    assert.deepEqual(observed.onTranscript, heardTail ? [['assistant', first, true]] : []);
+  }
+});
+
+test('本地打断后补到的句末定位仍绑定已播块，服务端可以进一步截短', async t => {
+  const { socket, bridge, ready, observed } = fixture(t);
+  await ready();
+  const first = '上午看展。';
+  socket.event('output.transcript.done', { ...cardRun, text: first + '下午回家。' });
+  audioChunk(socket, cardRun, 'first');
+  observed.onMark[0][1]();
+  bridge.handleBargeIn();
+  socket.event('output.transcript.checkpoint', { ...cardRun, chunk_id: 'first', audio_ms: 20, char_offset: first.length });
+  audioChunk(socket, cardRun, 'late');
+  socket.event('response.interrupted', { ...cardRun, text: '上午' });
+  assert.equal(observed.onAudio.length, 1);
+  assert.deepEqual(observed.onTranscript, [['assistant', '上午', true]]);
+});
+
 test('取消后服务端的截断文字不能越过已播 cue，也不能认领取消后丢弃的音频', async t => {
   for (const withCue of [true, false]) {
     const { socket, bridge, ready, observed } = fixture(t);
@@ -564,7 +643,8 @@ test('取消后服务端的截断文字不能越过已播 cue，也不能认领�
     const card = { title: '行程', blocks: [{ type: 'text', text: '安排' }] };
     pushCard(socket, 'card', card);
     socket.event('output.transcript.done', { ...cardRun, text });
-    audioChunk(socket, cardRun, 'first', withCue ? 5 : undefined);
+    if (withCue) socket.event('response.cue', { ...cardRun, chunk_id: 'first', char_offset: 5 });
+    audioChunk(socket, cardRun, 'first');
     observed.onMark[0][1]();
     bridge.handleBargeIn();
     audioChunk(socket, cardRun, 'late');

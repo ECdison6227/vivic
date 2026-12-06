@@ -67,7 +67,17 @@ interface ToolDef {
 }
 
 interface SegMark { seq: number; mark: string; at: number; emitted?: boolean }
-interface Segment { text: string; marks: SegMark[]; startMs: number; textOffset: number; announced: boolean; audioMs: number; done: boolean }
+interface Segment {
+  text: string;
+  marks: SegMark[];
+  startMs: number;
+  textOffset: number;
+  announced: boolean;
+  audioMs: number;
+  done: boolean;
+  lastChunkId?: string;
+  sentEndOffset?: number;
+}
 interface QueuedSegment { text: string; marks: SegMark[] }
 interface QueuedChunk { buf: Buffer; ms: number; seg: Segment; segOffsetMs: number }
 interface EmittedMark { seq: number; mark: string; at: number; offset: number; segStartMs: number; exactAudioMs: number; audioMs: number }
@@ -82,7 +92,6 @@ interface Run {
   markSeq: number;
   pendingMarks: string[];
   emittedMarks: EmittedMark[];
-  lastChunkId?: string;
   queuedMs: number;
   abort: AbortController;
   phase: 'thinking' | 'speaking' | 'draining' | 'done';
@@ -1194,6 +1203,7 @@ export class RealtimeSession {
       if (buf.length) leftover = Buffer.from(buf);
       this.schedulePump(run, 0);
     }
+    if (run.abort.signal.aborted || run.phase === 'done') return;
     if (leftover?.length) {
       const ms = leftover.length / bytesPerMs;
       run.queue.push({ buf: leftover, ms, seg, segOffsetMs: seg.audioMs });
@@ -1201,6 +1211,14 @@ export class RealtimeSession {
       run.queuedMs += ms;
     }
     seg.done = true;
+    // EOF can arrive after the last binary frame. Its context has already been consumed.
+    if (seg.lastChunkId && !run.queue.some(q => q.seg === seg)) {
+      seg.sentEndOffset = seg.textOffset + seg.text.length;
+      this.emit('output.transcript.checkpoint', {
+        run_id: run.id, turn_id: run.turnId, chunk_id: seg.lastChunkId,
+        char_offset: seg.sentEndOffset, audio_ms: seg.startMs + seg.audioMs,
+      });
+    }
     this.schedulePump(run, 0);
   }
 
@@ -1238,14 +1256,18 @@ export class RealtimeSession {
         run.queue.shift();
         const { buf, ms, seg, segOffsetMs } = next;
         const chunkId = `${run.id}_c${++run.chunkSeq}`;
-        run.lastChunkId = chunkId;
+        seg.lastChunkId = chunkId;
         run.chunks.set(chunkId, ms);
         // Emit cues before response.audio.context so clients pairing context + binary frame stay intact.
         if (run.cuesEnabled) {
           this.emitPriorUnemittedMarks(run, seg, chunkId);
           this.emitMarksForChunk(run, seg, segOffsetMs, ms, chunkId);
         }
-        this.emit('response.audio.context', { run_id: run.id, turn_id: run.turnId, chunk_id: chunkId, duration_ms: Math.round(ms) });
+        if (seg.done && !hasLaterSegChunk) seg.sentEndOffset = seg.textOffset + seg.text.length;
+        this.emit('response.audio.context', {
+          run_id: run.id, turn_id: run.turnId, chunk_id: chunkId, duration_ms: Math.round(ms),
+          ...(seg.sentEndOffset !== undefined && { char_offset: seg.sentEndOffset }),
+        });
         this.t.sendBinary(buf);
         run.sentMs += ms;
       }

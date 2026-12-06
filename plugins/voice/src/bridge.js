@@ -68,10 +68,7 @@ function transcript(request, role, owner, text, final) {
 }
 
 function playedText(run, serviceCut) {
-  if (!run) return;
-  if (run.playbackComplete && run.finalTranscript !== undefined) return run.finalTranscript;
-  if (serviceCut !== undefined && run.forwardedBytes && !run.cues.length && !run.chunkCues.size) return serviceCut;
-  if (!run.playedBytes) return;
+  if (!run?.playedBytes) return '';
   const text = run.finalTranscript ?? run.partialText ?? '';
   let end = 0;
   for (const cue of run.cues) {
@@ -193,7 +190,8 @@ export class VivicVoiceBridge {
 
   releasePlayedSpeech(run) {
     if (run.finalTranscript !== undefined || run.serviceEnded) {
-      this.releaseHistory(run.runId ?? run.id, playedText(run));
+      // The phone has confirmed the entire output, including for older services without sentence offsets.
+      this.releaseHistory(run.runId ?? run.id, run.finalTranscript ?? playedText(run));
     }
   }
 
@@ -339,6 +337,9 @@ export class VivicVoiceBridge {
       case 'response.audio.context':
         this.output.context(data);
         break;
+      case 'output.transcript.checkpoint':
+        this.output.checkpoint(data, this.pendingHistory.get(data.run_id)?.speech);
+        break;
       case 'response.cue':
         this.output.cue(data);
         break;
@@ -379,8 +380,7 @@ export class VivicVoiceBridge {
         // response.ended can be a service-side drain timeout before the client's last mark.
         const completed = !interrupted && (!data.status || data.status === 'completed');
         if (!completed || speech?.stopped || !speech?.audioDone || !speech.unplayed.length) {
-          // After local cancellation the service's cut can include chunks the bridge discarded.
-          const cut = interrupted && !this.output.runsWithDroppedAudio.has(runId) && typeof data.text === 'string' ? data.text : undefined;
+          const cut = interrupted && typeof data.text === 'string' ? data.text : undefined;
           this.releaseHistory(runId, playedText(speech, cut));
         }
         this.output.end(data, interrupted);

@@ -4,6 +4,10 @@ import { pcmToMulaw, resamplePcm } from 'openclaw/plugin-sdk/realtime-voice-prov
 // The relay's diagnostics count 96 bytes/ms downstream: mono PCM16 at 48 kHz.
 const sampleRate = 48_000;
 
+function recordTranscriptOffset(run, offset, bytes) {
+  if (Number.isSafeInteger(offset) && offset > 0 && bytes !== undefined) run.cues.push({ offset, bytes });
+}
+
 export class VivicOutput {
   constructor(request, format, send, afterEnd, onPlaybackComplete) {
     this.request = request;
@@ -15,7 +19,6 @@ export class VivicOutput {
     this.marks = new Map();
     this.playing = new Set();
     this.finished = new Set();
-    this.runsWithDroppedAudio = new Set();
   }
 
   start(data = {}) {
@@ -27,7 +30,7 @@ export class VivicOutput {
     if (!this.active) {
       this.active = {
         id: runId || randomUUID(), runId, turnId: data.turn_id, unplayed: [],
-        forwardedBytes: 0, playedBytes: 0, cues: [], chunkCues: new Map(),
+        forwardedBytes: 0, playedBytes: 0, cues: [], chunkCues: new Map(), chunkEnds: new Map(),
         remainder: Buffer.alloc(0), stopped: false, audioDone: false,
       };
       this.event('response.created', this.active);
@@ -47,6 +50,15 @@ export class VivicOutput {
     this.contexts.push(data);
   }
 
+  checkpoint({ run_id, chunk_id, char_offset, audio_ms }, run = this.active) {
+    if (!run_id || run?.runId !== run_id) return;
+    let bytes = run.chunkEnds.get(chunk_id);
+    if (bytes === undefined && Number.isFinite(audio_ms) && audio_ms >= 0) {
+      bytes = Math.round(audio_ms * sampleRate * 2 / 1000);
+    }
+    recordTranscriptOffset(run, char_offset, bytes);
+  }
+
   cue({ run_id, chunk_id, char_offset, audio_ms }) {
     const run = this.active;
     if (!run || run.stopped || !run_id || run.runId !== run_id || !Number.isSafeInteger(char_offset) || char_offset <= 0) return;
@@ -62,21 +74,19 @@ export class VivicOutput {
   audio(raw) {
     const data = this.contexts.shift() ?? {};
     if (!raw.length) return;
-    if (!data.run_id && !this.active && this.stoppedRunId) {
-      this.runsWithDroppedAudio.add(this.stoppedRunId);
-      return;
-    }
+    if (!data.run_id && !this.active && this.stoppedRunId) return;
     const run = this.start(data);
-    if (!run) {
-      this.runsWithDroppedAudio.add(data.run_id);
-      return;
-    }
-    if (run.stopped || run.audioDone) return;
+    if (!run || run.stopped || run.audioDone) return;
     // Carry incomplete sample groups across packets, including odd byte splits.
     const bytes = run.remainder.length ? Buffer.concat([run.remainder, raw]) : raw;
     const group = 2 * sampleRate / this.format.sampleRateHz;
     const end = bytes.length - bytes.length % group;
     run.remainder = Buffer.from(bytes.subarray(end));
+    // Marks count the aligned bytes actually forwarded. A packet consisting only
+    // of a remainder must wait for the next complete group to reach the phone.
+    const chunkEnd = run.forwardedBytes + (end || group);
+    if (data.chunk_id) run.chunkEnds.set(data.chunk_id, chunkEnd);
+    recordTranscriptOffset(run, data.char_offset, chunkEnd);
     const offset = run.chunkCues.get(data.chunk_id);
     if (offset !== undefined) {
       run.cues.push({ offset, bytes: run.forwardedBytes + bytes.length });
@@ -184,7 +194,6 @@ export class VivicOutput {
     this.contexts.length = 0;
     this.playing.clear();
     this.finished.clear();
-    this.runsWithDroppedAudio.clear();
     this.active = undefined;
   }
 }

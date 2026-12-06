@@ -95,12 +95,13 @@ test('原版 OpenClaw 2026.11.10 聊天历史保留已播口播和同轮卡片',
     return sessionId;
   }
   const sessionId = await openCall();
-  async function stopAfterCard(id, card) {
+  async function stopAfterCard(id, card, heardFirst = false) {
     const run = { run_id: id, turn_id: 'turn-' + id };
     const data = { ...run, card_id: id, card };
     socket.event('output.transcript.updated', { ...run, text: '九点出发，下午回来' });
-    socket.event('response.audio.context', { ...run, chunk_id: 'first' });
+    socket.event('response.audio.context', { ...run, chunk_id: 'first', char_offset: '九点出发，'.length });
     socket.emit('message', Buffer.alloc(1920, 1), true);
+    if (heardFirst) await rpc('talk.session.acknowledgeMark', { sessionId, markName: events.at(-1).markName });
     socket.event('response.card', data);
     const { turnId } = events.findLast(e => e.type === 'audio').talkEvent;
     const cancelled = await rpc('talk.session.cancelOutput', { sessionId, turnId });
@@ -114,7 +115,7 @@ test('原版 OpenClaw 2026.11.10 聊天历史保留已播口播和同轮卡片',
   }
   const card = { title: '行程', blocks: [{ type: 'text', text: '九点出发' }] };
   const fence = '```card panel title="行程"\n' + JSON.stringify(card) + '\n```';
-  const first = await stopAfterCard('first', card);
+  const first = await stopAfterCard('first', card, true);
   socket.event('output.transcript.done', { ...first, text: '迟到的合成全文' });
   socket.event('response.interrupted', { ...first, text: '九点' });
   socket.event('response.ended', first);
@@ -131,7 +132,10 @@ test('原版 OpenClaw 2026.11.10 聊天历史保留已播口播和同轮卡片',
 
   const firstPart = '上午看展。';
   const full = firstPart + '下午返程。';
-  for (const [title, heard] of [['正常播完', full], ['播到一半挂断', firstPart], ['未播即挂断', '']]) {
+  for (const [title, heard, boardCues] of [
+    ['正常播完', full, true], ['播到一半挂断', firstPart, true], ['未播即挂断', '', true],
+    ['普通口播只听完首句就挂断', firstPart, false],
+  ]) {
     await t.test(title, async t => {
       const sessionId = await openCall();
       let closed = false;
@@ -144,7 +148,8 @@ test('原版 OpenClaw 2026.11.10 聊天历史保留已播口播和同轮卡片',
       const fence = '```card panel title="' + title + '"\n' + JSON.stringify(card) + '\n```';
       function sendChunk(id, offset) {
         const chunk = { ...run, chunk_id: id };
-        socket.event('response.cue', { ...chunk, char_offset: offset });
+        if (boardCues) socket.event('response.cue', { ...chunk, char_offset: offset });
+        else chunk.char_offset = offset;
         socket.event('response.audio.context', chunk);
         socket.emit('message', Buffer.alloc(1920, 1), true);
         assert.equal(events.at(-1).type, 'mark');
@@ -158,15 +163,13 @@ test('原版 OpenClaw 2026.11.10 聊天历史保留已播口播和同轮卡片',
       const hasFinal = () => events.slice(start).some(e => e.type === 'transcript' && e.role === 'assistant' && e.final);
       assert.equal(hasFinal(), false);
       assert.deepEqual(await history(), expected);
-      if (heard) {
-        const first = sendChunk('first', firstPart.length);
-        await rpc('talk.session.acknowledgeMark', { sessionId, markName: first });
-      }
+      const first = sendChunk('first', firstPart.length);
+      if (heard) await rpc('talk.session.acknowledgeMark', { sessionId, markName: first });
+      const last = sendChunk('last', full.length);
+      socket.event('response.audio.done', run);
+      assert.equal(hasFinal(), false);
+      assert.deepEqual(await history(), expected);
       if (heard === full) {
-        const last = sendChunk('last', full.length);
-        socket.event('response.audio.done', run);
-        assert.equal(hasFinal(), false);
-        assert.deepEqual(await history(), expected);
         await rpc('talk.session.acknowledgeMark', { sessionId, markName: last });
         socket.event('response.ended', run);
         await t.waitFor(async () => assert.deepEqual(await history(), [...expected, full, fence]), { interval: 40, timeout: 7000 });
