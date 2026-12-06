@@ -2,6 +2,9 @@
   "id": "vivic-relay",
   "name": "Vivic 远程中继",
   "description": "将本机 Vivic 网关通过公网中继安全暴露给异地手机配对与连接",
+  "activation": {
+    "onStartup": true
+  },
   "configContracts": { "secretInputs": { "paths": [{ "path": "token", "expected": "string" }] } },
   "uiHints": { "token": { "label": "自建中继令牌", "sensitive": true } },
   "configSchema": {
