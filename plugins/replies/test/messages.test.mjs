@@ -234,6 +234,37 @@ test('panel 的接口链接全被移除、坏 JSON 或非法组件均降级为�
     }
 });
 
+test('panel 按组件检查必填字段，全无有效组件时回退为可读文字', () => {
+    const header = 'panel title="提醒"';
+    for (const block of [
+        { type: 'text' }, { type: 'text', text: 3 }, { type: 'sentence', runs: [{}] },
+        { type: 'stats', items: [{ label: '人数' }] }, { type: 'countdown', items: [{ label: '截止' }] },
+        { type: 'progress', items: [{ label: '进度', value: '一半' }] }, { type: 'stages', items: [{ state: 'done' }] },
+        { type: 'list', items: [null] }, { type: 'table', columns: ['座位'], rows: [{}] },
+    ]) {
+        const input = card(header, JSON.stringify({ blocks: [block] }));
+        const [message] = splitReply(input);
+        assert.equal(message.type, 'text', block.type);
+        assert.match(message.text, /^提醒/);
+        assert.doesNotMatch(message.text, /(?:```|\{"blocks")/);
+        const good = { type: 'text', text: '九点出发' };
+        const [mixed] = sameOnClient(card(header, JSON.stringify({ blocks: [block, good] })));
+        assert.deepEqual(JSON.parse(mixed.body).blocks, [good]);
+    }
+});
+
+test('panel 的 links 逐项验证 http(s)，滤空时只显示标题', () => {
+    const header = 'panel title="资料"';
+    const bad = [null, {}, { title: '缺网址' }, ...[42, '', '/relative', 'https://', 'mailto:a@example.org',
+        'javascript:void(0)', 'https://example.org/redirect?to=http://localhost', 'https://example.org/[入口](/tools/invoke)']
+        .map(url => ({ title: '无效', url }))];
+    const links = items => card(header, JSON.stringify({ blocks: [{ type: 'links', items }] }));
+    assert.equal(guardReply(links(bad)), '资料');
+    const allowed = [{ title: '首页', url: 'http://example.org/' }, { title: '授权', url: 'https://api.example.org/oauth/authorize' }];
+    const [panel] = sameOnClient(links([...bad, ...allowed]));
+    assert.deepEqual(JSON.parse(panel.body).blocks, [{ type: 'links', items: allowed }]);
+});
+
 test('panel 逐字校验整段正文和组件数量的上限', () => {
     const header = 'panel title="提醒"';
     const block = { type: 'text', text: '带伞' };

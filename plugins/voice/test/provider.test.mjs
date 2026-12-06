@@ -239,6 +239,17 @@ test('推卡片接受布尔配置，通话设置优先于插件设置', async t 
   }
 });
 
+test('握手文档中的推卡默认值和显式关闭与实际发包一致', async t => {
+  const doc = readFileSync(new URL('../../../docs/dev/interfaces.md', import.meta.url), 'utf8');
+  const handshake = doc.split('\n').find(line => line.startsWith('| `session.update`'));
+  for (const [settings, value] of [[{}, true], [{ cards: false }, false]]) {
+    const { ready } = fixture(t, { providerConfig: { apiKey: 'fixture-key', ...settings } });
+    const socket = await ready();
+    assert.equal(socket.events.find(event => event.action === 'session.update').session.cards, value);
+    assert.match(handshake, value ? /语音插件默认显式传 `true`/ : /`cards: false`.*关闭推卡/);
+  }
+});
+
 for (const format of [pcm, ulaw]) {
   test(format.encoding + ' 双向转换、分帧、播放回执和响应结束', async t => {
     const { bridge, socket, ready, observed } = fixture(t, { audioFormat: format });
@@ -355,15 +366,17 @@ test('卡片与换音色的诊断省略空字段和卡片正文，缺少编号�
   socket.event('voice_changed', voice);
   const cardEvent = { direction: 'server', type: 'response.card', responseId: 'r', itemId: 'c' };
   const voiceEvent = { direction: 'server', type: 'voice_changed', detail: voice.name };
-  assert.deepEqual(observed.onEvent, [[cardEvent], [{ direction: 'server', type: 'response.created', responseId: 'r' }], [voiceEvent]]);
+  assert.deepEqual(observed.onEvent, [[cardEvent], [voiceEvent]]);
   socket.event('response.card', { card });
   socket.event('response.card', { card, run_id: '', card_id: 123 });
   socket.event('response.card', { card, run_id: 1, card_id: ' ' });
   socket.event('voice_changed', { name: '' });
-  assert.deepEqual(observed.onEvent.slice(3).flat(), [
+  assert.deepEqual(observed.onEvent.slice(2).flat(), [
     { direction: 'server', type: 'response.card' }, { direction: 'server', type: 'response.card' },
     { direction: 'server', type: 'response.card' }, { direction: 'server', type: 'voice_changed' },
   ]);
+  assert.deepEqual(observed.onTranscript, []);
+  socket.event('response.ended', data);
   assert.equal(observed.onTranscript.length, 1);
 });
 
@@ -388,8 +401,9 @@ test('首张卡先建立输出，再写独立终稿；同编号只写一次，�
   pushCard(socket, 'card', content);
   const blank = { title: ' \n ', blocks: content.blocks };
   pushCard(socket, 'late', blank);
-  assert.deepEqual(order, ['response.card', 'response.created', ['assistant', fence, true],
-    'response.card', 'response.card', 'response.card', ['assistant', fenceFor('卡片', blank), true]]);
+  assert.deepEqual(order, ['response.card', 'response.card', 'response.created', ['assistant', fence, true],
+    'response.card', 'response.card', 'response.created', ['assistant', fenceFor('卡片', blank), true]]);
+  assert.notEqual(observed.onResponseDone[1][0].responseId, cardRun.run_id);
   assert.deepEqual(observed.onAudio, []);
   assert.deepEqual(observed.onMark, []);
   assert.equal(socket.events.length, 2);
@@ -403,7 +417,8 @@ test('去重限于单次通话，关闭推卡时只留诊断', async t => {
     pushCard(socket, '相同编号');
     pushCard(socket, '相同编号');
     assert.equal(observed.onTranscript.length, enabled ? 1 : 0);
-    assert.deepEqual(observed.onEvent.flat().map(event => event.type), ['response.card', 'response.card']);
+    assert.deepEqual(observed.onEvent.flat().map(event => event.type), enabled
+      ? ['response.card', 'response.created', 'response.card'] : ['response.card', 'response.card']);
   }
 });
 
@@ -415,7 +430,7 @@ for (const ending of ['output.transcript.done', 'response.interrupted', 'respons
     for (const id of ['卡一', '卡一', '卡二']) pushCard(socket, id);
     socket.event('response.ended', { run_id: 'other' });
     assert.deepEqual(observed.onTranscript, [['assistant', '部分', false]]);
-    const final = ['output.transcript.done', 'response.interrupted'].includes(ending) ? '定稿' : '部分';
+    const final = ['output.transcript.done', 'response.interrupted'].includes(ending) ? '定稿' : undefined;
     if (ending === 'close') bridge.close();
     else if (ending === 'barge-in') bridge.handleBargeIn();
     else if (ending === 'next-run') socket.event('response.audio.started', { run_id: 'next' });
@@ -423,12 +438,92 @@ for (const ending of ['output.transcript.done', 'response.interrupted', 'respons
     socket.event('response.ended', cardRun);
     bridge.close();
     assert.deepEqual(observed.onTranscript, [
-      ['assistant', '部分', false], ['assistant', final, true],
+      ['assistant', '部分', false], ...(final ? [['assistant', final, true]] : []),
       ...['卡一', '卡二'].map(title => ['assistant', fenceFor(title, { title, blocks: [{ type: 'text', text: '内容' }] }), true]),
     ]);
     assert.deepEqual(observed.onAudio, []);
   });
 }
+
+test('先到的多张卡等同轮口播定稿，其他轮的卡留在各自轮次', async t => {
+  const { socket, ready, observed } = fixture(t);
+  await ready();
+  const other = { run_id: 'other', turn_id: 'other-turn' };
+  const card = title => ({ title, blocks: [{ type: 'text', text: title }] });
+  pushCard(socket, 'a', card('第一张'));
+  socket.event('response.card', { ...other, card_id: 'b', card: card('另一轮') });
+  pushCard(socket, 'c', card('第二张'));
+  assert.deepEqual(observed.onTranscript, []);
+  socket.event('output.transcript.updated', { ...cardRun, text: '九点' });
+  socket.event('output.transcript.done', { ...cardRun, text: '九点出发' });
+  const expected = [
+    ['assistant', '九点', false], ['assistant', '九点出发', true],
+    ...['第一张', '第二张'].map(title => ['assistant', fenceFor(title, card(title)), true]),
+  ];
+  assert.deepEqual(observed.onTranscript, expected);
+  socket.event('response.ended', cardRun);
+  socket.event('response.interrupted', { ...other, text: '换车' });
+  assert.deepEqual(observed.onTranscript, [...expected, ['assistant', '换车', true],
+    ['assistant', fenceFor('另一轮', card('另一轮')), true]]);
+});
+
+test('提前抵达的卡片不会占用另一轮的输出或丢掉本轮稍后的口播', async t => {
+  const { socket, ready, observed } = fixture(t);
+  await ready();
+  pushCard(socket, '卡一');
+  const other = { run_id: 'other', turn_id: 'other-turn' };
+  socket.event('output.transcript.done', { ...other, text: '前一轮' });
+  socket.event('response.ended', other);
+  socket.event('output.transcript.done', { ...cardRun, text: '卡片说明' });
+  socket.event('response.ended', cardRun);
+  assert.deepEqual(observed.onTranscript, [
+    ['assistant', '前一轮', true], ['assistant', '卡片说明', true],
+    ['assistant', fenceFor('卡一', { title: '卡一', blocks: [{ type: 'text', text: '内容' }] }), true],
+  ]);
+});
+
+test('无口播的中断和挂断都写卡，所有轮次的临时转写都不冒充已播文字', async t => {
+  for (const action of ['response.interrupted', 'close']) {
+    const { socket, ready, observed, bridge } = fixture(t);
+    await ready();
+    pushCard(socket, 'a');
+    pushCard(socket, 'a');
+    if (action === 'close') {
+      socket.event('output.transcript.updated', { ...cardRun, text: '合成中' });
+      socket.event('response.audio.context', { ...cardRun, chunk_id: 'unheard' });
+      socket.audio(Buffer.alloc(1920, 1)); // no playback acknowledgement
+      socket.event('response.card', { run_id: 'b', card_id: 'b', card: { title: 'b', blocks: [{ type: 'text', text: '内容' }] } });
+      bridge.close();
+    } else {
+      socket.event(action, cardRun);
+    }
+    const titles = action === 'close' ? ['a', 'b'] : ['a'];
+    assert.deepEqual(observed.onTranscript.filter(([, , final]) => final), titles.map(title =>
+      ['assistant', fenceFor(title, { title, blocks: [{ type: 'text', text: '内容' }] }), true]));
+  }
+});
+
+test('语音围栏移除接口和无效链接，清单保留文字，整卡滤空时只留诊断', async t => {
+  const { socket, ready, observed } = fixture(t);
+  await ready();
+  const allowed = { title: '文档', url: 'https://api.example.org/v1/docs/guide' };
+  const blocked = ['http://[::ffff:7f00:1]/local', 'https://example.org/tools/invoke?key=test',
+    'https://api.example.org/v1/weather', '/api/chat/media', 'javascript:void(0)', 'https://',
+    'https://example.org/redirect?next=http://localhost/private', 'https://example.org/[入口](/tools/invoke)'];
+  const invalid = [null, { title: '缺少网址' }, ...blocked.map(url => ({ title: '接口', url }))];
+  const listItem = { title: '报名', lines: ['周五前'], done: false };
+  const mixed = { title: '资料', blocks: [
+    { type: 'links', items: [...invalid, allowed] }, { type: 'links', items: invalid },
+    { type: 'list', items: [{ ...listItem, url: blocked[0] }, allowed] }, { type: 'text' },
+  ] };
+  pushCard(socket, 'empty', { title: '空', blocks: [{ type: 'links', items: invalid }, { type: 'text', text: 12 }] });
+  pushCard(socket, 'mixed', mixed);
+  socket.event('response.ended', cardRun);
+  assert.equal(observed.onEvent.filter(([event]) => event.type === 'response.card').length, 2);
+  assert.deepEqual(observed.onTranscript, [['assistant', fenceFor('资料', { title: '资料', blocks: [
+    { type: 'links', items: [allowed] }, { type: 'list', items: [listItem, allowed] },
+  ] }), true]]);
+});
 
 test('非法卡和超长围栏不写，8000 字符的围栏完整保留', async t => {
   const { socket, ready, observed } = fixture(t);
@@ -445,6 +540,7 @@ test('非法卡和超长围栏不写，8000 字符的围栏完整保留', async 
   assert.deepEqual(observed.onTranscript, []);
   card.blocks[0].text = '字'.repeat(length);
   pushCard(socket, '边界', card);
+  socket.event('response.ended', cardRun);
   assert.deepEqual(observed.onTranscript, [['assistant', fenceFor('卡', card), true]]);
 });
 

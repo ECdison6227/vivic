@@ -5,11 +5,11 @@ import { pcmToMulaw, resamplePcm } from 'openclaw/plugin-sdk/realtime-voice-prov
 const sampleRate = 48_000;
 
 export class VivicOutput {
-  constructor(request, format, send, beforeEnd) {
+  constructor(request, format, send, afterEnd) {
     this.request = request;
     this.format = format;
     this.send = send;
-    this.beforeEnd = beforeEnd;
+    this.afterEnd = afterEnd;
     this.contexts = [];
     this.marks = new Map();
     this.playing = new Set();
@@ -127,7 +127,6 @@ export class VivicOutput {
     if (interrupted) this.interrupt(runId);
     if (runId) this.finished.add(runId);
     if (!run || (data.run_id && run.runId && data.run_id !== run.runId)) return;
-    this.beforeEnd(run, data.text);
     this.audioDone(data);
     this.active = undefined;
     this.dropUnscopedAudio = run.stopped;
@@ -136,6 +135,7 @@ export class VivicOutput {
     // A Gateway-initiated cancellation drains on this event even after the host
     // has closed its turn and can no longer adopt a typed response outcome.
     if (cancelled) this.event('response.cancelled', run);
+    this.afterEnd();
   }
 
   close() {

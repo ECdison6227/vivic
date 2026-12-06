@@ -214,7 +214,7 @@
 
 收到 `input.speech.started` 时，插件重置用户的临时转写并通知宿主。用户附和后，同一轮音频可以继续播放。服务端通过 `response.audio.stop` 或 `response.interrupted` 确认打断，宿主也可通过 `handleBargeIn()` 主动打断。
 
-合法的 `response.card` 通过 `onTranscript('assistant', text, true)` 将 [panel 回答卡](../cards-protocol.md#一回答卡片对话里) 发给宿主，供手机实时显示并保存到聊天记录。同一通话按 `card_id` 去重，流式转写定稿后按接收顺序补发卡片。诊断事件仍只携带方向、类型，以及有值的 `responseId`（来自 `run_id`）和 `itemId`（来自 `card_id`）。围栏超过 8000 字符时只发诊断。`voice_changed` 只触发本地诊断，音色名 `data.name` 为非空字符串时记录在 `detail`。
+合法的 `response.card` 通过 `onTranscript('assistant', text, true)` 将 [panel 回答卡](../cards-protocol.md#一回答卡片对话里) 发给宿主，供手机实时显示并保存到聊天记录。同一通话按 `card_id` 去重。卡片按 `run_id` 暂存，在同轮口播定稿后按接收顺序写入。无口播时在轮次结束或中断时写卡。手机停止播报后，已收到的卡片可通过独立的纯文字响应写入。直接挂断时保存待写卡片，临时口播转写不进入历史。诊断事件仍只携带方向、类型，以及有值的 `responseId`（来自 `run_id`）和 `itemId`（来自 `card_id`）。围栏超过 8000 字符时只发诊断。`voice_changed` 只触发本地诊断，音色名 `data.name` 为非空字符串时记录在 `detail`。
 
 口头换声仅在当前连接生效。下一通电话重新使用主人的网关配置。若服务端对握手时的 `change_voice` 返回 `invalid_public_request`，插件继续握手，本次通话使用服务端默认音色。
 
@@ -323,7 +323,7 @@ openclaw migrate apply vivicloud --yes
 | action | 作用 |
 | --- | --- |
 | `attach_session` | 进入会话。`delegation.type` 为 `none`、`server` 或 `client`。体验会话忽略委派和文件 |
-| `session.update` | 人设、指令、工具。`persona.name` 会同步更新换声提示词中的自称（不写死 `Vivic`）。过长指令会失败。`session.cards` 控制内置推卡工具 `show_card`。服务端初始为开启，省略则保留当前设置。OpenClaw 语音插件默认显式传 `false`，配置 `cards: true` 时传 `true`。句中 `[cue:...]` 板书标记默认自动剥离并推送；可选布尔值 `session.cues`（别名 `session.marks`）显式传 `true` 时额外在系统提示词注入标记写法并兼容 `{{...}}`，传 `false` 关闭标记提取，显式传参后 `session.updated` 回传 `cues` 与 `marks` |
+| `session.update` | 人设、指令、工具。`persona.name` 会同步更新换声提示词中的自称（不写死 `Vivic`）。过长指令会失败。`session.cards` 控制内置推卡工具 `show_card`。服务端初始为开启，省略则保留当前设置。OpenClaw 语音插件默认显式传 `true`，配置 `cards: false` 时传 `false` 关闭推卡。句中 `[cue:...]` 板书标记默认自动剥离并推送；可选布尔值 `session.cues`（别名 `session.marks`）显式传 `true` 时额外在系统提示词注入标记写法并兼容 `{{...}}`，传 `false` 关闭标记提取，显式传参后 `session.updated` 回传 `cues` 与 `marks` |
 | `change_voice` | `voice_name` 为合成音色标识，最长 128。插件在握手时使用网关配置的 `speaker` 设置音色 |
 | `media.mode` | `binary_protocol: "tagged-v1"` 时，二进制帧第一字节为 0 才当作音频。视频帧被丢掉 |
 | `media.configure` | 输出采样率只允许 48000、24000、16000 |

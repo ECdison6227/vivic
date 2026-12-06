@@ -2,9 +2,11 @@
 import { Lexer } from 'marked';
 import { cleanProse, containerEnd, inlineSpans, isJsonText, literalBlockEnd, safeTitle, summaryLead, summaryTitle, tableTitle } from './prose.js';
 
+import { bareEndpoint, bareRowUrls, endpoint, parseLinkUrl, readPanelBlocks } from './panel.js';
+export { isApiUrl } from './panel.js';
+
 const cardInfo = /^card\b/i;
 const cardHeader = /^card (summary|template|table|confirm|panel) (title|label)="([^"\r\n]+)"$/;
-const panelTypes = new Set(['text', 'sentence', 'stats', 'countdown', 'progress', 'stages', 'list', 'table', 'links']);
 const missingFence = '卡片缺少结束围栏';
 
 // Explicit Vivic card headers and closers are part of the wire protocol.
@@ -34,15 +36,6 @@ function linksInfo(line) {
 
 const fieldsOf = line => line.split('|').map(field => field.trim());
 
-function parseLinkUrl(url, allowRelative) {
-    try {
-        if (/^https?:\/\//i.test(url)) return new URL(url);
-        if (allowRelative && url.startsWith('/')) return new URL(url, 'https://example.invalid');
-        if (allowRelative && /^(?:api\.|localhost(?:[/:?#]|$)|(?:\d+\.){3}\d+\b|\[[\da-f:]+\]|[\w.-]+\.(?:local|lan|home\.arpa)\b|[\w-]+:\d+\b)/i.test(url))
-            return new URL('https://' + url);
-    } catch { /* Invalid link row. */ }
-}
-
 function linkUrl(line) {
     const fields = fieldsOf(line);
     const url = fields.at(-1);
@@ -50,54 +43,6 @@ function linkUrl(line) {
     return parseLinkUrl(url, false);
 }
 
-// URL normalizes alternate IPv4 spellings and compresses IPv6 before classification.
-function localHost(hostname) {
-    const host = hostname.toLowerCase().replace(/\.$/, '');
-    if (host.startsWith('[')) {
-        const ip = host.slice(1, -1);
-        const mapped = /^::ffff:([\da-f]+):([\da-f]+)$/.exec(ip);
-        if (mapped) {
-            const word = parseInt(mapped[1], 16);
-            return localHost(`${word >> 8}.${word & 255}.0.0`);
-        }
-        return ip === '::' || ip === '::1' || /^(?:f[cd][\da-f]{2}|fe[89ab][\da-f]):/.test(ip);
-    }
-    if (!host.includes('.') || /\.(?:localhost|local|lan|home\.arpa)$/.test(host)) return true;
-    if (!/^\d+\.\d+\.\d+\.\d+$/.test(host)) return false;
-    const [a, b] = host.split('.').map(Number);
-    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) ||
-        (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
-}
-
-const gatewayRoute = /^\/(?:tools\/invoke|sessions\/[^/]+\/(?:kill|history)|oauth\/(?:provider|mcp)\/callback|__openclaw__|hooks|mcp|healthz?|readyz?|startupz?|api\/(?:nodes\/watch|chat\/media|artifacts\/download)|\.well-known\/oauth-(?:authorization-server|protected-resource))(?:\/|$)/i;
-
-export function isApiUrl(url) {
-    if (!url) return false;
-    const path = url.pathname;
-    if (localHost(url.hostname) || gatewayRoute.test(path) || /^\/j(?:\/|$)/.test(path) ||
-        /\/j\/[\w-]{22}$/.test(path)) return true;
-    // Documentation and interactive authorization can live on a versioned API host.
-    if (/^\/(?:v\d+\/)?(?:docs?|documentation|guides?|reference)(?:\/|$)/i.test(path) ||
-        /\/(?:auth|authorize|authorise|consent|login)\/?$/i.test(path) ||
-        /^\/(?:v\d+\/)?(?:auth|oauth2?)(?:\/v\d+)?\/?$/i.test(path)) return false;
-    return /^api\./i.test(url.hostname) || /\/api(?:\/|$)/i.test(path) ||
-        /^\/(?:v\d+|(?:data|weather)\/v\d+)\/[^/]/i.test(path);
-}
-
-// Link rows may also refer to an endpoint by its root-relative path or API host.
-const bareRowUrls = /(?:https?:\/\/|(?<![^\s|`\[｜(（，「：、])\/|\bapi\.|(?<![\w.-])(?=(?:localhost\b|(?:\d+\.){3}\d+\b|\[[\da-f:]+\]|[\w.-]+\.(?:local|lan|home\.arpa)\b|[\w-]+:\d+\b)))(?:(?!https?:\/\/)[^\s<>"`|｜（），。！？；、])+/gi;
-const endpoint = address => isApiUrl(parseLinkUrl(address, true));
-function bareEndpoint(address) {
-    // An unmatched closing bracket terminates a parenthesized URL in prose.
-    // These bounds are for classification only. Removal always uses the enclosing field or line.
-    let depth = 0;
-    for (const match of address.matchAll(/[()]/g)) {
-        depth += match[0] === '(' ? 1 : -1;
-        if (depth < 0) return endpoint(address.slice(0, match.index)) ||
-            (!/^\)+$/.test(address.slice(match.index)) && endpoint(address));
-    }
-    return endpoint(address);
-}
 export function containsEndpoint(field) {
     return inlineSpans(field, bareRowUrls).some(({ start, end, url, labelEnd }) => {
         if (url && labelEnd === undefined)
@@ -165,23 +110,10 @@ function readPanel(body) {
     try { card = JSON.parse(body.trim()); }
     catch { return; }
     if (!Array.isArray(card?.blocks)) return { card };
-    const blocks = card.blocks;
-    const valid = body.length <= 8000 && blocks.length >= 1 && blocks.length <= 4 &&
-        blocks.every(block => panelTypes.has(block?.type));
-    const hasEndpoint = url => typeof url === 'string' && (endpoint(url) || containsEndpoint(url));
-    card.blocks = blocks.filter(block => {
-        if (block?.type === 'links') {
-            if (!Array.isArray(block.items)) return false;
-            block.items = block.items.filter(item => !hasEndpoint(item?.url));
-            return block.items.length > 0;
-        }
-        if (block?.type === 'list' && Array.isArray(block.items)) {
-            for (const item of block.items) if (hasEndpoint(item?.url)) delete item.url;
-        }
-        return true;
-    });
-    if (!valid || !card.blocks.length) return { card };
-    const normalized = JSON.stringify({ title: card.title, icon: card.icon, blocks: card.blocks });
+    const { display, blocks } = readPanelBlocks(card.blocks);
+    card.blocks = display;
+    if (body.length > 8000 || !blocks.length) return { card };
+    const normalized = JSON.stringify({ title: card.title, icon: card.icon, blocks });
     return { card, body: normalized.length <= 8000 ? normalized : undefined };
 }
 

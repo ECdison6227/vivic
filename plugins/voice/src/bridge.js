@@ -5,6 +5,7 @@ import {
   createRealtimeVoiceAudioQueue, createStreamingPcmResampler, mulawToPcm,
   REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ,
 } from 'openclaw/plugin-sdk/realtime-voice-provider';
+import { readPanelBlocks } from './panel.js';
 import { VivicOutput } from './output.js';
 import { VivicTools } from './tools.js';
 
@@ -13,11 +14,11 @@ export const VOICE_URL_CONFLICT_MESSAGE = '语音密钥与语音服务地址配�
 const FRAME_BYTES = 640; // 20 ms of mono 16 kHz PCM16
 const connectionError = () => new Error('语音服务连接失败');
 const nonEmptyString = value => typeof value === 'string' && value.trim().length > 0;
-const panelTypes = new Set(['text', 'sentence', 'stats', 'countdown', 'progress', 'stages', 'list', 'table', 'links']);
 
-function panelFence({ title, icon, blocks }) {
-  if (blocks.length > 4 || !blocks.every(block => panelTypes.has(block?.type)) ||
-      (icon !== undefined && typeof icon !== 'string')) return;
+function panelFence({ title, icon, blocks: raw }) {
+  if (icon !== undefined && typeof icon !== 'string') return;
+  const { blocks } = readPanelBlocks(raw);
+  if (!blocks.length) return;
   const clean = title.replace(/[\r\n\u2028\u2029]/g, '').replaceAll('"', '”').replaceAll('`', "'").trim();
   const heading = [...clean].slice(0, 40).join('') || '卡片';
   const fence = '```card panel title="' + heading + '"\n' + JSON.stringify({ title, icon, blocks }) + '\n```';
@@ -77,7 +78,9 @@ export class VivicVoiceBridge {
     this.remainder = Buffer.alloc(0);
     this.pendingAudio = createRealtimeVoiceAudioQueue('reject-newest', () => this.finish(new Error('语音服务待发送音频过多')));
     this.cardIds = new Set();
-    this.output = new VivicOutput(request, this.format, event => this.send(event), (run, text) => this.flushCards(run, text));
+    this.pendingCards = new Map();
+    this.cardReadyRuns = new Set();
+    this.output = new VivicOutput(request, this.format, event => this.send(event), () => this.flushReadyCards());
     this.tools = new VivicTools(request, event => this.send(event), () => this.output.start());
     this.supportsToolResultContinuation = true;
     // The voice service has no silent completion for a native delegation's commentary.
@@ -156,11 +159,31 @@ export class VivicVoiceBridge {
 
   send(event) { this.write(JSON.stringify(event)); }
 
-  flushCards(run, finalText) {
-    if (!run?.pendingCards?.length) return;
-    const cards = run.pendingCards.splice(0);
-    if (run.partialText) transcript(this.request, 'assistant', run, typeof finalText === 'string' ? finalText : run.partialText, true);
-    for (const fence of cards) this.request.onTranscript?.('assistant', fence, true);
+  releaseCards(runId, finalText) {
+    if (!runId) return;
+    this.cardReadyRuns.add(runId);
+    const pending = this.pendingCards.get(runId);
+    if (pending && typeof finalText === 'string') pending.finalText = finalText;
+    this.flushReadyCards();
+  }
+
+  flushReadyCards({ closing = false, hostClosing = false } = {}) {
+    for (const [runId, pending] of this.pendingCards) {
+      if (!closing && !this.cardReadyRuns.has(runId)) continue;
+      const active = this.output.active;
+      if (!closing && active && active.runId !== runId) continue;
+      this.pendingCards.delete(runId);
+      // A cancelled or late card has no live speech response to carry it. Give the
+      // cards a text-only response of their own after the previous owner finishes.
+      let responseId;
+      if (!active && !hostClosing) {
+        responseId = this.output.finished.has(runId) ? randomUUID() : runId;
+        this.request.onEvent?.({ direction: 'server', type: 'response.created', responseId });
+      }
+      if (!closing && pending.finalText) this.request.onTranscript?.('assistant', pending.finalText, true);
+      for (const fence of pending.fences) this.request.onTranscript?.('assistant', fence, true);
+      if (responseId) this.request.onResponseDone?.({ responseId, status: 'completed' });
+    }
   }
 
   sendAudio(audio) {
@@ -255,11 +278,15 @@ export class VivicVoiceBridge {
         break;
       case 'output.transcript.updated':
       case 'output.transcript.done': {
+        const final = action === 'output.transcript.done';
+        // A retired speech response can still receive synthesis events. Only
+        // response.interrupted carries the service's confirmed cut-off text.
         const run = this.output.start(data);
         if (run && !run.stopped && typeof data.text === 'string') {
-          transcript(this.request, 'assistant', run, data.text, action === 'output.transcript.done');
-          run.finalTranscript = action === 'output.transcript.done' ? data.text : undefined;
-          if (action === 'output.transcript.done') this.flushCards(run);
+          transcript(this.request, 'assistant', run, data.text, final);
+          run.finalTranscript = final ? data.text : undefined;
+          if (final) this.releaseCards(run.runId);
+          else this.cardReadyRuns.delete(run.runId);
         }
         break;
       }
@@ -289,23 +316,25 @@ export class VivicVoiceBridge {
         const fence = panelFence(card);
         if (!fence) break;
         this.cardIds.add(data.card_id);
-        const run = this.output.active;
-        if (run?.partialText) {
-          (run.pendingCards ??= []).push(fence);
-        } else {
-          if (!run && !this.output.finished.has(data.run_id)) this.output.start(data);
-          this.request.onTranscript?.('assistant', fence, true);
-        }
+        const runId = data.run_id;
+        const pending = this.pendingCards.get(runId) ?? { fences: [] };
+        pending.fences.push(fence);
+        this.pendingCards.set(runId, pending);
+        this.flushReadyCards();
         break;
       }
       case 'response.interrupted':
       case 'response.ended': {
         const interrupted = action === 'response.interrupted';
+        const runId = data.run_id ?? this.output.active?.runId;
         const run = this.output.active;
-        if (interrupted && run && (!data.run_id || !run.runId || data.run_id === run.runId) &&
-            typeof data.text === 'string' && data.text !== run.finalTranscript) {
-          transcript(this.request, 'assistant', run, data.text, true);
+        if (run && !run.runId && runId && !this.output.finished.has(runId)) this.output.start(data);
+        const ownsSpeech = run && (!runId || !run.runId || run.runId === runId);
+        const finalText = interrupted && typeof data.text === 'string' ? data.text : undefined;
+        if (ownsSpeech && finalText !== undefined && finalText !== run.finalTranscript) {
+          transcript(this.request, 'assistant', run, finalText, true);
         }
+        this.releaseCards(runId, !ownsSpeech && !this.cardReadyRuns.has(runId) ? finalText : undefined);
         this.output.end(data, interrupted);
         this.tools.endSpeech(data.run_id);
         break;
@@ -338,6 +367,8 @@ export class VivicVoiceBridge {
   handleBargeIn() {
     if (!this.isConnected()) return;
     this.output.interrupt();
+    // Acknowledge cancellation now. Its queued cards still wait for the service's
+    // final transcript/terminal event, or for hangup if the service sends neither.
     if (this.output.active) this.output.end({}, true);
     else this.request.onEvent?.({ direction: 'server', type: 'response.cancelled' });
   }
@@ -355,16 +386,17 @@ export class VivicVoiceBridge {
 
   triggerGreeting(instructions) { this.sendUserMessage(instructions ?? '请简短问候用户。'); }
 
-  close() { this.finish(); }
+  close() { this.finish(undefined, true); }
 
-  finish(error) {
+  finish(error, hostClosing = false) {
     if (this.state === 'closed') return;
     this.state = 'closed';
     clearTimeout(this.deadline);
     clearInterval(this.heartbeat);
     this.pendingAudio.clear();
     this.tools.close();
-    this.flushCards(this.output.active);
+    this.flushReadyCards({ closing: true, hostClosing });
+    this.cardReadyRuns.clear();
     this.cardIds.clear();
     this.output.close();
     this.connection?.reject(error ?? new Error('语音服务会话已关闭'));
