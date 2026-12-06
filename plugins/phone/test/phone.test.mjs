@@ -5395,6 +5395,29 @@ test('独占接口复核代理地址、回源和入口协议，只接受可信�
   assert.equal((await g.privateRequest(token, { action: 'frame' }, socket, https)).code, 'INSECURE_TRANSPORT');
 });
 
+test('配置回环 trustedProxies 时，本机真实直连仍可取帧与接管，代转远端请求仍按代理安全规则核验', async t => {
+  const config = { gateway: { trustedProxies: ['127.0.0.1', '::1'] } };
+  const f = await fixture(t), g = gatewayFixture(f, undefined, undefined, { config });
+  await f.observe();
+  // Genuine direct loopback client (no forwarding headers, isLocalClient=true, clientIp absent or matching peer)
+  assert.equal((await g.rpc('frame', {}, g.client)).base64, 'frame-data');
+  const directWithIp = { ...g.client, connId: 'direct-ip', clientIp: '127.0.0.1' };
+  const { token } = await g.rpc('takeover', {}, directWithIp);
+  assert.ok(token);
+  assert.equal((await g.privateRequest(token, { action: 'frame' }, { remoteAddress: '127.0.0.1' }, {})).base64, 'frame-data');
+  // Proxied remote client coming through 127.0.0.1 still blocked on WS viewer & plaintext HTTP
+  const relayed = {
+    ...g.client,
+    connId: 'relayed',
+    clientIp: '203.0.113.88',
+    internal: { authenticatedOperator: true, isLocalClient: false },
+    webSocket: { _socket: { encrypted: true, remoteAddress: '127.0.0.1' } },
+  };
+  assert.equal((await g.rpc('frame', {}, relayed)).code, 'INSECURE_TRANSPORT');
+  assert.equal((await g.privateRequest(token, { action: 'frame' }, { encrypted: true, remoteAddress: '127.0.0.1' }, { 'x-forwarded-for': '203.0.113.88', 'x-forwarded-proto': 'http' })).code, 'INSECURE_TRANSPORT');
+  assert.equal((await g.privateRequest(token, { action: 'frame' }, { encrypted: true, remoteAddress: '127.0.0.1' }, { 'x-forwarded-for': '203.0.113.88', 'x-forwarded-proto': 'https' })).base64, 'frame-data');
+});
+
 test('重新连接后只重发交还或中断通知，两次查询均不重复设备操作', async t => {
   for (const method of ['release', 'stop']) {
     const f = await fixture(t);

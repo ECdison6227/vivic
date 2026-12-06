@@ -16,12 +16,19 @@ const insecureTransport = { code: 'INSECURE_TRANSPORT', message: '无法核实�
 function secureViewer(client, trustedProxies) {
   const socket = client.webSocket?._socket;
   const peer = resolveClientIp({ remoteAddr: socket?.remoteAddress });
+  const resolvedClient = resolveClientIp({ remoteAddr: client.clientIp });
   // The host exposes the admitted client IP but not the upgrade's forwarding headers.
   // An encrypted upstream socket cannot attest a proxy's public protocol.
   if (!peer || client.remoteControlUiIngress || client.internal?.remoteIngressPrincipal ||
-      client.authPolicy?.authMethod === 'trusted-proxy' || isTrustedProxyAddress(peer, trustedProxies)) return false;
-  if (isLoopbackHost(peer)) return client.internal?.isLocalClient === true;
-  return socket.encrypted === true && peer === resolveClientIp({ remoteAddr: client.clientIp });
+      client.authPolicy?.authMethod === 'trusted-proxy') return false;
+  // A direct loopback connection has no forwarding headers (isLocalClient=true)
+  // and its attributed clientIp is absent or matches the loopback peer itself.
+  if (isLoopbackHost(peer) && client.internal?.isLocalClient === true && (!resolvedClient || resolvedClient === peer)) {
+    return true;
+  }
+  if (isTrustedProxyAddress(peer, trustedProxies)) return false;
+  if (isLoopbackHost(peer)) return false;
+  return socket.encrypted === true && peer === resolvedClient;
 }
 
 function privateTransport(req, trustedProxies) {
@@ -29,7 +36,7 @@ function privateTransport(req, trustedProxies) {
   if (!peer) return;
   const trusted = isTrustedProxyAddress(peer, trustedProxies);
   const forwarded = Object.keys(req.headers).some(k => /^(forwarded$|x-forwarded-|x-real-ip$|tailscale-)/i.test(k));
-  if (!trusted && !forwarded && isLoopbackHost(peer)) return 'loopback';
+  if (!forwarded && isLoopbackHost(peer)) return 'loopback';
   if (req.socket.encrypted !== true) return;
   if (!forwarded && !trusted) return 'tls';
   const protocol = req.headers['x-forwarded-proto'];

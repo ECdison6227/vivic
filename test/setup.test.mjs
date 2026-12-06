@@ -4,8 +4,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { join, relative, resolve } from 'node:path';
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { loadOrCreateIdentity, writeRelayStatus } from '../plugins/relay/lib/identity.js';
 
 
 import {
@@ -26,6 +27,7 @@ import {
   isGatewayRuntimeRunning,
   runSetup,
   runPair,
+  resolveRelayStateDir,
   runVoiceKey,
   createSecretReader,
   snapshotPreOnboardDefaults,
@@ -101,11 +103,11 @@ function configGet(config, path) {
   return value === undefined ? notFound(path) : ok(JSON.stringify(value));
 }
 
-test('readPluginManifests reads all 5 plugin IDs and absolute paths in order', () => {
+test('readPluginManifests reads all 6 plugin IDs and absolute paths in order', () => {
   const plugins = readPluginManifests(REPO_ROOT);
   assert.deepEqual(
     plugins.map((p) => p.id),
-    ['vivic-space', 'vivic-voice', 'vivic-replies', 'vivic-phone', 'vivic-migrate']
+    ['vivic-space', 'vivic-voice', 'vivic-replies', 'vivic-phone', 'vivic-relay', 'vivic-migrate']
   );
   assert.deepEqual(
     plugins.map((p) => p.absPath),
@@ -114,6 +116,7 @@ test('readPluginManifests reads all 5 plugin IDs and absolute paths in order', (
       resolve(REPO_ROOT, 'plugins/voice'),
       resolve(REPO_ROOT, 'plugins/replies'),
       resolve(REPO_ROOT, 'plugins/phone'),
+      resolve(REPO_ROOT, 'plugins/relay'),
       resolve(REPO_ROOT, 'plugins/migrate'),
     ]
   );
@@ -386,7 +389,7 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
   });
   assert.ok(logs.some((line) => line.includes('openai/gpt-6.2-astra') && line.includes('openai/gpt-5')));
   assert.deepEqual(JSON.parse(patchCalls[2].input), {
-    gateway: { bind: 'lan', tls: { enabled: true, autoGenerate: true } },
+    gateway: { bind: 'lan', tls: { enabled: true, autoGenerate: true }, trustedProxies: ['127.0.0.1', '::1'] },
     plugins: {
       entries: {
         'vivic-replies': { hooks: { allowConversationAccess: true } },
@@ -447,7 +450,7 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
       const key = args.join(' ');
       if (key === '--version') return ok('2026.11.12');
       if (key === 'plugins list --json') {
-        return ok('["vivic-space","vivic-voice","vivic-replies","vivic-phone","vivic-migrate"]');
+        return ok('["vivic-space","vivic-voice","vivic-replies","vivic-phone","vivic-relay","vivic-migrate"]');
       }
       if (args[0] === 'onboard') return ok();
       if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') return configGet(config, args[2]);
@@ -502,7 +505,11 @@ test('stepApplyDefaults uses pre-onboard snapshot to preserve user-set values (i
     const key = args.join(' ');
     if (key === 'config get agents --json') return ok(JSON.stringify({ entries: { main: { identity: { name: '自定义' } } } }));
     if (key === 'config get gateway.auth.token --json') return ok('{"source":"env","provider":"default","id":"GW_TOK"}\n');
+    if (key === 'config get gateway.auth.mode --json') return ok('"token"\n');
+    if (key === 'config get gateway.controlUi.allowInsecureAuth --json') return notFound(args[2]);
     if (key === 'config get gateway.tailscale.mode --json') return ok('"off"\n');
+    if (key === 'config get gateway.trustedProxies --json') return notFound(args[2]);
+    if (key === 'config get plugins.entries.vivic-relay.config --json') return notFound(args[2]);
     if (args[0] === 'config' && args[1] === 'patch') return ok();
     throw new Error(`Unexpected command: ${key}`);
   });
@@ -526,7 +533,7 @@ test('stepApplyDefaults uses pre-onboard snapshot to preserve user-set values (i
   const patches = calls.filter((c) => c.args[1] === 'patch');
   assert.equal(patches.length, 2); // dry-run + real
   assert.deepEqual(JSON.parse(patches[1].input), {
-    gateway: { bind: 'lan' },
+    gateway: { bind: 'lan', trustedProxies: ['127.0.0.1', '::1'] },
     plugins: {
       entries: {
         'vivic-phone': { hooks: { allowConversationAccess: true } },
@@ -534,7 +541,110 @@ test('stepApplyDefaults uses pre-onboard snapshot to preserve user-set values (i
     },
   });
 
-  // 引导里选了 Tailscale Serve：OpenClaw 要求只监听本机，不改 gateway.bind
+  // 在线且兼容时，runPair 自动附带 --public-url；停用中继或 allowInsecureAuth=true 时自动回退不带 --public-url
+  {
+    const pairState = tempState(t);
+    const id = loadOrCreateIdentity(pairState);
+    const liveUrl = `wss://vivic.edsionc.top/r/${id.tunnelId}`;
+    writeRelayStatus(pairState, {
+      connected: true,
+      tunnelId: id.tunnelId,
+      publicUrl: liveUrl,
+      relayEndpoint: 'wss://vivic.edsionc.top/r/_tunnel',
+    });
+
+    const onlineCfg = {
+      gateway: { auth: { mode: 'token' }, trustedProxies: ['127.0.0.1', '::1'], tailscale: { mode: 'off' } },
+      plugins: { entries: { 'vivic-relay': { config: { enabled: true } } } },
+    };
+    const { calls: onlineCalls, exec: onlineExec } = createFakeExec((_bin, args) => {
+      if (args.join(' ') === 'devices list --json') return ok('{"pending":[],"paired":[]}\n');
+      if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') return configGet(onlineCfg, args[2]);
+      if (args[0] === 'qr') return ok(JSON.stringify({ setupCode: 'REMOTE-CODE', gatewayUrl: liveUrl, access: 'full' }));
+      throw new Error(`Unexpected command: ${args.join(' ')}`);
+    });
+    const ownerRes = await runPair({ exec: onlineExec, io, stateDir: pairState, env: {}, owner: true, renderQr: async () => '[QR]' });
+    assert.equal(ownerRes.ok, true);
+    const qrCall = onlineCalls.find((c) => c.args[0] === 'qr');
+    assert.deepEqual(qrCall.args, ['qr', '--json', '--no-ascii', '--public-url', liveUrl]);
+
+    // 已有主人手机时，即使传 --owner 也强制降级为受限配对码
+    const { calls: existingOwnerCalls, exec: existingOwnerExec } = createFakeExec((_bin, args) => {
+      if (args.join(' ') === 'devices list --json') {
+        return ok('{"pending":[],"paired":[{"deviceId":"owner-1","platform":"android","roles":["operator"],"scopes":["operator.admin"]}]}\n');
+      }
+      if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') return configGet(onlineCfg, args[2]);
+      if (args[0] === 'qr') return ok(JSON.stringify({ setupCode: 'LIMITED-CODE', gatewayUrl: liveUrl, access: 'limited' }));
+      throw new Error(`Unexpected command: ${args.join(' ')}`);
+    });
+    await runPair({ exec: existingOwnerExec, io, stateDir: pairState, env: {}, owner: true, renderQr: async () => '[QR]' });
+    assert.deepEqual(existingOwnerCalls.find((c) => c.args[0] === 'qr').args, ['qr', '--limited', '--json', '--no-ascii', '--public-url', liveUrl]);
+
+    // 自建中继显式配置 publicBaseUrl 时，优先用显式 publicBaseUrl + 当前 tunnelId 拼装配对地址
+    const selfHostedBase = 'wss://relay.selfhosted.example/r';
+    onlineCfg.plugins.entries['vivic-relay'].config.publicBaseUrl = selfHostedBase;
+    const { calls: selfHostCalls, exec: selfHostExec } = createFakeExec((_bin, args) => {
+      if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') return configGet(onlineCfg, args[2]);
+      if (args[0] === 'qr') return ok(JSON.stringify({ setupCode: 'SELF-CODE', gatewayUrl: `${selfHostedBase}/${id.tunnelId}`, access: 'limited' }));
+      throw new Error(`Unexpected command: ${args.join(' ')}`);
+    });
+    await runPair({ exec: selfHostExec, io, stateDir: pairState, env: {}, renderQr: async () => '[QR]' });
+    assert.deepEqual(selfHostCalls.find((c) => c.args[0] === 'qr').args, ['qr', '--limited', '--json', '--no-ascii', '--public-url', `${selfHostedBase}/${id.tunnelId}`]);
+    delete onlineCfg.plugins.entries['vivic-relay'].config.publicBaseUrl;
+
+    // 停用中继时回退局域网/Tailscale（不传 --public-url）
+    onlineCfg.plugins.entries['vivic-relay'].config.enabled = false;
+    const { calls: offCalls, exec: offExec } = createFakeExec((_bin, args) => {
+      if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') return configGet(onlineCfg, args[2]);
+      if (args[0] === 'qr') return ok(JSON.stringify({ setupCode: 'LAN-CODE', gatewayUrl: 'wss://192.168.1.10:18789', access: 'limited' }));
+      throw new Error(`Unexpected command: ${args.join(' ')}`);
+    });
+    await runPair({ exec: offExec, io, stateDir: pairState, env: {}, renderQr: async () => '[QR]' });
+    assert.deepEqual(offCalls.find((c) => c.args[0] === 'qr').args, ['qr', '--limited', '--json', '--no-ascii']);
+
+    // allowInsecureAuth=true 时同样拒绝使用中继（与插件共用判断）
+    onlineCfg.plugins.entries['vivic-relay'].config.enabled = true;
+    onlineCfg.gateway.controlUi = { allowInsecureAuth: true };
+    const { calls: insecureCalls, exec: insecureExec } = createFakeExec((_bin, args) => {
+      if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') return configGet(onlineCfg, args[2]);
+      if (args[0] === 'qr') return ok(JSON.stringify({ setupCode: 'LAN-CODE', gatewayUrl: 'wss://192.168.1.10:18789', access: 'limited' }));
+      throw new Error(`Unexpected command: ${args.join(' ')}`);
+    });
+    await runPair({ exec: insecureExec, io, stateDir: pairState, env: {}, renderQr: async () => '[QR]' });
+    assert.deepEqual(insecureCalls.find((c) => c.args[0] === 'qr').args, ['qr', '--limited', '--json', '--no-ascii']);
+  }
+
+  // trusted-proxy 与 allowInsecureAuth=true：不写 trustedProxies
+  for (const override of [
+    { key: 'config get gateway.auth.mode --json', val: '"trusted-proxy"\n' },
+    { key: 'config get gateway.controlUi.allowInsecureAuth --json', val: 'true\n' },
+  ]) {
+    const tpState = tempState(t);
+    const { calls: tpCalls, exec: tpExec } = createFakeExec((_bin, args) => {
+      const key = args.join(' ');
+      if (key === override.key) return ok(override.val);
+      if (key === 'config get gateway.auth.token --json') return ok('"tok"\n');
+      if (key === 'config get gateway.tailscale.mode --json') return ok('"off"\n');
+      if (args[0] === 'config' && args[1] === 'patch') return ok();
+      return notFound(args[2]);
+    });
+    await stepApplyDefaults({ exec: tpExec, io, stateDir: tpState, env: {}, preOnboardDefaults: new Set() });
+    const tpPatch = JSON.parse(tpCalls.filter((c) => c.args[1] === 'patch')[1].input);
+    assert.equal(tpPatch.gateway.trustedProxies, undefined);
+  }
+
+  // 自定义 OPENCLAW_HOME + OPENCLAW_STATE_DIR=~/work：完全委托 OpenClaw resolveStateDir 按 OPENCLAW_HOME 展开
+  {
+    const customHome = tempState(t);
+    const sysHome = tempState(t);
+    const resolved = await resolveRelayStateDir({
+      homeDir: sysHome,
+      env: { OPENCLAW_HOME: customHome, OPENCLAW_STATE_DIR: '~/work' },
+    });
+    assert.equal(resolved, resolve(customHome, 'work'));
+  }
+
+  // 引导里选了 Tailscale Serve：OpenClaw 要求只监听本机，不改 gateway.bind，也不覆盖公网中继地址
   {
     const { calls: tsCalls, exec: tsExec } = createFakeExec((_bin, args) => {
       const key = args.join(' ');
@@ -547,6 +657,7 @@ test('stepApplyDefaults uses pre-onboard snapshot to preserve user-set values (i
     const tsPatch = JSON.parse(tsCalls.filter((c) => c.args[1] === 'patch')[1].input);
     assert.equal(tsPatch.gateway.bind, undefined);
     assert.equal(tsPatch.gateway.tls.enabled, true);
+    assert.equal(tsPatch.plugins.entries['device-pair'], undefined);
   }
 
   // Auth patch failure redacts generated token in error output
@@ -842,13 +953,14 @@ test('stepInstallPlugins prompts with capabilities, respects --yes, skips prompt
       },
     });
     assert.equal(prompted, false);
-    assert.deepEqual(res.installed, ['vivic-voice', 'vivic-replies', 'vivic-phone']);
+    assert.deepEqual(res.installed, ['vivic-voice', 'vivic-replies', 'vivic-phone', 'vivic-relay']);
     assert.deepEqual(
       calls.slice(1).map((c) => c.args),
       [
         ['plugins', 'install', '-l', resolve(REPO_ROOT, 'plugins/voice'), '--force', '--accept-capabilities'],
         ['plugins', 'install', '-l', resolve(REPO_ROOT, 'plugins/replies'), '--force', '--accept-capabilities'],
         ['plugins', 'install', '-l', resolve(REPO_ROOT, 'plugins/phone'), '--force', '--accept-capabilities'],
+        ['plugins', 'install', '-l', resolve(REPO_ROOT, 'plugins/relay'), '--force', '--accept-capabilities'],
       ]
     );
   }
