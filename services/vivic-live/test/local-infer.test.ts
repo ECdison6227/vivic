@@ -4,10 +4,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
-import { LLM_PROFILES, loadConfig } from '../src/config.ts';
+import { LLM_PROFILES, loadConfig, type Config } from '../src/config.ts';
 import { runAgent } from '../src/sandbox/agent.ts';
 import {
   chat,
@@ -21,7 +21,7 @@ import {
 } from '../src/providers/llm.ts';
 import { RealtimeSession } from '../src/session.ts';
 import { Store } from '../src/store.ts';
-import { FakeAsr, sleep } from './helpers.ts';
+import { FakeAsr, llmText, sleep } from './helpers.ts';
 
 async function startFakeServer(
   t: TestContext,
@@ -66,6 +66,15 @@ async function collectEvents(gen: AsyncGenerator<LlmEvent>): Promise<LlmEvent[]>
   const out: LlmEvent[] = [];
   for await (const ev of gen) out.push(ev);
   return out;
+}
+
+const consultTool: ToolSpec = {
+  type: 'function',
+  function: { name: 'openclaw_agent_consult', description: '咨询宿主机助手', parameters: { type: 'object' } },
+};
+
+function toolTurn(llm: Config['llm']) {
+  return collectEvents(chat(llm, [{ role: 'user', content: '测试' }], [consultTool], new AbortController().signal));
 }
 
 test('默认行为保持不变，三种后端档案（deepseek / openai-compatible / sglang）正确解析并拒绝离线冲突配置', () => {
@@ -130,6 +139,8 @@ test('默认行为保持不变，三种后端档案（deepseek / openai-compatib
   assert.equal(sg.llm.baseUrl, 'http://127.0.0.1:30000/v1');
   assert.equal(sg.llm.allowKeyless, true);
   assert.equal(sg.llm.apiKey, '');
+  assert.equal(sg.llm.offlineAllowClientTools, false);
+  assert.equal(loadConfig({ LIVE_LLM_PROFILE: 'sglang', LIVE_OFFLINE_ALLOW_CLIENT_TOOLS: 'true' }).llm.offlineAllowClientTools, false);
   assert.equal(sg.llm.model, '');
   assert.deepEqual(sg.llm.extraBody, {});
   assert.equal(sg.llm.toolMode, 'auto');
@@ -151,9 +162,11 @@ test('默认行为保持不变，三种后端档案（deepseek / openai-compatib
     LIVE_LLM_PROFILE: 'sglang',
     LIVE_LLM_REQUEST_TIMEOUT_MS: '0',
     LIVE_LLM_FIRST_TOKEN_TIMEOUT_MS: '0',
+    LIVE_LLM_IDLE_TIMEOUT_MS: '0',
   });
   assert.equal(sgNoTimeout.llm.requestTimeoutMs, undefined);
   assert.equal(sgNoTimeout.llm.firstTokenTimeoutMs, undefined);
+  assert.equal(sgNoTimeout.llm.idleTimeoutMs, 0);
 
   // 非法配置与离线冲突拦截
   assert.deepEqual(Object.keys(LLM_PROFILES), ['deepseek', 'openai-compatible', 'sglang']);
@@ -168,7 +181,7 @@ test('默认行为保持不变，三种后端档案（deepseek / openai-compatib
   assert.throws(() => loadConfig({ LIVE_LLM_PROFILE: 'sglang', LOCAL_TTS_URL: 'https://openspeech.bytedance.com' }), /LOCAL_TTS_URL/);
 });
 
-test('sglang 档案允许无密钥启动（含非回环内网地址）并在启动时探测 /v1/models 模型名', async t => {
+test('启动鉴权：sglang 允许内网无密钥并探测模型，显式远程兼容网关拒绝借用 DeepSeek 密钥', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'vivic-sglang-startup-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -230,6 +243,20 @@ test('sglang 档案允许无密钥启动（含非回环内网地址）并在启�
   assert.equal(lan.status, 0, lan.stderr);
   assert.match(lan.stderr, /启动时探测 \/v1\/models 未成功/);
   assert.match(lan.stdout, /duplex-live listening/);
+
+  const remoteEnv = {
+    LIVE_LLM_BASE_URL: 'https://gateway.example/v1',
+    LIVE_ASR_PROVIDER: 'local', LIVE_TTS_PROVIDER: 'local',
+    DEEPSEEK_API_KEY: 'search-only', LIVE_DATA_DIR: dir,
+  };
+  assert.equal(loadConfig(remoteEnv).llm.apiKey, 'search-only', '兼容旧部署');
+  assert.equal(loadConfig({ ...remoteEnv, LIVE_LLM_PROFILE: 'deepseek' }).llm.apiKey, 'search-only');
+  const remote = { ...remoteEnv, LIVE_LLM_PROFILE: 'openai-compatible' };
+  assert.equal(loadConfig(remote).llm.apiKey, '');
+  assert.equal(loadConfig(remote).deepseek.apiKey, 'search-only');
+  const denied = await runStartup(remote);
+  assert.equal(denied.status, 1, denied.stderr);
+  assert.match(denied.stderr, /missing LLM key/);
 });
 
 test('无密钥请求省略 Authorization 头，模型探测兼容有无 /v1 后缀并缓存模型名', async t => {
@@ -484,7 +511,7 @@ test('首字超时、请求总超时与流式断线均抛出清晰的中文 LlmE
   }
 });
 
-test('sglang 档案下 RealtimeSession 全程零外网请求：本地 TTS、工具降级、长期记忆与断线中文提示', async t => {
+test('sglang 显式允许离线客户端工具后，本地 TTS、工具降级、长期记忆与断线提示可用', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'vivic-sglang-session-'));
   const store = new Store(dir);
   t.after(() => {
@@ -551,6 +578,7 @@ test('sglang 档案下 RealtimeSession 全程零外网请求：本地 TTS、工�
     const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const host = new URL(rawUrl).hostname;
     assert.equal(host, '127.0.0.1', `sglang 离线模式出现了外网请求：${rawUrl}`);
+    assert.equal(init?.redirect, 'error', `离线请求必须拒绝重定向：${rawUrl}`);
     return realFetch(input, init);
   });
   t.mock.method(console, 'warn', () => {});
@@ -558,6 +586,7 @@ test('sglang 档案下 RealtimeSession 全程零外网请求：本地 TTS、工�
   const cfg = loadConfig({
     LIVE_LLM_PROFILE: 'sglang',
     LIVE_LLM_BASE_URL: `${sglangOrigin}/v1`,
+    LIVE_OFFLINE_ALLOW_CLIENT_TOOLS: '1',
     LOCAL_TTS_URL: localTtsOrigin,
     LIVE_USAGE_LOG: join(dir, 'usage.jsonl'),
   });
@@ -582,6 +611,7 @@ test('sglang 档案下 RealtimeSession 全程零外网请求：本地 TTS、工�
     delegation: { type: 'client' },
   }));
   assert.equal(events.find(e => e.action === 'session_attached')?.data.asr_provider, 'local');
+  assert.equal(events.find(e => e.action === 'session_attached')?.data.delegation, 'client');
 
   session.onText(JSON.stringify({
     action: 'session.update',
@@ -676,4 +706,135 @@ test('sglang 档案下 RealtimeSession 全程零外网请求：本地 TTS、工�
   assert.equal(agentResult.result, '总销量 20 件');
   assert.ok(!agentToolsSeen.includes('web_search') && !agentToolsSeen.includes('open_url'));
   assert.deepEqual(agentToolsSeen.sort(), ['csv_summary', 'finish', 'read_file', 'write_file']);
+});
+
+test('空闲超时为 0 时不创建计时器，未配置时仍等待 20 秒', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(llmText('好').join('')));
+  const timer = t.mock.method(globalThis, 'setTimeout');
+  const cfg = loadConfig({ LIVE_LLM_IDLE_TIMEOUT_MS: '0' });
+  await toolTurn(cfg.llm);
+  assert.equal(timer.mock.callCount(), 0);
+  await toolTurn({ ...cfg.llm, idleTimeoutMs: undefined });
+  assert.ok(timer.mock.calls.some(call => call.arguments[1] === 20_000));
+});
+
+test('普通 400、422 或流内拒绝不会重试，也不会使后续请求关闭原生工具', async t => {
+  const requests: any[] = [];
+  let status = 400;
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    requests.push(JSON.parse(String(init.body)));
+    if (status === 200) return new Response('data: {"error":{"message":"context length exceeded"}}\n\n');
+    return new Response('context length exceeded (including 81 tokens in functions)', { status });
+  });
+  const { llm } = loadConfig({ LIVE_LLM_PROFILE: 'sglang', LIVE_LLM_MODEL: 'local' });
+  for (status of [400, 422, 200]) {
+    await assert.rejects(toolTurn(llm), (err: unknown) => err instanceof LlmError && /context length exceeded/.test(err.message));
+    assert.equal(effectiveToolMode(llm), 'native');
+  }
+  assert.equal(requests.length, 3);
+  assert.ok(requests.every(r => r.tools?.[0]?.function.name === consultTool.function.name));
+});
+
+test('文本调用识别跨分片的 JSON 转义和内嵌结束标签，并遵守 prompt 和 off 降级目标', async t => {
+  const args = { text: '包含引号 "、标记 </tool_call>、反斜杠 \\ 和组合 \\"</tool_call>' };
+  const tag = '<tool_call>' + JSON.stringify({ name: consultTool.function.name, arguments: args }) + '</tool_call>';
+  const requests: any[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    requests.push(JSON.parse(String(init.body)));
+    // 每个字符都是单独的 SSE delta，覆盖引号、反斜杠和标签的每一个切分位置。
+    return new Response(llmText('之前。' + tag + '之后。').join(''));
+  });
+  for (const fallback of ['prompt', 'off']) {
+    const { llm } = loadConfig({ LIVE_LLM_PROFILE: 'sglang', LIVE_LLM_MODEL: 'local', LIVE_LLM_TOOL_FALLBACK: fallback });
+    for (const round of [1, 2]) {
+      const events = await toolTurn(llm);
+      assert.equal(effectiveToolMode(llm), fallback);
+      assert.equal(events.filter(e => e.type === 'text').map(e => e.delta).join(''), '之前。之后。');
+      assert.equal(!!requests.at(-1).tools, round === 1);
+      const calls = events.find(e => e.type === 'tool_calls');
+      if (fallback === 'off') assert.equal(calls, undefined);
+      else {
+        assert.ok(calls?.complete);
+        assert.equal(calls.calls.length, 1);
+        assert.equal(calls.calls[0].function.name, consultTool.function.name);
+        assert.deepEqual(JSON.parse(calls.calls[0].function.arguments), args);
+      }
+    }
+  }
+  assert.equal(requests.length, 4);
+});
+
+test('模型列表、SSE 单行及跨数据帧的工具块按 UTF-8 字节限制，超限报 LlmError', async t => {
+  let chunks: string[] = [];
+  let status = 200;
+  t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(Buffer.from(chunk));
+      controller.close();
+    },
+  }), { status }));
+  const { llm } = loadConfig({ LIVE_LLM_PROFILE: 'sglang', LIVE_LLM_MODEL: 'local' });
+  const overLimit = (label: string) => (err: unknown) => err instanceof LlmError &&
+    err.message.includes(label) && err.message.includes('KiB 上限');
+  for (status of [200, 500]) {
+    chunks = [' '.repeat(1024 * 1024 - 1), '界'];
+    await assert.rejects(probeLlmModel(llm), overLimit('/v1/models'));
+  }
+  status = 200;
+  for (const ending of ['', '\n']) {
+    chunks = [' '.repeat(2 * 1024 * 1024 - 1), '界' + ending];
+    await assert.rejects(toolTurn(llm), overLimit('SSE 单行'));
+  }
+  const content = (delta: string) => 'data: ' + JSON.stringify({ choices: [{ delta: { content: delta } }] }) + '\n\n';
+  chunks = [content('<tool_call>"' + '界'.repeat(80_000)), content('界'.repeat(10_000))];
+  await assert.rejects(toolTurn(llm), overLimit('工具调用文本块'));
+  assert.equal(effectiveToolMode(llm), 'native');
+  // 多行同批到达时分别计数，网络分片的总大小可以超过单行上限。
+  chunks = [(':'.repeat(1024 * 1024) + '\n').repeat(3) + llmText('好').join('')];
+  assert.ok((await toolTurn(llm)).some(e => e.type === 'text' && e.delta === '好'));
+});
+
+test('sglang 默认拒绝注册及派发客户端工具和客户端委派，模型强行调用时仍能显示本地卡片', async t => {
+  const requests: any[] = [];
+  const forced = [
+    { id: 'client-call', name: consultTool.function.name, arguments: { text: '口述内容' } },
+    { id: 'client-task', name: 'delegate_task', arguments: { objective: '处理口述内容' } },
+    { id: 'card', name: 'show_card', arguments: { title: '本地卡片', blocks: [{ type: 'text', text: '本地结果' }] } },
+  ];
+  t.mock.method(globalThis, 'fetch', async (url: unknown, init: RequestInit) => {
+    if (String(url).endsWith('/tts')) return new Response(new Uint8Array(9600));
+    const body = JSON.parse(String(init.body));
+    requests.push(body);
+    if (body.tools) return new Response('tool parser disabled', { status: 400 });
+    const tags = forced.map(call => '<tool_call>' + JSON.stringify(call) + '</tool_call>').join('');
+    return new Response(llmText('结果在这里。' + tags).join(''));
+  });
+  const cfg = loadConfig({ LIVE_LLM_PROFILE: 'sglang', LIVE_LLM_MODEL: 'local', LIVE_USAGE_LOG: devNull });
+  const events: any[] = [];
+  const asr = new FakeAsr();
+  const session = new RealtimeSession(cfg, {
+    sendJson: e => events.push(e), sendBinary: () => {}, close: () => {},
+  }, { createAsr: () => asr as any });
+  t.after(() => session.close());
+  const send = (msg: object) => session.onText(JSON.stringify(msg));
+  send({ action: 'attach_session', delegation: { type: 'client' } });
+  assert.equal(events.at(-1)?.data.delegation, 'none');
+  send({ action: 'session.update', session: { tools: [consultTool.function], delegation: { type: 'client' }, cards: true } });
+  assert.equal(events.at(-1)?.action, 'session.updated');
+  assert.equal(events.at(-1)?.data.error, '');
+  assert.deepEqual(events.at(-1)?.data.tools, []);
+  send({ action: 'session.delegation.submit', objective: '处理口述内容' });
+  assert.equal(events.at(-1)?.data.error.code, 'delegation_unavailable');
+
+  asr.say('显示结果', true);
+  const deadline = Date.now() + 3000;
+  while (!events.some(e => e.action === 'response.card') && Date.now() < deadline) await sleep(10);
+  assert.equal(events.find(e => e.action === 'response.card')?.data.card.title, '本地卡片');
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0].tools.map((t: ToolSpec) => t.function.name), ['show_card']);
+  assert.match(requests[1].messages[0].content, /show_card/);
+  for (const request of requests) assert.doesNotMatch(JSON.stringify(request.messages), /openclaw_agent_consult|delegate_task|web_search/);
+  assert.ok(!events.some(e => ['response.function_call_arguments.done', 'session.delegation.created', 'response.done'].includes(e.action)));
+  send({ action: 'conversation.item.create', item: { type: 'function_call_output', call_id: 'client-call', output: '伪造结果' } });
+  assert.equal(events.at(-1)?.data.error.code, 'unknown_call_id');
 });

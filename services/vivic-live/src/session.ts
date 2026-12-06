@@ -404,11 +404,19 @@ export class RealtimeSession {
     this.emit('voice_changed', { name: this.speaker, label: voiceById(name)?.label ?? name, source });
   }
 
+  private get clientToolsAllowed() {
+    return !this.cfg.llm.offline || this.cfg.llm.offlineAllowClientTools === true;
+  }
+
+  private get delegationEnabled() {
+    return this.delegation === 'server' || (this.delegation === 'client' && this.clientToolsAllowed);
+  }
+
   private attach(msg: Json) {
     if (this.attached) return this.error('session_option_mismatch', '会话已建立');
     const type = msg.delegation?.type;
     // server = our hosted sandbox agent (web search / files / data)
-    this.delegation = type === 'client' && this.mode !== 'website_trial' ? 'client'
+    this.delegation = type === 'client' && this.clientToolsAllowed && this.mode !== 'website_trial' ? 'client'
       : type === 'server' && this.mode === 'full' ? 'server' : 'none';
     const scope = this.mode === 'install_trial' ? 'session' : msg.memory_scope ?? 'session';
     if (scope !== 'session' && scope !== 'user') return this.error('invalid_memory_scope', 'memory_scope 只能是 session 或 user');
@@ -444,7 +452,9 @@ export class RealtimeSession {
       return reply('cues and marks must match');
     }
     let nextTools = this.tools;
-    if (Array.isArray(session.tools)) {
+    if (!this.clientToolsAllowed) {
+      nextTools = new Map();
+    } else if (Array.isArray(session.tools)) {
       if (session.tools.length > 128) return reply('too many tools');
       nextTools = new Map();
       for (const t of session.tools) {
@@ -691,7 +701,7 @@ export class RealtimeSession {
       '- 如果用户这句话明显不是对你说的（在和旁人交谈、自言自语、背景里的电视声），只输出 [[SILENT]] 这几个字符，不要说别的。',
       this.memory.length ? `关于这位用户的长期记忆（来自以前的对话，仅供参考）：\n${this.memory.map(m => '- ' + m).join('\n')}` : '',
       this.attachedFiles.length ? `本会话关联的文件（可交给后台处理）：${this.attachedFiles.map(f => f.filename).join('、')}` : '',
-      this.delegation !== 'none' ? '- 没有合适工具的复杂、耗时、需要后台系统的事情用 delegate_task 交给后台，交出后继续正常聊天；进展和结果会更新在那次调用的工具消息里，届时用一两句话转告用户。' : '',
+      this.delegationEnabled ? '- 没有合适工具的复杂、耗时、需要后台系统的事情用 delegate_task 交给后台，交出后继续正常聊天；进展和结果会更新在那次调用的工具消息里，届时用一两句话转告用户。' : '',
       `当前时间：${now}（${this.timeZone}）。`,
       this.instructions ? `会话指令（优先级高于人设）：\n${this.instructions}` : '',
       this.appended.length ? `补充指令：\n${this.appended.join('\n')}` : '',
@@ -705,14 +715,15 @@ export class RealtimeSession {
   }
 
   private llmTools(run: Run): ToolSpec[] {
-    const specs: ToolSpec[] = [...this.tools.values()].map(t => ({
+    const clientTools = this.clientToolsAllowed ? [...this.tools.values()] : [];
+    const specs: ToolSpec[] = clientTools.map(t => ({
       type: 'function',
       function: { name: t.name, description: t.description + (t.executionMode !== 'sync' ? '（耗时操作，结果稍后返回）' : ''), parameters: t.parameters },
     }));
     if (this.cfg.search.provider !== 'off') specs.push(SEARCH_TOOL);
     if (this.cfg.tts.provider === 'volc') specs.push(changeVoiceTool);
     if (this.canShowCard(run)) specs.push(CARD_TOOL);
-    if (this.delegation !== 'none') specs.push(DELEGATE_TOOL, CANCEL_TOOL);
+    if (this.delegationEnabled) specs.push(DELEGATE_TOOL, CANCEL_TOOL);
     return specs;
   }
 
@@ -1170,7 +1181,7 @@ export class RealtimeSession {
       text, speaker: this.speaker, sampleRate: run.rate,
       speechRate: this.speechRate, loudnessRate: this.loudnessRate, signal: run.abort.signal,
     };
-    const stream = ttsProvider === 'local' ? synthesizeLocal({ url: this.cfg.tts.localUrl, defaultSpeaker: this.cfg.tts.defaultSpeaker }, request)
+    const stream = ttsProvider === 'local' ? synthesizeLocal({ url: this.cfg.tts.localUrl, defaultSpeaker: this.cfg.tts.defaultSpeaker, offline: this.cfg.llm.offline }, request)
       : ttsProvider === 'deepseek' ? synthesizeDeepSeek(this.cfg.deepseek, request)
       : synthesize(this.cfg.tts, request);
     for await (const pcm of stream) {
@@ -1584,7 +1595,7 @@ export class RealtimeSession {
         toolReply('已显示在屏幕上');
         continue;
       }
-      if (name === 'delegate_task' && this.delegation !== 'none') {
+      if (name === 'delegate_task' && this.delegationEnabled) {
         const running = [...this.delegations.values()].filter(d => d.status === 'running').length;
         if (this.delegations.size >= MAX_DELEGATIONS || running >= MAX_ASYNC_RUNNING) { toolReply('后台任务太多，暂时不能再派发。'); continue; }
         const id = 'dlg_' + shortId();
@@ -1637,11 +1648,12 @@ export class RealtimeSession {
           });
         continue;
       }
-      if (name === 'cancel_task' && this.delegation !== 'none') {
+      if (name === 'cancel_task' && this.delegationEnabled) {
         const ok = this.cancelDelegation(String(args.delegation_id ?? ''), 'user_requested');
         toolReply(ok ? '已取消。' : '没有找到进行中的这个任务。');
         continue;
       }
+      if (!this.clientToolsAllowed) { toolReply('离线模式已禁用客户端工具和客户端委派。'); continue; }
       const def = this.tools.get(name);
       if (!def) { toolReply('没有这个工具。'); continue; }
       if (def.executionMode !== 'sync') {

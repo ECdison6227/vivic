@@ -69,6 +69,28 @@ export class LlmError extends Error {
 
 const degradedModes = new WeakMap<LlmOptions, LlmToolFallback>();
 const inflightProbes = new WeakMap<LlmOptions, Promise<string>>();
+const MAX_MODELS_BYTES = 1024 * 1024;
+const MAX_SSE_LINE_BYTES = 2 * 1024 * 1024;
+const MAX_TOOL_BYTES = 256 * 1024;
+
+function checkByteLimit(size: number, limit: number, label: string) {
+  if (size > limit) {
+    const message = `${label}超过 ${limit / 1024} KiB 上限`;
+    throw new LlmError('llm_invalid_response', message, message);
+  }
+}
+
+async function readLimitedText(response: Response, signal: AbortSignal, limit: number, label: string): Promise<string> {
+  if (!response.body) return '';
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  for await (const chunk of withIdleTimeout(response.body, 0, signal)) {
+    bytes += chunk.byteLength;
+    checkByteLimit(bytes, limit, label);
+    chunks.push(chunk);
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks, bytes));
+}
 
 export function effectiveToolMode(options: LlmOptions): 'native' | 'prompt' | 'off' {
   const mode = options.toolMode ?? (options.profile === 'sglang' ? 'auto' : 'native');
@@ -141,29 +163,13 @@ export async function probeLlmModel(options: LlmOptions, signal?: AbortSignal): 
     }, timeoutMs);
     const combined = signal ? AbortSignal.any([signal, probeAbort.signal]) : probeAbort.signal;
 
-    let response: Response;
     try {
-      try {
-        response = await fetch(url, { method: 'GET', headers: authHeaders(options.apiKey), signal: combined });
-      } catch (err) {
-        if (signal?.aborted) throw signal.reason ?? err;
-        if (timedOut) {
-          throw new LlmError(
-            'llm_probe_failed',
-            `探测本地模型超时（${url} 超过 ${formatMs(timeoutMs)}未响应）`,
-            '连接本地模型服务超时，请确认推理服务已启动',
-            { cause: err },
-          );
-        }
-        throw new LlmError(
-          'llm_probe_failed',
-          `无法连接模型服务（${url}）：${(err as Error).message}`,
-          '连不上本地模型服务，请确认推理服务已启动',
-          { cause: err },
-        );
-      }
+      const response = await fetch(url, {
+        method: 'GET', headers: authHeaders(options.apiKey), signal: combined,
+        redirect: options.offline ? 'error' : 'follow',
+      });
+      const detail = await readLimitedText(response, combined, MAX_MODELS_BYTES, '/v1/models 响应体');
       if (!response.ok) {
-        const detail = await response.text().catch(() => '');
         throw new LlmError(
           'llm_probe_failed',
           `探测模型列表失败（HTTP ${response.status}）：${detail.slice(0, 200)}`,
@@ -173,7 +179,7 @@ export async function probeLlmModel(options: LlmOptions, signal?: AbortSignal): 
       }
       let payload: any;
       try {
-        payload = await response.json();
+        payload = JSON.parse(detail);
       } catch (err) {
         throw new LlmError(
           'llm_probe_failed',
@@ -194,6 +200,23 @@ export async function probeLlmModel(options: LlmOptions, signal?: AbortSignal): 
         console.warn(`[llm] 配置的模型 ${options.model} 不在 /v1/models 列表中（当前服务提供：${ids.join(', ')}）`);
       }
       return options.model;
+    } catch (err) {
+      if (signal?.aborted) throw signal.reason ?? err;
+      if (err instanceof LlmError) throw err;
+      if (timedOut) {
+        throw new LlmError(
+          'llm_probe_failed',
+          `探测本地模型超时（${url} 超过 ${formatMs(timeoutMs)}未响应）`,
+          '连接本地模型服务超时，请确认推理服务已启动',
+          { cause: err },
+        );
+      }
+      throw new LlmError(
+        'llm_probe_failed',
+        `无法连接模型服务（${url}）：${(err as Error).message}`,
+        '连不上本地模型服务，请确认推理服务已启动',
+        { cause: err },
+      );
     } finally {
       clearTimeout(timer);
     }
@@ -221,8 +244,16 @@ function trailingPrefixLen(s: string, prefix: string): number {
 class PromptToolExtractor {
   readonly calls: { id: string; name: string; arguments: string }[] = [];
   truncated = false;
+  sawTag = false;
   private inTag = false;
   private buf = '';
+  private payload = '';
+  private payloadBytes = 0;
+  private inString = false;
+  private escaped = false;
+  private readonly collectCalls: boolean;
+
+  constructor(collectCalls: boolean) { this.collectCalls = collectCalls; }
 
   push(delta: string): string {
     this.buf += delta;
@@ -234,6 +265,7 @@ class PromptToolExtractor {
           visible += this.buf.slice(0, idx);
           this.buf = this.buf.slice(idx + TOOL_OPEN.length);
           this.inTag = true;
+          this.sawTag = true;
           continue;
         }
         const keep = trailingPrefixLen(this.buf, TOOL_OPEN);
@@ -243,12 +275,33 @@ class PromptToolExtractor {
         }
         break;
       }
-      const endIdx = this.buf.indexOf(TOOL_CLOSE);
-      if (endIdx < 0) break;
-      const raw = this.buf.slice(0, endIdx).trim();
-      this.buf = this.buf.slice(endIdx + TOOL_CLOSE.length);
+      // Retain only a possible split closing tag in buf. Quote and escape state
+      // carries across deltas, so literal closing tags in arguments stay in the JSON.
+      let i = 0;
+      for (; i < this.buf.length; i++) {
+        const ch = this.buf[i];
+        if (this.inString) {
+          if (this.escaped) this.escaped = false;
+          else if (ch === '\\') this.escaped = true;
+          else if (ch === '"') this.inString = false;
+        } else if (ch === '"') {
+          this.inString = true;
+        } else if (ch === '<' && (this.buf.startsWith(TOOL_CLOSE, i) ||
+          (this.buf.length - i < TOOL_CLOSE.length && TOOL_CLOSE.startsWith(this.buf.slice(i))))) {
+          break;
+        }
+      }
+      const part = this.buf.slice(0, i);
+      this.payloadBytes += Buffer.byteLength(part);
+      checkByteLimit(this.payloadBytes, MAX_TOOL_BYTES, '模型工具调用文本块');
+      if (this.collectCalls) this.payload += part;
+      this.buf = this.buf.slice(i);
+      if (!this.buf.startsWith(TOOL_CLOSE)) break;
+      this.buf = this.buf.slice(TOOL_CLOSE.length);
       this.inTag = false;
-      this.parsePayload(raw);
+      if (this.collectCalls) this.parsePayload(this.payload.trim());
+      this.payload = '';
+      this.payloadBytes = 0;
     }
     return visible;
   }
@@ -361,39 +414,39 @@ function preparePromptOrOffMessages(messages: ChatMessage[], tools: ToolSpec[], 
 
 function isToolUnsupportedError(err: unknown): boolean {
   if (!(err instanceof LlmError)) return false;
+  if (err.code === 'llm_http_error' && err.status === 501) return true;
+  // Token budget diagnostics may include the number of tokens spent on functions.
+  if (/context[ _-]+(?:length|window)|上下文(?:长度|窗口)/i.test(err.message)) return false;
+  const toolDetail = /tool|function|parser|template|jinja|choice|schema|工具|函数|解析器|模板/i.test(err.message);
   if (err.code === 'llm_http_error') {
-    if (err.status === 400 || err.status === 422 || err.status === 501) return true;
+    if (err.status === 400 || err.status === 422 || err.status === 500) return toolDetail;
     if (err.status === 404 && /tool|function/i.test(err.message)) return true;
-    if (err.status === 500 && /tool|function|parser|template|jinja|choice|schema/i.test(err.message)) return true;
   }
-  if (err.code === 'llm_invalid_response' && /llm_request_rejected|tool|function/i.test(err.message)) return true;
-  return false;
+  return err.code === 'llm_invalid_response' && err.message.startsWith('llm_request_rejected:') && toolDetail;
 }
 
 /** Iterate a byte stream, aborting if no data arrives for `idleMs`. */
 export async function* withIdleTimeout(body: ReadableStream<Uint8Array>, idleMs: number, signal?: AbortSignal): AsyncGenerator<Uint8Array> {
   const reader = body.getReader();
-  let onAbort: (() => void) | undefined;
-  const aborted = new Promise<never>((_, reject) => {
-    if (!signal) return;
-    if (signal.aborted) return reject(signal.reason ?? new Error('aborted'));
-    onAbort = () => reject(signal.reason ?? new Error('aborted'));
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
-  aborted.catch(() => {});
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal?.addEventListener('abort', cancel, { once: true });
   try {
     for (;;) {
-      let timer: NodeJS.Timeout | undefined;
-      const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('upstream_idle_timeout')), idleMs); });
+      signal?.throwIfAborted();
+      let timedOut = false;
+      const timer = idleMs > 0 ? setTimeout(() => { timedOut = true; cancel(); }, idleMs) : undefined;
+      let result: ReadableStreamReadResult<Uint8Array>;
       try {
-        const { value, done } = await Promise.race([reader.read(), timeout, aborted]);
-        if (done) return;
-        if (value) yield value;
+        result = await reader.read();
       } finally { clearTimeout(timer); }
+      signal?.throwIfAborted();
+      if (timedOut) throw new Error('upstream_idle_timeout');
+      if (result.done) return;
+      yield result.value;
     }
   } finally {
-    if (onAbort) signal?.removeEventListener('abort', onAbort);
-    reader.cancel().catch(() => {});
+    signal?.removeEventListener('abort', cancel);
+    cancel();
   }
 }
 
@@ -402,11 +455,22 @@ export async function* withIdleTimeout(body: ReadableStream<Uint8Array>, idleMs:
 async function* dataLines(body: ReadableStream<Uint8Array>, signal: AbortSignal, jsonEnvelope: boolean, idleMs: number) {
   const decoder = new TextDecoder();
   let tail = '';
+  let lineBytes = 0;
   for await (const chunk of withIdleTimeout(body, idleMs, signal)) {
-    tail += decoder.decode(chunk, { stream: true });
+    const lines: string[] = [];
+    for (let start = 0; start < chunk.length;) {
+      const newline = jsonEnvelope ? -1 : chunk.indexOf(10, start);
+      const end = newline < 0 ? chunk.length : newline;
+      lineBytes += end - start;
+      checkByteLimit(lineBytes, MAX_SSE_LINE_BYTES, jsonEnvelope ? '模型 JSON 响应体' : '模型 SSE 单行');
+      tail += decoder.decode(chunk.subarray(start, end), { stream: newline < 0 });
+      if (newline < 0) break;
+      lines.push(tail);
+      tail = '';
+      lineBytes = 0;
+      start = newline + 1;
+    }
     if (jsonEnvelope) continue;
-    const lines = tail.split('\n');
-    tail = lines.pop()!;
     // A complete trailing JSON object may be awaiting only its line ending.
     // Include it now so a cutoff cannot discard an already received report.
     if (tail.startsWith('data:') && tail.trimEnd().endsWith('}')) {
@@ -469,10 +533,10 @@ async function* chatOnce(
     }, options.firstTokenTimeoutMs);
   }
 
-  const idleMs = options.idleTimeoutMs && options.idleTimeoutMs > 0 ? options.idleTimeoutMs : 20_000;
-  const promptExtractor = (mode === 'prompt' || watchPromptTagsInNative) && tools.length > 0
-    ? new PromptToolExtractor()
-    : null;
+  const idleMs = options.idleTimeoutMs ?? 20_000;
+  const stripOnly = mode === 'off' || (watchPromptTagsInNative && options.toolFallback === 'off');
+  const extractCalls = !stripOnly && (mode === 'prompt' || watchPromptTagsInNative) && tools.length > 0;
+  const promptExtractor = stripOnly || extractCalls ? new PromptToolExtractor(extractCalls) : null;
 
   try {
     let response: Response;
@@ -480,6 +544,7 @@ async function* chatOnce(
       response = await fetch(chatEndpoint(options), {
         method: 'POST',
         signal: combinedSignal,
+        redirect: options.offline ? 'error' : 'follow',
         headers: { 'Content-Type': 'application/json', ...authHeaders(options.apiKey) },
         body,
       });
@@ -496,7 +561,10 @@ async function* chatOnce(
     }
 
     if (!response.ok || !response.body) {
-      const detail = await response.text().catch(() => '');
+      const detail = await readLimitedText(response, combinedSignal, MAX_SSE_LINE_BYTES, '模型错误响应体').catch(err => {
+        if (err instanceof LlmError) throw err;
+        return '';
+      });
       if (signal.aborted) signal.throwIfAborted();
       if (timedOut === 'first_token') throw firstTokenTimeoutError(options.firstTokenTimeoutMs!);
       if (timedOut === 'request') throw requestTimeoutError(options.requestTimeoutMs!);
@@ -506,7 +574,7 @@ async function* chatOnce(
     const estimate = { promptTokens: Buffer.byteLength(body), cachedTokens: 0, completionTokens: 0 };
     let actual: LlmUsage | undefined;
     const jsonEnvelope = /\b(?:application\/json|[\w.-]+\+json)\b/i.test(response.headers.get('content-type') ?? '');
-    const calls: { id: string; name: string; arguments: string }[] = [];
+    const calls: { id: string; name: string; arguments: string; bytes: number }[] = [];
     let finish: string | null = null;
     let terminated = false;
 
@@ -570,8 +638,11 @@ async function* chatOnce(
             const visible = promptExtractor ? promptExtractor.push(delta.content) : delta.content;
             if (visible) events.push({ type: 'text', delta: visible });
           }
+          if (mode === 'off') continue;
           for (const tc of delta.tool_calls ?? []) {
-            const slot = (calls[tc.index ?? 0] ??= { id: '', name: '', arguments: '' });
+            const slot = (calls[tc.index ?? 0] ??= { id: '', name: '', arguments: '', bytes: 0 });
+            slot.bytes += Buffer.byteLength(tc.function?.name ?? '') + Buffer.byteLength(tc.function?.arguments ?? '');
+            checkByteLimit(slot.bytes, MAX_TOOL_BYTES, '模型工具调用参数');
             if (tc.id) slot.id = tc.id;
             if (tc.function?.name) slot.name += tc.function.name;
             if (tc.function?.arguments) slot.arguments += tc.function.arguments;
@@ -640,11 +711,15 @@ async function* chatOnce(
     const complete = (terminated || finish !== null) && finish !== 'length' && !promptExtractor?.truncated;
     const named = calls.filter(c => c && c.name);
     const extracted = !named.length && promptExtractor?.calls.length ? promptExtractor.calls : [];
-    if (watchPromptTagsInNative && extracted.length && options.toolFallback !== 'off') {
+    let finalCalls = named.length ? named : extracted;
+    if (watchPromptTagsInNative && stripOnly && promptExtractor?.sawTag) {
+      finalCalls = [];
+      degradedModes.set(options, 'off');
+      console.warn('[llm] 检测到模型以文本标签输出工具调用，已关闭工具');
+    } else if (watchPromptTagsInNative && extracted.length) {
       degradedModes.set(options, 'prompt');
       console.warn('[llm] 检测到模型以文本标签输出工具调用，后续自动切换为提示词约束模式');
     }
-    const finalCalls = named.length ? named : extracted;
     if (finalCalls.length) {
       yield {
         type: 'tool_calls',
@@ -677,20 +752,15 @@ export async function* chat(
   }
   const configuredMode = options.toolMode ?? (options.profile === 'sglang' ? 'auto' : 'native');
   const activeMode = effectiveToolMode(options);
-  const canAutoFallback = configuredMode === 'auto' && !degradedModes.has(options) && tools.length > 0;
-  if (!canAutoFallback) {
-    yield* chatOnce(options, messages, tools, activeMode, signal, maxTokens, onUsage, false);
-    return;
-  }
-
+  const watchNative = configuredMode === 'auto' && activeMode === 'native';
   let yielded = false;
   try {
-    for await (const ev of chatOnce(options, messages, tools, 'native', signal, maxTokens, onUsage, true)) {
+    for await (const ev of chatOnce(options, messages, tools, activeMode, signal, maxTokens, onUsage, watchNative)) {
       yielded = true;
       yield ev;
     }
   } catch (err) {
-    if (yielded || signal.aborted || !isToolUnsupportedError(err)) throw err;
+    if (!watchNative || !tools.length || yielded || signal.aborted || !isToolUnsupportedError(err)) throw err;
     const fallback = options.toolFallback ?? 'prompt';
     degradedModes.set(options, fallback);
     console.warn(`[llm] 原生工具调用失败（${(err as Error).message}），已自动降级为${fallback === 'prompt' ? '提示词约束模式' : '关闭工具模式'}`);

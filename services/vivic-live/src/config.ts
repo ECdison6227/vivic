@@ -99,6 +99,7 @@ export interface Config {
     allowKeyless: boolean;
     probeModels: boolean;
     offline: boolean;
+    offlineAllowClientTools?: boolean;
     baseUrl: string;
     model: string;
     /** Extra JSON merged into every chat request, e.g. {"thinking":{"type":"disabled"}}. */
@@ -107,7 +108,7 @@ export interface Config {
     requestTimeoutMs?: number;
     /** Time-to-first-token timeout in ms; undefined disables it. */
     firstTokenTimeoutMs?: number;
-    /** Idle timeout between stream reads in ms (default 20000). */
+    /** Idle timeout between stream reads in ms (default 20000, zero disables it). */
     idleTimeoutMs?: number;
     /** Tool calling mode: native, auto (try native once then degrade), prompt, or off. */
     toolMode: LlmToolMode;
@@ -231,6 +232,7 @@ export function loadConfig(env = process.env): Config {
   const spec = LLM_PROFILES[profile];
   const isSglang = profile === 'sglang';
   const isDeepSeek = profile === 'deepseek';
+  const allowDeepSeekKey = isDeepSeek || !env.LIVE_LLM_PROFILE?.trim();
   const llmBase = (isSglang
     ? (env.LIVE_LLM_BASE_URL || spec.defaultBaseUrl)
     : isDeepSeek
@@ -281,16 +283,17 @@ export function loadConfig(env = process.env): Config {
     deepseek: { apiKey: dsKey, baseUrl: spec.offline ? '' : (env.DEEPSEEK_TOOLS_BASE_URL || 'https://api.deepseek.com').replace(/\/+$/, '') },
     llm: {
       profile,
-      apiKey: isSglang ? (env.LIVE_LLM_API_KEY || '') : (env.LIVE_LLM_API_KEY || env.DEEPSEEK_API_KEY || ''),
+      apiKey: env.LIVE_LLM_API_KEY || (allowDeepSeekKey ? dsKey : ''),
       allowKeyless: spec.allowKeyless || isLoopbackUrl(llmBase),
       probeModels: parseBool(env.LIVE_LLM_PROBE_MODEL, spec.probeModels),
       offline: spec.offline,
+      offlineAllowClientTools: env.LIVE_OFFLINE_ALLOW_CLIENT_TOOLS === '1',
       baseUrl: llmBase,
       model: env.LIVE_LLM_MODEL || (isSglang ? spec.defaultModel : isDeepSeek ? spec.defaultModel : env.DEEPSEEK_MODEL || spec.defaultModel),
       extraBody: json(env.LIVE_LLM_EXTRA_BODY, { ...spec.defaultExtraBody }),
       requestTimeoutMs: optionalMs(env.LIVE_LLM_REQUEST_TIMEOUT_MS, spec.defaultRequestTimeoutMs, 'LIVE_LLM_REQUEST_TIMEOUT_MS'),
       firstTokenTimeoutMs: optionalMs(env.LIVE_LLM_FIRST_TOKEN_TIMEOUT_MS, spec.defaultFirstTokenTimeoutMs, 'LIVE_LLM_FIRST_TOKEN_TIMEOUT_MS'),
-      idleTimeoutMs: optionalMs(env.LIVE_LLM_IDLE_TIMEOUT_MS, spec.defaultIdleTimeoutMs, 'LIVE_LLM_IDLE_TIMEOUT_MS'),
+      idleTimeoutMs: optionalMs(env.LIVE_LLM_IDLE_TIMEOUT_MS, spec.defaultIdleTimeoutMs, 'LIVE_LLM_IDLE_TIMEOUT_MS') ?? 0,
       toolMode: parseToolMode(env.LIVE_LLM_TOOL_MODE, spec.defaultToolMode),
       toolFallback: parseToolFallback(env.LIVE_LLM_TOOL_FALLBACK, spec.defaultToolFallback),
     },

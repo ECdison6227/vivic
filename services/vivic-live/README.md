@@ -34,7 +34,8 @@
 | `LIVE_ROLLBACK_API_KEY` | 回退目标，必须与 `LIVE_API_KEYS` 中仅保留的原密钥一致 | 取 `LIVE_API_KEYS` 中唯一的密钥 |
 | `VOLC_API_KEY`（或分开的 `VOLC_ASR_API_KEY`、`VOLC_TTS_API_KEY`） | 火山引擎语音识别和合成 | — |
 | `LIVE_LLM_PROFILE` | 对话模型后端档案：`deepseek`、`openai-compatible`、`sglang`（设为 `sglang` 时默认连本机 `:30000/v1`、允许无密钥、自动探测 `/v1/models`、锁定本地语音并禁用外网搜索，详见 [本地推理指南](../../docs/dev/local-inference.md)） | 按地址自动推断 |
-| `LIVE_LLM_BASE_URL`、`LIVE_LLM_API_KEY`、`LIVE_LLM_MODEL` | 对话模型地址、密钥与模型名 | DeepSeek、`deepseek-flash`（`sglang` 档案默认 `http://127.0.0.1:30000/v1`、无密钥、自动探测模型名） |
+| `LIVE_OFFLINE_ALLOW_CLIENT_TOOLS` | 离线会话默认忽略客户端工具（如 `openclaw_agent_consult`）与客户端委派。可照常使用卡片和服务端文件委派。确认宿主机、插件及其模型全部离线后，显式设为 `1` 才会向客户端派发 | `0` |
+| `LIVE_LLM_BASE_URL`、`LIVE_LLM_API_KEY`、`LIVE_LLM_MODEL` | 对话模型地址、密钥与模型名。显式选用 `openai-compatible` 或 `sglang` 时只使用 `LIVE_LLM_API_KEY` | DeepSeek、`deepseek-flash`（`sglang` 档案默认 `http://127.0.0.1:30000/v1`、无密钥、自动探测模型名） |
 | `LIVE_LLM_FIRST_TOKEN_TIMEOUT_MS`、`LIVE_LLM_REQUEST_TIMEOUT_MS`、`LIVE_LLM_IDLE_TIMEOUT_MS` | 首字响应超时、单次请求总超时、流式分片空闲超时（毫秒，`0` 关闭） | `sglang` 默认 `15000`、`60000`、`20000`；其余默认不限、不限、`20000` |
 | `LIVE_LLM_TOOL_MODE`、`LIVE_LLM_TOOL_FALLBACK` | 工具调用策略（`native`、`auto`、`prompt`、`off`）及 `auto` 失败后的降级目标（`prompt`、`off`） | `sglang` 默认 `auto` + `prompt`；其余默认 `native` |
 | `DEEPSEEK_API_KEY` | DeepSeek 的搜索、识别、合成工具 | — |

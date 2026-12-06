@@ -6,7 +6,7 @@
 
 ## 1. 文字架构图
 
-在 `LIVE_LLM_PROFILE=sglang` 档案下，所有音频识别、对话推理、工具调用、语音合成与长期记忆均在单机或局域网闭环内完成，不向公网发起任何连接：
+在 `LIVE_LLM_PROFILE=sglang` 的默认配置下，所有音频识别、对话推理、工具调用、语音合成与长期记忆均在单机或局域网闭环内完成，不向公网发起任何连接：
 
 ```text
 ┌───────────────────────────────────────────────────────────────────────────┐
@@ -20,7 +20,7 @@
 │  │ RealtimeSession (src/session.ts) + 打断与回声过滤 (src/turn.ts)      │  │
 │  │  - 能量 VAD 软暂停 -> 流式识别部分结果判定打断 / 附和词 / 自回声     │  │
 │  │  - MarkExtractor 剥离 [cue:...] 板书标记 -> SentenceChunker 切句    │  │
-│  │  - 工具调度：客户端工具 / show_card / 离线文件后台委派              │  │
+│  │  - 工具调度：show_card / 服务端离线文件委派                         │  │
 │  └────────┬──────────────────────────────┬─────────────────────┬───────┘  │
 │           │                              │                     │          │
 │           ▼                              ▼                     ▼          │
@@ -72,7 +72,7 @@ LIVE_API_KEYS=dl_client_key_1
 
 ### 档案二：`openai-compatible`（通用 OpenAI 兼容接口）
 
-适合接入 OpenAI、vLLM、Ollama、llama.cpp 或第三方兼容网关。当 `LIVE_LLM_BASE_URL` 指向非 DeepSeek 地址且未设 `LIVE_LLM_PROFILE` 时也会自动归入此档案。回环地址（`127.0.0.1` / `localhost` / `::1`）允许无密钥启动，远程地址必须提供 `LIVE_LLM_API_KEY`。
+适合接入 OpenAI、vLLM、Ollama、llama.cpp 或第三方兼容网关。当 `LIVE_LLM_BASE_URL` 指向非 DeepSeek 地址且未设 `LIVE_LLM_PROFILE` 时也会自动归入此档案。回环地址（`127.0.0.1` / `localhost` / `::1`）允许无密钥启动，显式选择此档案时，远程地址必须提供 `LIVE_LLM_API_KEY`。只有沿用自动推断或显式选择 `deepseek` 时，模型请求才会回退使用 `DEEPSEEK_API_KEY`。
 
 ```sh
 LIVE_LLM_PROFILE=openai-compatible
@@ -104,6 +104,8 @@ LIVE_LLM_IDLE_TIMEOUT_MS=20000
 # 工具调用降级：auto（默认，先试原生，失败一次自动降级并记日志）| prompt | native | off
 LIVE_LLM_TOOL_MODE=auto
 LIVE_LLM_TOOL_FALLBACK=prompt
+# 默认禁用客户端工具与客户端委派。确认宿主机、插件及其模型全部离线后才可设为 1
+LIVE_OFFLINE_ALLOW_CLIENT_TOOLS=0
 
 # 若跑 Qwen3 系列模型，建议在请求体里关掉思考链，避免拖慢首字延迟：
 # LIVE_LLM_EXTRA_BODY='{"chat_template_kwargs":{"enable_thinking":false}}'
@@ -120,8 +122,9 @@ LIVE_DEV_OPEN=1
 `sglang` 档案内置行为说明：
 1. **无密钥直连**：无论绑定本机 `127.0.0.1` 还是比赛局域网内推理机地址，均允许不配 `LIVE_LLM_API_KEY`；无密钥时请求不附带 `Authorization` 头。
 2. **启动自动探测模型**：服务启动时自动请求 `GET /v1/models` 获取当前加载的模型 ID；若 SGLang 还在加载权重尚未就绪，服务会打印中文告警并继续监听，在首通电话第一次请求时自动重试探测并缓存模型名。
-3. **工具调用自动降级**：默认 `LIVE_LLM_TOOL_MODE=auto`。首次带工具请求先发原生 `tools`；若 SGLang 未开启 `--tool-call-parser` 或模型模板不支持而返回 400/422/501 等错误，会自动打印中文降级日志，当场改走提示词约束模式（`<tool_call>...</tool_call>` 流式剥离解析，不会把标签念进 TTS），后续轮次直接走降级模式不再报错。若小模型不需要工具，可设 `LIVE_LLM_TOOL_MODE=off`。
-4. **严格断网保护**：自动忽略环境里残留的 `DEEPSEEK_API_KEY` 与 `VOLC_API_KEY`，跳过火山 TTS 连接预热，关闭 `web_search` 与后台网页抓取 `open_url`；若配置里误写了云端语音或搜索提供方，启动时直接报错拦截。
+3. **工具调用自动降级**。默认 `LIVE_LLM_TOOL_MODE=auto`。遇到明确指向工具或模板不兼容的错误（如 HTTP 400/422 提示缺少解析器），或 HTTP 501 时，会按 `LIVE_LLM_TOOL_FALLBACK` 降级并记住选择。模型在成功响应里以 `<tool_call>...</tool_call>` 返回调用时，默认按提示词模式解析，标签和参数从语音中剥离。降级目标设为 `off` 时，本次文本调用也会丢弃。普通上下文超长错误会返回给调用方。小模型可用 `LIVE_LLM_TOOL_MODE=off` 直接关闭工具。
+4. **离线连接**。服务忽略环境里残留的 `DEEPSEEK_API_KEY` 与 `VOLC_API_KEY`，跳过火山 TTS 预热，关闭联网搜索与网页抓取。模型探测、对话和本地语音合成请求均拒绝 HTTP 重定向。配置了云端语音或搜索提供方时，服务会在启动时报错。
+5. **离线工具**。默认忽略 `session.update` 传入的工具（包括 `openclaw_agent_consult`）。请求 `delegation.type="client"` 时，会话回报 `delegation="none"`。模型仍可显示卡片，全功能会话可用 `delegation.type="server"` 启用本地后台执行器，读取附件、统计 CSV 和生成文件。只有确认宿主机上的 OpenClaw、模型及插件均已全离线，才可显式设置 `LIVE_OFFLINE_ALLOW_CLIENT_TOOLS=1`，允许向客户端派发工具参数和委派上下文。
 
 ---
 
@@ -146,11 +149,12 @@ python3 -m sglang.launch_server \
   --dtype bfloat16 \
   --context-length 16384 \
   --mem-fraction-static 0.82 \
-  --tool-call-parser qwen25
+  --tool-call-parser qwen
 ```
 
 补充说明：
 - 如果使用 Docker 跑 ROCm 版 SGLang（镜像标签如 `lmsysorg/sglang:latest-rocm`，具体 tag 名称属**推测**，以比赛机器预装或赛前拉取核实的镜像为准），需映射 `--device=/dev/kfd --device=/dev/dri --group-add video --ipc=host --network=host` 并挂载本地 `/models` 目录。
+- 示例使用 SGLang 0.5 与 1.0 均支持的 `qwen`。具体解析器名称以所用镜像内 `python -m sglang.launch_server --help` 列出的选项为准。
 - 如果忘记加 `--tool-call-parser` 或所选模型没有现成解析器，去掉 `--tool-call-parser` 也能跑——`vivic-live` 的 `sglang` 档案会在首次工具调用时自动降级到提示词约束模式。
 - 启动后可用一条命令确认就绪：
   ```sh
@@ -229,4 +233,4 @@ LIVE_LLM_PROFILE=sglang LIVE_DEV_OPEN=1 npm start
 - [ ] **检查整套系统中仍可能触发外网的周边模块**（不在 `vivic-live` 推理层内部，联调时需同步改配置）：
   1. **`plugins/voice` 客户端插件配置**：插件默认地址是线上的 `wss://edsionc.top/duplex/v1/realtime`，且 `vt_` 开头的安装试用凭证强制绑定官方域名。本地断网联调时，必须在网关配置或环境变量设置 `VIVIC_VOICE_URL=ws://127.0.0.1:18790/v1/realtime`（局域网跨机用 `wss://`）并配置本机正式密钥 `VIVIC_VOICE_KEY`（与 `LIVE_API_KEYS` 一致）。
   2. **`vivic-live` 试用领券接口返回字段**：`/v1/trial/token` 与 `/v1/trial/install` 响应里的 `url` 字段固定写为线上域名（给官网和一键安装试用设计），离线部署不要走试用领券接口，直接配 `LIVE_API_KEYS` 或本机 `LIVE_DEV_OPEN=1`。
-  3. **OpenClaw 主网关侧模型与面板刷新**：如果手机或大屏同时使用文字聊天、`delegation.type="client"` 客户端委派或 `vivic-space` 的网页来源定时刷新（`refresh.source.type="url"`），OpenClaw 网关本身若仍指向云端 ChatGPT / Kimi / DeepSeek 接口或公网 URL，会在 `vivic-live` 之外产生外网请求，需在 OpenClaw 配置中同步切到本地 SGLang 地址并停用公网面板刷新源。
+  3. **OpenClaw 主网关侧模型与面板刷新**：如果手机或大屏同时使用文字聊天、显式放开后的客户端工具与委派，或 `vivic-space` 的网页来源定时刷新（`refresh.source.type="url"`），OpenClaw 网关本身若仍指向云端 ChatGPT / Kimi / DeepSeek 接口或公网 URL，会在 `vivic-live` 之外产生外网请求，需在 OpenClaw 配置中同步切到本地 SGLang 地址并停用公网面板刷新源。
