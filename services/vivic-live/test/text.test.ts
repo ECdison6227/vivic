@@ -66,6 +66,22 @@ test('English sentence ends wait for whitespace past any closing quotes or paren
   }
 });
 
+test('sentence-ending abbreviations and bare domains before punctuation still split sentences', () => {
+  for (const [input, expected] of [
+    ['The train leaves at 9 p.m. The hotel is near the station.', ['The train leaves at 9 p.m.', 'The hotel is near the station.']],
+    ['The train leaves at 9 p.m. tonight.', ['The train leaves at 9 p.m. tonight.']],
+    ['先打开 vivic.edsionc.top!然后用手机扫码。', ['先打开 vivic.edsionc.top!', '然后用手机扫码。']],
+    ['Visit vivic.edsionc.top!Then scan.', ['Visit vivic.edsionc.top!', 'Then scan.']],
+    ['先打开 https://vivic.edsionc.top/install?lang=zh&v=1!然后扫码。', ['先打开 https://vivic.edsionc.top/install?lang=zh&v=1!', '然后扫码。']],
+  ] as const) {
+    for (const deltas of [[input], [...input]]) {
+      const chunker = new SentenceChunker();
+      const out = [...deltas.flatMap(d => chunker.push(d)), ...chunker.flush()];
+      assert.deepEqual(out, expected);
+    }
+  }
+});
+
 test('English periods inside numbers, addresses, paths, ellipses and abbreviations survive streaming', () => {
   for (const phrase of [
     '3.14 and v1.2 on 2026.11.10',
