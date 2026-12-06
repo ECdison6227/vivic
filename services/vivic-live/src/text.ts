@@ -10,6 +10,10 @@
  */
 const HARD = /[。！？!?；;\n]/;
 const SOFT = /[，,、：:]/;
+// Abbreviations that normally continue a sentence vs. ones that can end a sentence (e.g. "9 p.m. The hotel...").
+const ABBREVIATION = /\b(?:[a-z]|mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|no|fig|dept|inc|ltd|approx)\.$/i;
+const TERMINAL_ABBREVIATION = /(?:(?:a\.m|p\.m|u\.s|u\.k|u\.n)|\b(?:etc|inc|ltd))\.$/i;
+const PERIOD_CLOSER = /["'”’)]/;
 const MARK_BASE = 0xe000;
 const MARK_LIMIT = 0xf900;
 const PUA_RE = /[\uE000-\uF8FF]/g;
@@ -363,6 +367,46 @@ export function unpackMarkedSegment(piece: string, marks: readonly string[], car
   return { text: out, marks: segMarks };
 }
 
+/** A period needs whitespace lookahead, even when the stream stops just after a quote. */
+function sentenceEndAt(text: string, i: number) {
+  if (HARD.test(text[i])) return i;
+  if (text[i] !== '.' || i === 0 || /[.\\/\s]/.test(text[i - 1])) return -1;
+  let end = i;
+  while (end + 1 < text.length && PERIOD_CLOSER.test(text[end + 1])) end++;
+  if (end + 1 === text.length || !/\s/.test(text[end + 1])) return -1;
+  const before = text.slice(0, i + 1);
+  if (!ABBREVIATION.test(before)) return end;
+  if (!TERMINAL_ABBREVIATION.test(before)) return -1;
+  // Sentence-ending abbreviations (e.g. "9 p.m. The hotel...") split once the next word clearly starts a new sentence.
+  const rest = text.slice(end + 1).replace(/^\s+/, '');
+  if (!rest) return -1;
+  if (/^[\u4e00-\u9fff]/.test(rest)) return end;
+  const match = rest.match(/^([A-Z][a-z]+)([\s,;:!?'"”’)\u4e00-\u9fff])/);
+  return match ? end : -1;
+}
+
+/** Keep the other punctuation in a URL or path together with its periods. */
+function isAddressPunctuation(text: string, i: number) {
+  const ch = text[i];
+  if (!/[:?,!;]/.test(ch)) return false;
+  const next = text[i + 1];
+  if (next && /\s/.test(next)) return false;
+  const token = text.slice(0, i).match(/[^\s，。！？；]*$/u)![0];
+  // The slash after a scheme or drive letter may still be in the next delta.
+  if (ch === ':' && (!next || /[\\/]/.test(next)) && /\b(?:https?|ftps?|[a-z])$/i.test(token)) return true;
+  const hasSchemeOrPath = /\b(?:https?|ftps?):\/\/|\b[a-z]:[\\/]|^(?:\.{0,2}|~)\//i.test(token);
+  const isBareDomain = !hasSchemeOrPath && /\b[\w-]+\.[a-z]{2,}(?:[/?#:]|$)/i.test(token);
+  if (isBareDomain) {
+    // Only port (:8080) or query (?q=1) belong to a bare domain; never swallow sentence-ending ! , ; after a domain.
+    if (ch === ':') return !next || /\d/.test(next);
+    if (ch === '?') return !next || /[A-Za-z0-9_~%=-]/.test(next);
+    return false;
+  }
+  if (!hasSchemeOrPath) return false;
+  // Inside a URL with scheme/path, only protect punctuation when followed by URL continuation characters.
+  return next ? /[A-Za-z0-9_~%=/&+\-#]/.test(next) : (ch === ':' || ch === '?');
+}
+
 export class SentenceChunker {
   private buffer = '';
   private emitted = 0;
@@ -401,10 +445,9 @@ export class SentenceChunker {
     const activeMarks = this.cues || this.sawMark || hasMarkToken(b);
     for (let i = 0; i < b.length; i++) {
       const ch = b[i];
-      if (HARD.test(ch)) {
-        if (/[.]/.test(ch)) continue;
-        return i;
-      }
+      if (isAddressPunctuation(b, i)) continue;
+      const end = sentenceEndAt(b, i);
+      if (end >= 0) return end;
       if (SOFT.test(ch)) {
         const after = b.slice(i + 1);
         if (i > 0 && /\d/.test(b[i - 1])) {
@@ -432,7 +475,7 @@ export class SentenceChunker {
       const code = after.charCodeAt(j);
       if (isMarkToken(code)) return true;
       const ch = after[j];
-      if ((HARD.test(ch) && ch !== '.') || SOFT.test(ch)) return false;
+      if (!isAddressPunctuation(after, j) && (sentenceEndAt(after, j) >= 0 || SOFT.test(ch))) return false;
     }
     return false;
   }

@@ -67,7 +67,18 @@ interface ToolDef {
 }
 
 interface SegMark { seq: number; mark: string; at: number; emitted?: boolean }
-interface Segment { text: string; marks: SegMark[]; startMs: number; textOffset: number; announced: boolean; audioMs: number; done: boolean }
+interface Segment {
+  text: string;
+  separator: string;
+  marks: SegMark[];
+  startMs: number;
+  textOffset: number;
+  announced: boolean;
+  audioMs: number;
+  done: boolean;
+  lastChunkId?: string;
+  sentEndOffset?: number;
+}
 interface QueuedSegment { text: string; marks: SegMark[] }
 interface QueuedChunk { buf: Buffer; ms: number; seg: Segment; segOffsetMs: number }
 interface EmittedMark { seq: number; mark: string; at: number; offset: number; segStartMs: number; exactAudioMs: number; audioMs: number }
@@ -82,7 +93,6 @@ interface Run {
   markSeq: number;
   pendingMarks: string[];
   emittedMarks: EmittedMark[];
-  lastChunkId?: string;
   queuedMs: number;
   abort: AbortController;
   phase: 'thinking' | 'speaking' | 'draining' | 'done';
@@ -209,6 +219,10 @@ const META_NOTE = /[（(](?:未回应|无回应|被用户打断|语音中断|回
 function speakable(segment: string) {
   const t = segment.replace(META_NOTE, '');
   return /[\p{L}\p{N}]/u.test(t) ? t : '';
+}
+// The chunker cuts after an English period and its closing quotes only once it sees whitespace.
+function sentenceSpace(before: string, after: string) {
+  return /\.["'”’)]*$/.test(before) && after && !/^\s/.test(after) ? ' ' : '';
 }
 const codepoints = (s: string) => [...s].length;
 const shortId = () => randomUUID().replace(/-/g, '').slice(0, 16);
@@ -796,7 +810,7 @@ export class RealtimeSession {
     if (note) messages.push({ role: 'system', content: note });
     if (speechOnly && run.announceMode !== 'ask') messages.push({ role: 'system', content: '现在用一两句话口头回答刚才的问题，直接说结论。不要逐字念卡片或工具回执。' });
     const spokenBefore = speechOnly ? (run.cuesEnabled ? this.segmentsHistoryText(run) : run.spokenText) : '';
-    const spokenBeforePlain = speechOnly ? run.segments.map(s => s.text).join('') : '';
+    const spokenBeforePlain = speechOnly ? run.segments.map(s => s.separator + s.text).join('') : '';
     const segmentQueue: QueuedSegment[] = [];
     let llmDone = false;
     let wake: (() => void) | null = null;
@@ -849,22 +863,20 @@ export class RealtimeSession {
     const silentMarks: string[] = [];
 
     const pushPiece = (piece: string, shouldNotify: boolean) => {
-      if (!extractor) {
-        const t = speakable(piece);
-        if (t) { segmentQueue.push({ text: t, marks: [] }); emittedHistory += t; emittedPlain += t; if (shouldNotify) notify(); }
+      const stripped = piece.replace(META_NOTE, '');
+      const { text, marks } = extractor
+        ? unpackMarkedSegment(stripped, extractor.marks, carryMarks)
+        : { text: stripped, marks: [] };
+      if (!/[\p{L}\p{N}]/u.test(text)) {
+        for (const m of marks) carryMarks.push(m.mark);
         return;
       }
-      const strippedMeta = piece.replace(META_NOTE, '');
-      const unpacked = unpackMarkedSegment(strippedMeta, extractor.marks, carryMarks);
-      if (/[\p{L}\p{N}]/u.test(unpacked.text)) {
-        const assigned = nextSeqMarks(unpacked.marks);
-        segmentQueue.push({ text: unpacked.text, marks: assigned });
-        emittedHistory += this.formatMarkedText(unpacked.text, assigned);
-        emittedPlain += unpacked.text;
-        if (shouldNotify) notify();
-      } else {
-        for (const m of unpacked.marks) carryMarks.push(m.mark);
-      }
+      const assigned = nextSeqMarks(marks);
+      segmentQueue.push({ text, marks: assigned });
+      const separator = sentenceSpace(emittedPlain, text);
+      emittedHistory += separator + this.formatMarkedText(text, assigned);
+      emittedPlain += separator + text;
+      if (shouldNotify) notify();
     };
 
     const feedFrom = () => {
@@ -998,9 +1010,10 @@ export class RealtimeSession {
     }
     if (!run.abort.signal.aborted && (toolCalls.length || !needsCardSpeech)) {
       // Record the turn and hand out tool calls now, without waiting for speech synthesis.
+      const separator = sentenceSpace(spokenBeforePlain, plainHistoryText);
       run.historyIndex = toolCalls.length
         ? this.pushHistory({ role: 'assistant', content: needsCardSpeech ? null : historyText || null, tool_calls: toolCalls }, needsCardSpeech ? '' : plainHistoryText)
-        : this.pushHistory({ role: 'assistant', content: (spokenBefore + historyText) || '（无回应）' }, (spokenBeforePlain + plainHistoryText) || '（无回应）');
+        : this.pushHistory({ role: 'assistant', content: (spokenBefore + separator + historyText) || '（无回应）' }, (spokenBeforePlain + separator + plainHistoryText) || '（无回应）');
       if (toolCalls.length) {
         const voiceReply = this.dispatchTools(run, toolCalls);
         if (voiceReply) {
@@ -1055,7 +1068,7 @@ export class RealtimeSession {
   }
 
   private segmentsHistoryText(run: Run) {
-    return run.segments.map(s => this.formatMarkedText(s.text, s.marks)).join('');
+    return run.segments.map(s => s.separator + this.formatMarkedText(s.text, s.marks)).join('');
   }
 
   private emitMark(run: Run, m: SegMark, chunkId: string | undefined, segStartMs: number, exactAudioMs: number, offset: number) {
@@ -1165,7 +1178,7 @@ export class RealtimeSession {
 
   private async speakSegment(run: Run, item: QueuedSegment) {
     const { text, marks } = item;
-    const seg: Segment = { text, marks, startMs: run.queuedMs, textOffset: 0, announced: false, audioMs: 0, done: false };
+    const seg: Segment = { text, marks, separator: '', startMs: run.queuedMs, textOffset: 0, announced: false, audioMs: 0, done: false };
     run.segments.push(seg);
     const ttsProvider = this.cfg.tts.provider === 'local' ? 'local'
       : DEEPSEEK_VOICES.includes(this.speaker) ? 'deepseek'
@@ -1189,8 +1202,9 @@ export class RealtimeSession {
       if (!seg.announced) {
         seg.announced = true;
         seg.startMs = run.queuedMs;
-        seg.textOffset = run.spokenText.length;
-        run.spokenText += text;
+        seg.separator = sentenceSpace(run.spokenText, text);
+        seg.textOffset = run.spokenText.length + seg.separator.length;
+        run.spokenText += seg.separator + text;
         if (!run.audioStarted) {
           run.audioStarted = true;
           run.phase = 'speaking';
@@ -1212,6 +1226,7 @@ export class RealtimeSession {
       if (buf.length) leftover = Buffer.from(buf);
       this.schedulePump(run, 0);
     }
+    if (run.abort.signal.aborted || run.phase === 'done') return;
     if (leftover?.length) {
       const ms = leftover.length / bytesPerMs;
       run.queue.push({ buf: leftover, ms, seg, segOffsetMs: seg.audioMs });
@@ -1219,6 +1234,14 @@ export class RealtimeSession {
       run.queuedMs += ms;
     }
     seg.done = true;
+    // EOF can arrive after the last binary frame. Its context has already been consumed.
+    if (seg.lastChunkId && !run.queue.some(q => q.seg === seg)) {
+      seg.sentEndOffset = seg.textOffset + seg.text.length;
+      this.emit('output.transcript.checkpoint', {
+        run_id: run.id, turn_id: run.turnId, chunk_id: seg.lastChunkId,
+        char_offset: seg.sentEndOffset, audio_ms: seg.startMs + seg.audioMs,
+      });
+    }
     this.schedulePump(run, 0);
   }
 
@@ -1256,14 +1279,18 @@ export class RealtimeSession {
         run.queue.shift();
         const { buf, ms, seg, segOffsetMs } = next;
         const chunkId = `${run.id}_c${++run.chunkSeq}`;
-        run.lastChunkId = chunkId;
+        seg.lastChunkId = chunkId;
         run.chunks.set(chunkId, ms);
         // Emit cues before response.audio.context so clients pairing context + binary frame stay intact.
         if (run.cuesEnabled) {
           this.emitPriorUnemittedMarks(run, seg, chunkId);
           this.emitMarksForChunk(run, seg, segOffsetMs, ms, chunkId);
         }
-        this.emit('response.audio.context', { run_id: run.id, turn_id: run.turnId, chunk_id: chunkId, duration_ms: Math.round(ms) });
+        if (seg.done && !hasLaterSegChunk) seg.sentEndOffset = seg.textOffset + seg.text.length;
+        this.emit('response.audio.context', {
+          run_id: run.id, turn_id: run.turnId, chunk_id: chunkId, duration_ms: Math.round(ms),
+          ...(seg.sentEndOffset !== undefined && { char_offset: seg.sentEndOffset }),
+        });
         this.t.sendBinary(buf);
         run.sentMs += ms;
       }
@@ -1399,16 +1426,17 @@ export class RealtimeSession {
   /** Text the listener heard after `played` ms of this run's audio. */
   private heardText(run: Run, played: number) {
     let left = played;
-    let out = '';
+    let end = 0;
     for (const seg of run.segments) {
       const dur = this.segmentMs(seg);
       if (left <= 0 || !dur) break;
-      if (left >= dur) { out += seg.text; left -= dur; continue; }
+      if (left >= dur) { end = seg.textOffset + seg.text.length; left -= dur; continue; }
       const chars = [...seg.text];
-      out += chars.slice(0, Math.floor(chars.length * (left / dur))).join('');
+      const heard = chars.slice(0, Math.floor(chars.length * (left / dur))).join('');
+      if (heard) end = seg.textOffset + heard.length;
       break;
     }
-    return out;
+    return run.spokenText.slice(0, end);
   }
 
   /** Heard text reconstructed with only the marks (`seq <= keptSeq`) that remain on the client board. */
@@ -1422,7 +1450,7 @@ export class RealtimeSession {
       const kept = seg.marks.filter(m => m.emitted && m.seq <= keptSeq);
       if (left >= dur) {
         for (const m of kept) written.add(m.seq);
-        out += this.formatMarkedText(seg.text, kept);
+        out += seg.separator + this.formatMarkedText(seg.text, kept);
         left -= dur;
         continue;
       }
@@ -1430,6 +1458,7 @@ export class RealtimeSession {
       const cutSlice = chars.slice(0, Math.floor(chars.length * (left / dur))).join('');
       const clamped = kept.map(m => ({ ...m, at: Math.min(m.at, cutSlice.length) }));
       for (const m of clamped) written.add(m.seq);
+      if (cutSlice) out += seg.separator;
       out += this.formatMarkedText(cutSlice, clamped);
       break;
     }

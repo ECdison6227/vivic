@@ -5,6 +5,7 @@ import {
   createRealtimeVoiceAudioQueue, createStreamingPcmResampler, mulawToPcm,
   REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ,
 } from 'openclaw/plugin-sdk/realtime-voice-provider';
+import { readPanelBlocks } from './panel.js';
 import { VivicOutput } from './output.js';
 import { VivicTools } from './tools.js';
 
@@ -13,6 +14,16 @@ export const VOICE_URL_CONFLICT_MESSAGE = '语音密钥与语音服务地址配�
 const FRAME_BYTES = 640; // 20 ms of mono 16 kHz PCM16
 const connectionError = () => new Error('语音服务连接失败');
 const nonEmptyString = value => typeof value === 'string' && value.trim().length > 0;
+
+function panelFence({ title, icon, blocks: raw }) {
+  if (icon !== undefined && typeof icon !== 'string') return;
+  const { blocks } = readPanelBlocks(raw);
+  if (!blocks.length) return;
+  const clean = title.replace(/[\r\n\u2028\u2029]/g, '').replaceAll('"', '”').replaceAll('`', "'").trim();
+  const heading = [...clean].slice(0, 40).join('') || '卡片';
+  const fence = '```card panel title="' + heading + '"\n' + JSON.stringify({ title, icon, blocks }) + '\n```';
+  if (fence.length <= 8000) return fence;
+}
 
 const exhausted = '免费语音已用完。在电脑重跑安装填密钥，或去 vivic.edsionc.top 开通。';
 const invalid = '语音试用凭证已失效。在电脑重跑安装填密钥，或去 vivic.edsionc.top 开通。';
@@ -56,6 +67,17 @@ function transcript(request, role, owner, text, final) {
   }
 }
 
+function playedText(run, serviceCut) {
+  if (!run?.playedBytes) return '';
+  const text = run.finalTranscript ?? run.partialText ?? '';
+  let end = 0;
+  for (const cue of run.cues) {
+    if (cue.bytes <= run.playedBytes && cue.offset <= text.length) end = Math.max(end, cue.offset);
+  }
+  const prefix = text.slice(0, end);
+  return serviceCut !== undefined && prefix.startsWith(serviceCut) ? serviceCut : prefix;
+}
+
 export class VivicVoiceBridge {
   constructor(request, config, Socket = WebSocket) {
     this.request = request;
@@ -66,7 +88,13 @@ export class VivicVoiceBridge {
     this.input = createStreamingPcmResampler(this.format.sampleRateHz, 16_000);
     this.remainder = Buffer.alloc(0);
     this.pendingAudio = createRealtimeVoiceAudioQueue('reject-newest', () => this.finish(new Error('语音服务待发送音频过多')));
-    this.output = new VivicOutput(request, this.format, event => this.send(event));
+    this.cardIds = new Set();
+    this.pendingHistory = new Map();
+    this.readyRuns = new Set();
+    this.output = new VivicOutput(request, this.format, event => this.send(event), run => {
+      this.rememberSpeech(run);
+      this.flushHistory();
+    }, run => this.releasePlayedSpeech(run));
     this.tools = new VivicTools(request, event => this.send(event), () => this.output.start());
     this.supportsToolResultContinuation = true;
     // The voice service has no silent completion for a native delegation's commentary.
@@ -144,6 +172,59 @@ export class VivicVoiceBridge {
   }
 
   send(event) { this.write(JSON.stringify(event)); }
+
+  historyFor(runId) {
+    let pending = this.pendingHistory.get(runId);
+    if (!pending) {
+      pending = { fences: [] };
+      this.pendingHistory.set(runId, pending);
+    }
+    return pending;
+  }
+
+  rememberSpeech(run) {
+    // The SDK can retire a response before the service cut-off or last playback receipt.
+    const runId = run.runId ?? run.id;
+    if (!this.readyRuns.has(runId)) this.historyFor(runId).speech = run;
+  }
+
+  releasePlayedSpeech(run) {
+    if (run.finalTranscript !== undefined || run.serviceEnded) {
+      // The phone has confirmed the entire output, including for older services without sentence offsets.
+      this.releaseHistory(run.runId ?? run.id, run.finalTranscript ?? playedText(run));
+    }
+  }
+
+  releaseHistory(runId, text) {
+    if (!runId || this.readyRuns.has(runId)) return;
+    this.readyRuns.add(runId);
+    if (text) this.historyFor(runId).text = text;
+    this.flushHistory();
+  }
+
+  flushHistory({ closing = false, hostClosing = false } = {}) {
+    for (const [runId, pending] of this.pendingHistory) {
+      const ready = this.readyRuns.has(runId);
+      const stoppedAfterEnd = pending.speech?.serviceEnded && pending.speech.stopped;
+      if (!closing && !ready && !stoppedAfterEnd) continue;
+      const active = this.output.active;
+      if (!closing && active && (active.runId ?? active.id) !== runId) continue;
+      this.pendingHistory.delete(runId);
+      if (stoppedAfterEnd) this.readyRuns.add(runId);
+      const text = ready ? pending.text : playedText(pending.speech);
+      if (!text && !pending.fences.length) continue;
+      // A cancelled or late card has no live speech response to carry it. Give the
+      // cards a text-only response of their own after the previous owner finishes.
+      let responseId;
+      if (!active && !hostClosing) {
+        responseId = this.output.finished.has(runId) ? randomUUID() : runId;
+        this.request.onEvent?.({ direction: 'server', type: 'response.created', responseId });
+      }
+      if (text) this.request.onTranscript?.('assistant', text, true);
+      for (const fence of pending.fences) this.request.onTranscript?.('assistant', fence, true);
+      if (responseId) this.request.onResponseDone?.({ responseId, status: 'completed' });
+    }
+  }
 
   sendAudio(audio) {
     if (!audio.length || this.state === 'closed') return;
@@ -237,10 +318,16 @@ export class VivicVoiceBridge {
         break;
       case 'output.transcript.updated':
       case 'output.transcript.done': {
+        const final = action === 'output.transcript.done';
+        // Synthesis may finish while audio for the same text is still queued.
         const run = this.output.start(data);
-        if (run && !run.stopped && typeof data.text === 'string') {
-          transcript(this.request, 'assistant', run, data.text, action === 'output.transcript.done');
-          run.finalTranscript = action === 'output.transcript.done' ? data.text : undefined;
+        if (run && !run.stopped && !this.readyRuns.has(run.runId ?? run.id) && typeof data.text === 'string') {
+          if (final) {
+            run.finalTranscript = data.text;
+            if (run.playbackComplete) this.releasePlayedSpeech(run);
+          } else {
+            transcript(this.request, 'assistant', run, data.text, false);
+          }
         }
         break;
       }
@@ -250,11 +337,18 @@ export class VivicVoiceBridge {
       case 'response.audio.context':
         this.output.context(data);
         break;
+      case 'output.transcript.checkpoint':
+        this.output.checkpoint(data, this.pendingHistory.get(data.run_id)?.speech);
+        break;
+      case 'response.cue':
+        this.output.cue(data);
+        break;
       case 'response.audio.done':
         this.output.audioDone(data);
         break;
       case 'response.audio.stop':
         this.output.interrupt(data.run_id);
+        this.flushHistory();
         break;
       case 'response.card': {
         const card = data?.card;
@@ -265,15 +359,29 @@ export class VivicVoiceBridge {
           ...(nonEmptyString(data.run_id) && { responseId: data.run_id }),
           ...(nonEmptyString(data.card_id) && { itemId: data.card_id }),
         });
+        if (this.config.cards === false || !nonEmptyString(data.run_id) ||
+            !nonEmptyString(data.card_id) || this.cardIds.has(data.card_id)) break;
+        const fence = panelFence(card);
+        if (!fence) break;
+        this.cardIds.add(data.card_id);
+        const runId = data.run_id;
+        this.historyFor(runId).fences.push(fence);
+        this.flushHistory();
         break;
       }
       case 'response.interrupted':
       case 'response.ended': {
         const interrupted = action === 'response.interrupted';
         const run = this.output.active;
-        if (interrupted && run && (!data.run_id || !run.runId || data.run_id === run.runId) &&
-            typeof data.text === 'string' && data.text !== run.finalTranscript) {
-          this.request.onTranscript?.('assistant', data.text, true);
+        const runId = data.run_id ?? run?.runId ?? run?.id;
+        if (run && !run.runId && runId && !this.output.finished.has(runId)) this.output.start(data);
+        const ownsSpeech = run && (run.runId ?? run.id) === runId;
+        const speech = ownsSpeech ? run : this.pendingHistory.get(runId)?.speech;
+        // response.ended can be a service-side drain timeout before the client's last mark.
+        const completed = !interrupted && (!data.status || data.status === 'completed');
+        if (!completed || speech?.stopped || !speech?.audioDone || !speech.unplayed.length) {
+          const cut = interrupted && typeof data.text === 'string' ? data.text : undefined;
+          this.releaseHistory(runId, playedText(speech, cut));
         }
         this.output.end(data, interrupted);
         this.tools.endSpeech(data.run_id);
@@ -307,8 +415,13 @@ export class VivicVoiceBridge {
   handleBargeIn() {
     if (!this.isConnected()) return;
     this.output.interrupt();
+    // Acknowledge cancellation now. Its queued cards still wait for the service's
+    // final transcript/terminal event, or for hangup if the service sends neither.
     if (this.output.active) this.output.end({}, true);
-    else this.request.onEvent?.({ direction: 'server', type: 'response.cancelled' });
+    else {
+      this.request.onEvent?.({ direction: 'server', type: 'response.cancelled' });
+      this.flushHistory();
+    }
   }
 
   submitToolResult(callId, result, options) {
@@ -324,15 +437,19 @@ export class VivicVoiceBridge {
 
   triggerGreeting(instructions) { this.sendUserMessage(instructions ?? '请简短问候用户。'); }
 
-  close() { this.finish(); }
+  close() { this.finish(undefined, true); }
 
-  finish(error) {
+  finish(error, hostClosing = false) {
     if (this.state === 'closed') return;
     this.state = 'closed';
     clearTimeout(this.deadline);
     clearInterval(this.heartbeat);
     this.pendingAudio.clear();
     this.tools.close();
+    if (this.output.active) this.rememberSpeech(this.output.active);
+    this.flushHistory({ closing: true, hostClosing });
+    this.readyRuns.clear();
+    this.cardIds.clear();
     this.output.close();
     this.connection?.reject(error ?? new Error('语音服务会话已关闭'));
     this.socket?.terminate();

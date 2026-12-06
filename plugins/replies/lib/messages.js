@@ -2,8 +2,11 @@
 import { Lexer } from 'marked';
 import { cleanProse, containerEnd, inlineSpans, isJsonText, literalBlockEnd, safeTitle, summaryLead, summaryTitle, tableTitle } from './prose.js';
 
+import { bareEndpoint, bareRowUrls, endpoint, parseLinkUrl, readPanelBlocks } from './panel.js';
+export { isApiUrl } from './panel.js';
+
 const cardInfo = /^card\b/i;
-const cardHeader = /^card (summary|template|table|confirm) (title|label)="([^"\r\n]+)"$/;
+const cardHeader = /^card (summary|template|table|confirm|panel) (title|label)="([^"\r\n]+)"$/;
 const missingFence = '卡片缺少结束围栏';
 
 // Explicit Vivic card headers and closers are part of the wire protocol.
@@ -33,15 +36,6 @@ function linksInfo(line) {
 
 const fieldsOf = line => line.split('|').map(field => field.trim());
 
-function parseLinkUrl(url, allowRelative) {
-    try {
-        if (/^https?:\/\//i.test(url)) return new URL(url);
-        if (allowRelative && url.startsWith('/')) return new URL(url, 'https://example.invalid');
-        if (allowRelative && /^(?:api\.|localhost(?:[/:?#]|$)|(?:\d+\.){3}\d+\b|\[[\da-f:]+\]|[\w.-]+\.(?:local|lan|home\.arpa)\b|[\w-]+:\d+\b)/i.test(url))
-            return new URL('https://' + url);
-    } catch { /* Invalid link row. */ }
-}
-
 function linkUrl(line) {
     const fields = fieldsOf(line);
     const url = fields.at(-1);
@@ -49,54 +43,6 @@ function linkUrl(line) {
     return parseLinkUrl(url, false);
 }
 
-// URL normalizes alternate IPv4 spellings and compresses IPv6 before classification.
-function localHost(hostname) {
-    const host = hostname.toLowerCase().replace(/\.$/, '');
-    if (host.startsWith('[')) {
-        const ip = host.slice(1, -1);
-        const mapped = /^::ffff:([\da-f]+):([\da-f]+)$/.exec(ip);
-        if (mapped) {
-            const word = parseInt(mapped[1], 16);
-            return localHost(`${word >> 8}.${word & 255}.0.0`);
-        }
-        return ip === '::' || ip === '::1' || /^(?:f[cd][\da-f]{2}|fe[89ab][\da-f]):/.test(ip);
-    }
-    if (!host.includes('.') || /\.(?:localhost|local|lan|home\.arpa)$/.test(host)) return true;
-    if (!/^\d+\.\d+\.\d+\.\d+$/.test(host)) return false;
-    const [a, b] = host.split('.').map(Number);
-    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) ||
-        (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
-}
-
-const gatewayRoute = /^\/(?:tools\/invoke|sessions\/[^/]+\/(?:kill|history)|oauth\/(?:provider|mcp)\/callback|__openclaw__|hooks|mcp|healthz?|readyz?|startupz?|api\/(?:nodes\/watch|chat\/media|artifacts\/download)|\.well-known\/oauth-(?:authorization-server|protected-resource))(?:\/|$)/i;
-
-export function isApiUrl(url) {
-    if (!url) return false;
-    const path = url.pathname;
-    if (localHost(url.hostname) || gatewayRoute.test(path) || /^\/j(?:\/|$)/.test(path) ||
-        /\/j\/[\w-]{22}$/.test(path)) return true;
-    // Documentation and interactive authorization can live on a versioned API host.
-    if (/^\/(?:v\d+\/)?(?:docs?|documentation|guides?|reference)(?:\/|$)/i.test(path) ||
-        /\/(?:auth|authorize|authorise|consent|login)\/?$/i.test(path) ||
-        /^\/(?:v\d+\/)?(?:auth|oauth2?)(?:\/v\d+)?\/?$/i.test(path)) return false;
-    return /^api\./i.test(url.hostname) || /\/api(?:\/|$)/i.test(path) ||
-        /^\/(?:v\d+|(?:data|weather)\/v\d+)\/[^/]/i.test(path);
-}
-
-// Link rows may also refer to an endpoint by its root-relative path or API host.
-const bareRowUrls = /(?:https?:\/\/|(?<![^\s|`\[｜(（，「：、])\/|\bapi\.|(?<![\w.-])(?=(?:localhost\b|(?:\d+\.){3}\d+\b|\[[\da-f:]+\]|[\w.-]+\.(?:local|lan|home\.arpa)\b|[\w-]+:\d+\b)))(?:(?!https?:\/\/)[^\s<>"`|｜（），。！？；、])+/gi;
-const endpoint = address => isApiUrl(parseLinkUrl(address, true));
-function bareEndpoint(address) {
-    // An unmatched closing bracket terminates a parenthesized URL in prose.
-    // These bounds are for classification only. Removal always uses the enclosing field or line.
-    let depth = 0;
-    for (const match of address.matchAll(/[()]/g)) {
-        depth += match[0] === '(' ? 1 : -1;
-        if (depth < 0) return endpoint(address.slice(0, match.index)) ||
-            (!/^\)+$/.test(address.slice(match.index)) && endpoint(address));
-    }
-    return endpoint(address);
-}
 export function containsEndpoint(field) {
     return inlineSpans(field, bareRowUrls).some(({ start, end, url, labelEnd }) => {
         if (url && labelEnd === undefined)
@@ -159,6 +105,31 @@ function validTable(lines) {
         header.length > 0 && divider.length === header.length && divider.every(s => /^:?-+:?$/.test(s.trim()));
 }
 
+function readPanel(body) {
+    let card;
+    try { card = JSON.parse(body.trim()); }
+    catch { return; }
+    if (!Array.isArray(card?.blocks)) return { card };
+    const { display, blocks } = readPanelBlocks(card.blocks);
+    card.blocks = display;
+    if (body.length > 8000 || !blocks.length) return { card };
+    const normalized = JSON.stringify({ title: card.title, icon: card.icon, blocks });
+    return { card, body: normalized.length <= 8000 ? normalized : undefined };
+}
+
+// Only render display fields from a rejected panel. URLs, metadata and JSON syntax stay out of prose.
+function panelBlockText(block) {
+    const words = values => values.filter(v => typeof v === 'string' || typeof v === 'number').join(' ');
+    const array = value => Array.isArray(value) ? value : [];
+    return [
+        block?.title, block?.text, array(block?.runs).map(run => typeof run?.text === 'string' ? run.text : '').join(''),
+        block?.aside, block?.empty,
+        ...array(block?.items).map(item => words([item?.title, item?.label, item?.value, item?.unit, item?.suffix,
+            item?.day, item?.date, item?.tag, item?.note, ...array(item?.lines)])),
+        words(array(block?.columns)), ...array(block?.rows).map(row => words(array(row?.cells ?? row))),
+    ].filter(v => typeof v === 'string' && v.trim()).join('\n');
+}
+
 function cardMessage(info, type, title, body) {
     // A Markdown example in a summary can itself end with three backticks.
     let width = 3;
@@ -186,11 +157,14 @@ function readCard(info, lines, closed, inferred = false) {
             return closed ? { type: 'empty-links' } : { type: 'empty-links', issue: missingFence };
     }
     const body = lines.join('\n');
+    const panelHeader = /^card\s+panel\b/i.test(info);
+    const panel = panelHeader && readPanel(body);
     let issue;
     if (!closed) issue = missingFence;
     else if (!type || info.includes('`')) issue = '卡片类型或标题格式无效';
     else if (header && (!title || header[2] !== (type === 'template' ? 'label' : 'title'))) issue = '卡片缺少正确的 title 或 label';
     else if (!body.trim()) issue = '卡片正文为空';
+    else if (type === 'panel' && !panel?.body) issue = '面板正文或组件无效';
     else if (type === 'summary' ? nestedCard(lines) : lines.some(line => /^ {0,3}(`{3,}|~{3,})\s*card\b/i.test(line))) issue = '卡片中出现另一张卡片';
     else if (type === 'links' && !lines.every(line => linkUrl(line))) issue = '链接行需要网址或「标题 | 网址」';
     else if (type === 'confirm' && !validConfirm(lines)) issue = '核对行需要「项目 | 值」，合计只能放在末行';
@@ -205,11 +179,23 @@ function readCard(info, lines, closed, inferred = false) {
         }
         // An ambiguous bare header stays prose unless we removed an endpoint from its body.
         if (inferred && !filtered) return;
-        const readable = [title, lines.join('\n')].filter(Boolean).join('\n') || (linksHeader ? 'links' : info);
+        let name = title;
+        if (panelHeader) {
+            if (typeof panel?.card?.title === 'string') name = panel.card.title.trim() || title;
+            name ||= '卡片';
+            lines = Array.isArray(panel?.card?.blocks) ? panel.card.blocks.map(panelBlockText).filter(Boolean) : [];
+        }
+        const readable = [name, lines.join('\n')].filter(Boolean).join('\n') || (linksHeader ? 'links' : info);
         // After removing the outer fence, its literal contents must not open another fence.
         const text = readable.split('\n').map(line => bareInfo(line) ? '\\' + line :
             line.replace(/^( {0,3})(?=`{3,}|~{3,})/, '$1\\')).join('\n');
         return { type: 'text', text, issue };
+    }
+    if (type === 'panel') {
+        const original = typeof panel.card.title === 'string' ? panel.card.title : title;
+        const clean = original.replace(/[\r\n\u2028\u2029]/g, '').replaceAll('"', '”').replaceAll('`', "'").trim();
+        const name = [...clean].slice(0, 40).join('') || '卡片';
+        return cardMessage(`card panel title="${name}"`, type, name, panel.body);
     }
     const content = type === 'links' || type === 'confirm' ? lines.map(line => fieldsOf(line).join(' | ')).join('\n') : body;
     return cardMessage(info, type, title, content);

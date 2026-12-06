@@ -200,7 +200,7 @@
 | `url` | `wss://edsionc.top/duplex/v1/realtime` | 依次取 Talk、插件、网关环境变量 `VIVIC_VOICE_URL` 和默认地址。仅正式密钥连接本机回环时允许 `ws` |
 | `voice` | 无 | 语气偏好，例如「轻声」，写入角色提示 |
 | `speaker` | 无 | 默认合成音色标识，例如 `zh_female_vv_uranus_bigtts`。仅主人可通过网关配置修改。解析顺序为 `raw.speakerId ?? raw.speaker ?? defaults.speaker` |
-| `cards` | `false` | 是否在实时语音会话中启用推卡片。通话配置的布尔值优先于插件配置 |
+| `cards` | `true` | 是否在实时语音会话中启用推卡片。通话配置的布尔值优先于插件配置 |
 
 当低优先级的正式密钥替代高优先级的试用凭证时，插件从正式密钥所在层向下取首个显式地址（缺省使用官方入口），若目标地址无效或任一更高层显式地址与其规范化 URL 不一致，插件会在创建 WebSocket 前报错。
 
@@ -214,7 +214,7 @@
 
 收到 `input.speech.started` 时，插件重置用户的临时转写并通知宿主。用户附和后，同一轮音频可以继续播放。服务端通过 `response.audio.stop` 或 `response.interrupted` 确认打断，宿主也可通过 `handleBargeIn()` 主动打断。
 
-合法的 `response.card` 仅触发本次通话的 `onEvent` 诊断回调，只携带事件方向、类型，以及有值的 `responseId`（来自 `run_id`）和 `itemId`（来自 `card_id`）。`voice_changed` 同样只触发本地诊断，音色名 `data.name` 为非空字符串时记录在 `detail`。
+合法的 `response.card` 通过 `onTranscript('assistant', text, true)` 将 [panel 回答卡](../cards-protocol.md#一回答卡片对话里) 发给宿主，供手机实时显示并保存到聊天记录。同一通话按 `card_id` 去重。卡片按 `run_id` 暂存，在同轮口播定稿后按接收顺序写入。无口播时在轮次结束或中断时写卡。手机停止播报后，已收到的卡片可通过独立的纯文字响应写入。直接挂断时保存待写卡片，临时口播转写不进入历史。诊断事件仍只携带方向、类型，以及有值的 `responseId`（来自 `run_id`）和 `itemId`（来自 `card_id`）。围栏超过 8000 字符时只发诊断。`voice_changed` 只触发本地诊断，音色名 `data.name` 为非空字符串时记录在 `detail`。
 
 口头换声仅在当前连接生效。下一通电话重新使用主人的网关配置。若服务端对握手时的 `change_voice` 返回 `invalid_public_request`，插件继续握手，本次通话使用服务端默认音色。
 
@@ -238,7 +238,7 @@ openclaw migrate apply vivicloud --yes
 
 手机、大屏和插件共用 [cards-protocol.md](../cards-protocol.md)。
 
-- 第一节是对话里的回答卡：`summary`、`template`、`table`、`links`、`confirm`，以及安卓如何用终稿替换流式草稿。整理发生在 `plugins/replies`。
+- 第一节约定对话里的 `summary`、`template`、`table`、`links`、`confirm` 和语音通话的 `panel` 回答卡，以及安卓如何用终稿替换流式草稿。整理发生在 `plugins/replies`。
 - 第二节是首页和大屏上的固定面板：组件、来源、按钮、刷新、待办。写入发生在 `plugins/space`。`space-web/packages/contracts/src/` 是网页侧的同一套校验。
 
 改字段时三处一起改：卡片约定、`plugins/space/lib/tools.js` 与 `lib/blocks.js`、`space-web/packages/contracts`。
@@ -323,7 +323,7 @@ openclaw migrate apply vivicloud --yes
 | action | 作用 |
 | --- | --- |
 | `attach_session` | 进入会话。`delegation.type` 为 `none`、`server` 或 `client`。体验会话忽略委派和文件 |
-| `session.update` | 人设、指令、工具。`persona.name` 会同步更新换声提示词中的自称（不写死 `Vivic`）。过长指令会失败。`session.cards` 控制内置推卡工具 `show_card`。服务端初始为开启，省略则保留当前设置。OpenClaw 语音插件默认显式传 `false`，配置 `cards: true` 时传 `true`。句中 `[cue:...]` 板书标记默认自动剥离并推送；可选布尔值 `session.cues`（别名 `session.marks`）显式传 `true` 时额外在系统提示词注入标记写法并兼容 `{{...}}`，传 `false` 关闭标记提取，显式传参后 `session.updated` 回传 `cues` 与 `marks` |
+| `session.update` | 人设、指令、工具。`persona.name` 会同步更新换声提示词中的自称（不写死 `Vivic`）。过长指令会失败。`session.cards` 控制内置推卡工具 `show_card`。服务端初始为开启，省略则保留当前设置。OpenClaw 语音插件默认显式传 `true`，配置 `cards: false` 时传 `false` 关闭推卡。句中 `[cue:...]` 板书标记默认自动剥离并推送；可选布尔值 `session.cues`（别名 `session.marks`）显式传 `true` 时额外在系统提示词注入标记写法并兼容 `{{...}}`，传 `false` 关闭标记提取，显式传参后 `session.updated` 回传 `cues` 与 `marks` |
 | `change_voice` | `voice_name` 为合成音色标识，最长 128。插件在握手时使用网关配置的 `speaker` 设置音色 |
 | `media.mode` | `binary_protocol: "tagged-v1"` 时，二进制帧第一字节为 0 才当作音频。视频帧被丢掉 |
 | `media.configure` | 输出采样率只允许 48000、24000、16000 |
@@ -341,7 +341,11 @@ openclaw migrate apply vivicloud --yes
 
 二进制帧是 16 kHz、16 位、小端、单声道 PCM。默认下行 48 kHz PCM。
 
-服务发出的主要动作：`session_attached`、`session.updated`、`voice_changed`、`media.configured`、`media.output.configured`、`client_context.updated`、`input.speech.started`、`input.speech.stopped`、`input.transcript.updated`、`input.transcript.done`、`output.transcript.updated`、`output.transcript.done`、`response.audio.started`、`response.audio.context`、`response.audio.done`、`response.audio.stop`、`response.card`、`response.cue`、`response.cue.cut`、`response.interrupted`、`response.ended`、`response.function_call_arguments.done`、`response.done`、`session.delegation.*`、`session.files.attached`、`conversation.item.created`、`pong`、`error`。字段以 `session.ts` 里对应的 `emit` 为准。MOSS 原文里有、这里没列出的动作，服务会回 `unsupported_action`。
+服务发出的主要动作：`session_attached`、`session.updated`、`voice_changed`、`media.configured`、`media.output.configured`、`client_context.updated`、`input.speech.started`、`input.speech.stopped`、`input.transcript.updated`、`input.transcript.done`、`output.transcript.updated`、`output.transcript.checkpoint`、`output.transcript.done`、`response.audio.started`、`response.audio.context`、`response.audio.done`、`response.audio.stop`、`response.card`、`response.cue`、`response.cue.cut`、`response.interrupted`、`response.ended`、`response.function_call_arguments.done`、`response.done`、`session.delegation.*`、`session.files.attached`、`conversation.item.created`、`pong`、`error`。字段以 `session.ts` 里对应的 `emit` 为准。MOSS 原文里有、这里没列出的动作，服务会回 `unsupported_action`。
+
+本版语音插件按句保存普通口播，要求 `vivic-live` 支持 `response.audio.context.char_offset` 和 `output.transcript.checkpoint`。一句的最后一个音频块在 `response.audio.context` 的 `data.char_offset` 中给出该句在可见转写中的 UTF-16 结束偏移，可直接用作字符串切片的右边界。如果发出音频块后才得知该句合成结束，服务通过 `output.transcript.checkpoint` 补发同一 `run_id`、`turn_id`、`chunk_id` 的 `char_offset` 和累计 `audio_ms`。手机回执确认音频连续播至该块后，插件才能在挂断时保存对应前缀。
+
+发布时先升级默认线上和自建的语音服务。用本版插件验证两句普通口播，手机只确认播完首句就挂断，检查聊天历史恰好保留第一句。验证通过后再升级插件或发布一键安装包。
 
 `response.card` 的 `data` 含 `run_id`、`turn_id`、`card_id` 和 `card`。前两个编号与本轮语音一致，`card_id` 标识这张卡片。客户端可立即展示，无需发送 `response.create`。`card` 含最长 40 字的 `title`、可选图标名 `icon` 和 1 到 4 个 `blocks`，序列化后最多 6144 字节。组件字段沿用 Vivic Space 的 `cardBlockSchema`，支持 `text`、`sentence`、`stats`、`countdown`、`progress`、`stages`、`list`、`table`、`links`。客户端必须用纯文本渲染所有文字字段（`textContent`），图标按名称查表，链接只放行 `http`/`https`。
 

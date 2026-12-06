@@ -52,6 +52,67 @@ test('a trailing numeric separator waits for the next character or flush', () =>
   }
 });
 
+test('English sentence ends wait for whitespace past any closing quotes or parentheses', () => {
+  for (const closing of ['', '"', "'", '”', '’', ')', '”)']) {
+    for (const space of [' ', '\n', '\t']) {
+      const chunker = new SentenceChunker();
+      const first = 'The train leaves at nine.' + closing;
+      const last = 'The hotel is near the station.';
+      assert.deepEqual([...first].flatMap(ch => chunker.push(ch)), []);
+      assert.deepEqual(chunker.push(space), [first]);
+      assert.deepEqual(chunker.push(last), []);
+      assert.deepEqual(chunker.flush(), [last]);
+    }
+  }
+});
+
+test('sentence-ending abbreviations and bare domains before punctuation still split sentences', () => {
+  for (const [input, expected] of [
+    ['The train leaves at 9 p.m. The hotel is near the station.', ['The train leaves at 9 p.m.', 'The hotel is near the station.']],
+    ['The train leaves at 9 p.m. tonight.', ['The train leaves at 9 p.m. tonight.']],
+    ['先打开 vivic.edsionc.top!然后用手机扫码。', ['先打开 vivic.edsionc.top!', '然后用手机扫码。']],
+    ['Visit vivic.edsionc.top!Then scan.', ['Visit vivic.edsionc.top!', 'Then scan.']],
+    ['先打开 https://vivic.edsionc.top/install?lang=zh&v=1!然后扫码。', ['先打开 https://vivic.edsionc.top/install?lang=zh&v=1!', '然后扫码。']],
+  ] as const) {
+    for (const deltas of [[input], [...input]]) {
+      const chunker = new SentenceChunker();
+      const out = [...deltas.flatMap(d => chunker.push(d)), ...chunker.flush()];
+      assert.deepEqual(out, expected);
+    }
+  }
+});
+
+test('English periods inside numbers, addresses, paths, ellipses and abbreviations survive streaming', () => {
+  for (const phrase of [
+    '3.14 and v1.2 on 2026.11.10',
+    'https://vivic.edsionc.top/install and https://example.org:8080/file.pdf?q=1',
+    'edsionc.top and edsionc.top?q=1 and a@b.com',
+    '/opt/v1.2/setup.tar.gz and /opt/v1.2/. and C:\\notes\\day.one.txt',
+    'maybe... later.. today',
+    'Mr. Mrs. MS. Dr. Prof. Sr. Jr. St. vs. etc. No. Fig.',
+    'e.g. i.e. A.M. p.m. U.S. and J. K. Rowling',
+  ]) {
+    const first = 'Check ' + phrase + ' before leaving.';
+    const last = 'Then go home.';
+    const input = first + ' ' + last;
+    for (const deltas of [[input], [...input]]) {
+      const chunker = new SentenceChunker();
+      assert.deepEqual(deltas.flatMap(delta => chunker.push(delta)), [first]);
+      assert.deepEqual(chunker.flush(), [last]);
+    }
+  }
+});
+
+test('cue lookahead stops at a confirmed English sentence end and passes an abbreviation', () => {
+  const mark = '\uE000';
+  const chunker = new SentenceChunker(40, 40, true);
+  assert.deepEqual(chunker.push('Go, we finished.” ' + mark + 'Next.'), ['Go, we finished.”']);
+  assert.deepEqual(chunker.flush(), [mark + 'Next.']);
+  const abbreviated = new SentenceChunker(40, 40, true);
+  assert.deepEqual(abbreviated.push('Go, Dr. ' + mark + 'Smith is here. Now.'), ['Go,', 'Dr. ' + mark + 'Smith is here.']);
+  assert.deepEqual(abbreviated.flush(), ['Now.']);
+});
+
 test('default MarkExtractor extracts [cue:...] across 1-char deltas, normalizes fullwidth tokens and leaves non-cue text byte-for-byte intact', () => {
   const input = '[CUE:highlight：tri_AOB，seg_BD@2]你看线段AD，[cue:morph:tri_equal_from→tri_equal_to]再看三角形ABD。';
   const ext = new MarkExtractor();
