@@ -13,7 +13,8 @@ import { BlockList, isIP } from 'node:net';
 import { InstallTrials, type InstallLease } from './installTrial.ts';
 import { readFile } from 'node:fs/promises';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { isLoopbackUrl, list, loadConfig } from './config.ts';
+import { list, loadConfig } from './config.ts';
+import { probeLlmModel } from './providers/llm.ts';
 import { RealtimeSession } from './session.ts';
 import { Store, type Tenant } from './store.ts';
 import { Trials, TRIAL_SECONDS } from './trial.ts';
@@ -22,7 +23,7 @@ const cfg = loadConfig();
 const required: [string, string][] = [];
 if (cfg.asr.provider === 'volc') required.push(['VOLC ASR key', cfg.asr.apiKey]);
 if (cfg.tts.provider === 'volc') required.push(['VOLC TTS key', cfg.tts.apiKey]);
-if (!isLoopbackUrl(cfg.llm.baseUrl)) required.push(['LLM key', cfg.llm.apiKey]);
+if (!cfg.llm.allowKeyless) required.push(['LLM key', cfg.llm.apiKey]);
 for (const [name, value] of required) {
   if (!value) { console.error(`missing ${name}`); process.exit(1); }
 }
@@ -384,6 +385,15 @@ function attach(ws: WebSocket, tenant: Tenant, user: string | undefined, trial =
   return session;
 }
 
+if (cfg.llm.probeModels) {
+  try {
+    const model = await probeLlmModel(cfg.llm);
+    console.log(`[${cfg.llm.profile}] 已探测本地模型：${model} (${cfg.llm.baseUrl})`);
+  } catch (err) {
+    console.warn(`[${cfg.llm.profile}] 启动时探测 /v1/models 未成功（${(err as Error).message}），将在首次对话时重试`);
+  }
+}
+
 server.listen(cfg.port, cfg.host, () => {
-  console.log(`duplex-live listening on http://${cfg.host}:${cfg.port}  (asr=${cfg.asr.provider === 'volc' ? cfg.asr.resourceId : cfg.asr.provider}, tts=${cfg.tts.provider === 'volc' ? cfg.tts.resourceId : cfg.tts.provider}, llm=${cfg.llm.model}@${cfg.llm.baseUrl}, search=${cfg.search.provider})`);
+  console.log(`duplex-live listening on http://${cfg.host}:${cfg.port}  (profile=${cfg.llm.profile}, asr=${cfg.asr.provider === 'volc' ? cfg.asr.resourceId : cfg.asr.provider}, tts=${cfg.tts.provider === 'volc' ? cfg.tts.resourceId : cfg.tts.provider}, llm=${cfg.llm.model || '(auto)'}@${cfg.llm.baseUrl}, search=${cfg.search.provider})`);
 });

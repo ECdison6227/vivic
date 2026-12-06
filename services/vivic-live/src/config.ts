@@ -1,5 +1,70 @@
 /** Runtime configuration. Secrets come from the environment only and are never logged. */
+import { isIP } from 'node:net';
 import { DEFAULT_VOICE } from './tools/voice.ts';
+
+export type LlmProfile = 'deepseek' | 'openai-compatible' | 'sglang';
+export type LlmToolMode = 'native' | 'auto' | 'prompt' | 'off';
+export type LlmToolFallback = 'prompt' | 'off';
+
+export interface LlmProfileSpec {
+  profile: LlmProfile;
+  defaultBaseUrl: string;
+  defaultModel: string;
+  allowKeyless: boolean;
+  probeModels: boolean;
+  offline: boolean;
+  defaultExtraBody: Record<string, unknown>;
+  defaultRequestTimeoutMs?: number;
+  defaultFirstTokenTimeoutMs?: number;
+  defaultIdleTimeoutMs: number;
+  defaultToolMode: LlmToolMode;
+  defaultToolFallback: LlmToolFallback;
+}
+
+export const LLM_PROFILES: Record<LlmProfile, LlmProfileSpec> = {
+  deepseek: {
+    profile: 'deepseek',
+    defaultBaseUrl: 'https://api.deepseek.com',
+    defaultModel: 'deepseek-flash',
+    allowKeyless: false,
+    probeModels: false,
+    offline: false,
+    defaultExtraBody: { thinking: { type: 'disabled' } },
+    defaultRequestTimeoutMs: undefined,
+    defaultFirstTokenTimeoutMs: undefined,
+    defaultIdleTimeoutMs: 20_000,
+    defaultToolMode: 'native',
+    defaultToolFallback: 'prompt',
+  },
+  'openai-compatible': {
+    profile: 'openai-compatible',
+    defaultBaseUrl: 'http://127.0.0.1:8000/v1',
+    defaultModel: '',
+    allowKeyless: false,
+    probeModels: false,
+    offline: false,
+    defaultExtraBody: {},
+    defaultRequestTimeoutMs: undefined,
+    defaultFirstTokenTimeoutMs: undefined,
+    defaultIdleTimeoutMs: 20_000,
+    defaultToolMode: 'native',
+    defaultToolFallback: 'prompt',
+  },
+  sglang: {
+    profile: 'sglang',
+    defaultBaseUrl: 'http://127.0.0.1:30000/v1',
+    defaultModel: '',
+    allowKeyless: true,
+    probeModels: true,
+    offline: true,
+    defaultExtraBody: {},
+    defaultRequestTimeoutMs: 60_000,
+    defaultFirstTokenTimeoutMs: 15_000,
+    defaultIdleTimeoutMs: 20_000,
+    defaultToolMode: 'auto',
+    defaultToolFallback: 'prompt',
+  },
+};
 
 export interface Config {
   port: number;
@@ -29,23 +94,81 @@ export interface Config {
   /** DeepSeek tool APIs (ASR / TTS / Search / Fetch); empty key = unavailable. */
   deepseek: { apiKey: string; baseUrl: string };
   llm: {
+    profile: LlmProfile;
     apiKey: string;
+    allowKeyless: boolean;
+    probeModels: boolean;
+    offline: boolean;
     baseUrl: string;
     model: string;
     /** Extra JSON merged into every chat request, e.g. {"thinking":{"type":"disabled"}}. */
     extraBody: Record<string, unknown>;
+    /** Overall request timeout in ms; undefined disables it. */
+    requestTimeoutMs?: number;
+    /** Time-to-first-token timeout in ms; undefined disables it. */
+    firstTokenTimeoutMs?: number;
+    /** Idle timeout between stream reads in ms (default 20000). */
+    idleTimeoutMs?: number;
+    /** Tool calling mode: native, auto (try native once then degrade), prompt, or off. */
+    toolMode: LlmToolMode;
+    /** Target mode when toolMode='auto' degrades after a native tool failure. */
+    toolFallback: LlmToolFallback;
   };
   usageLog: string;
-  /** Web search for the realtime model and the background agent. */
-  search: { provider: 'deepseek' | 'bing' | 'bocha' | 'tavily'; key?: string };
+  /** Web search for the realtime model and the background agent ('off' in air-gapped local mode). */
+  search: { provider: 'deepseek' | 'bing' | 'bocha' | 'tavily' | 'off'; key?: string };
   /** Directory for the SQLite database and stored files. */
   dataDir: string;
   /** Debug only: append conversation events (with text) to this file. Off unless LIVE_TRANSCRIPT_LOG is set. */
   transcriptLog?: string;
 }
 
-function pickSearch(env: NodeJS.ProcessEnv, dsKey: string): Config['search'] {
-  const want = env.LIVE_SEARCH_PROVIDER;
+function parseProfile(raw: string | undefined, inferredDeepSeek: boolean): LlmProfile {
+  const v = raw?.trim().toLowerCase();
+  if (!v) return inferredDeepSeek ? 'deepseek' : 'openai-compatible';
+  if (v === 'deepseek' || v === 'openai-compatible' || v === 'sglang') return v;
+  throw new Error(`LIVE_LLM_PROFILE 只能是 deepseek、openai-compatible 或 sglang（当前值：${raw}）`);
+}
+
+function parseToolMode(raw: string | undefined, fallback: LlmToolMode): LlmToolMode {
+  const v = raw?.trim().toLowerCase();
+  if (!v) return fallback;
+  if (v === 'none') return 'off';
+  if (v === 'native' || v === 'auto' || v === 'prompt' || v === 'off') return v;
+  throw new Error(`LIVE_LLM_TOOL_MODE 只能是 native、auto、prompt 或 off（当前值：${raw}）`);
+}
+
+function parseToolFallback(raw: string | undefined, fallback: LlmToolFallback): LlmToolFallback {
+  const v = raw?.trim().toLowerCase();
+  if (!v) return fallback;
+  if (v === 'none') return 'off';
+  if (v === 'prompt' || v === 'off') return v;
+  throw new Error(`LIVE_LLM_TOOL_FALLBACK 只能是 prompt 或 off（当前值：${raw}）`);
+}
+
+function optionalMs(raw: string | undefined, fallback: number | undefined, name: string): number | undefined {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) throw new Error(`${name} 必须是非负毫秒数`);
+  return n === 0 ? undefined : Math.round(n);
+}
+
+function pickSpeechProvider(raw: string | undefined, profile: LlmProfile, name: string): 'volc' | 'deepseek' | 'local' {
+  const v = raw?.trim().toLowerCase();
+  if (profile === 'sglang') {
+    if (!v || v === 'local') return 'local';
+    throw new Error(`sglang 档案为离线本地模式，${name} 只能设为 local（当前值：${raw}）`);
+  }
+  return v === 'deepseek' ? 'deepseek' : v === 'local' ? 'local' : 'volc';
+}
+
+function pickSearch(env: NodeJS.ProcessEnv, dsKey: string, profile: LlmProfile): Config['search'] {
+  const want = env.LIVE_SEARCH_PROVIDER?.trim().toLowerCase();
+  if (profile === 'sglang') {
+    if (!want || want === 'off' || want === 'none') return { provider: 'off' };
+    throw new Error(`sglang 档案为离线本地模式，不支持启用外网搜索 LIVE_SEARCH_PROVIDER=${env.LIVE_SEARCH_PROVIDER}`);
+  }
+  if (want === 'off' || want === 'none') return { provider: 'off' };
   if ((want === 'bocha' || (!want && !dsKey)) && env.BOCHA_API_KEY) return { provider: 'bocha', key: env.BOCHA_API_KEY };
   if ((want === 'tavily' || (!want && !dsKey)) && env.TAVILY_API_KEY) return { provider: 'tavily', key: env.TAVILY_API_KEY };
   if (want !== 'bing' && dsKey) return { provider: 'deepseek', key: dsKey };
@@ -61,25 +184,87 @@ export function isLoopbackUrl(urlStr: string): boolean {
   return ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(hostname);
 }
 
+/** True for loopback, RFC1918/CGNAT/ULA/link-local/RFC5737 LAN & test IPs, single-label Docker hosts, or .local/.lan/.internal/.test names. */
+export function isLocalOrPrivateUrl(urlStr: string): boolean {
+  const parsed = URL.parse(urlStr);
+  if (!parsed || !['http:', 'https:', 'ws:', 'wss:'].includes(parsed.protocol)) return false;
+  if (isLoopbackUrl(urlStr)) return true;
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host) return false;
+  const kind = isIP(host);
+  if (kind === 4) {
+    const [a, b, c] = host.split('.').map(Number);
+    return a === 10 || a === 127
+      || (a === 100 && b >= 64 && b <= 127)
+      || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168)
+      || (a === 192 && b === 0 && c === 2)
+      || (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100)))
+      || (a === 203 && b === 0 && c === 113);
+  }
+  if (kind === 6) {
+    return host === '::1' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:') || host.startsWith('2001:db8:')
+      || host.startsWith('::ffff:127.') || host.startsWith('::ffff:10.') || host.startsWith('::ffff:192.168.')
+      || /^::ffff:172\.(1[6-9]|2\d|3[01])\./.test(host);
+  }
+  if (!host.includes('.')) return true;
+  return /\.(?:local|lan|internal|home\.arpa|localhost|test)$/.test(host);
+}
+
+function parseBool(raw: string | undefined, fallback: boolean): boolean {
+  const v = raw?.trim().toLowerCase();
+  if (!v) return fallback;
+  if (v === '1' || v === 'true' || v === 'yes') return true;
+  if (v === '0' || v === 'false' || v === 'no') return false;
+  return fallback;
+}
+
 function json(value: string | undefined, fallback: Record<string, unknown>) {
   if (!value) return fallback;
   try { return JSON.parse(value) as Record<string, unknown>; } catch { throw new Error('LIVE_LLM_EXTRA_BODY must be JSON'); }
 }
 
 export function loadConfig(env = process.env): Config {
-  const volcKey = env.VOLC_API_KEY || env.VOLC_TTS_API_KEY || '';
-  const llmBase = (env.LIVE_LLM_BASE_URL || env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').replace(/\/+$/, '');
-  const isDeepSeek = /deepseek/i.test(llmBase);
-  const dsKey = env.DEEPSEEK_API_KEY || (isDeepSeek ? env.LIVE_LLM_API_KEY || '' : '');
-  const ttsProvider = env.LIVE_TTS_PROVIDER === 'deepseek' ? 'deepseek' : env.LIVE_TTS_PROVIDER === 'local' ? 'local' : 'volc';
+  const rawBase = (env.LIVE_LLM_BASE_URL || env.DEEPSEEK_BASE_URL || LLM_PROFILES.deepseek.defaultBaseUrl).replace(/\/+$/, '');
+  const profile = parseProfile(env.LIVE_LLM_PROFILE, /deepseek/i.test(rawBase));
+  const spec = LLM_PROFILES[profile];
+  const isSglang = profile === 'sglang';
+  const isDeepSeek = profile === 'deepseek';
+  const llmBase = (isSglang
+    ? (env.LIVE_LLM_BASE_URL || spec.defaultBaseUrl)
+    : isDeepSeek
+      ? rawBase
+      : (env.LIVE_LLM_BASE_URL || env.DEEPSEEK_BASE_URL || spec.defaultBaseUrl)
+  ).replace(/\/+$/, '');
+  const localAsrUrl = env.LOCAL_ASR_URL || 'ws://127.0.0.1:6006';
+  const localTtsUrl = env.LOCAL_TTS_URL || 'http://127.0.0.1:6007';
+
+  if (spec.offline) {
+    for (const [label, target] of [
+      ['LIVE_LLM_BASE_URL', llmBase],
+      ['LOCAL_ASR_URL', localAsrUrl],
+      ['LOCAL_TTS_URL', localTtsUrl],
+    ] as const) {
+      if (!isLocalOrPrivateUrl(target)) {
+        throw new Error(`sglang 档案为离线本地模式，不允许配置外网或非法地址（${label}=${target}）`);
+      }
+    }
+  }
+
+  const volcKey = spec.offline ? '' : (env.VOLC_API_KEY || env.VOLC_TTS_API_KEY || '');
+  const dsKey = spec.offline ? '' : (env.DEEPSEEK_API_KEY || (isDeepSeek ? env.LIVE_LLM_API_KEY || '' : ''));
+  const asrProvider = pickSpeechProvider(env.LIVE_ASR_PROVIDER, profile, 'LIVE_ASR_PROVIDER');
+  const ttsProvider = pickSpeechProvider(env.LIVE_TTS_PROVIDER, profile, 'LIVE_TTS_PROVIDER');
+
   return {
     port: Number(env.PORT || 18790),
     host: env.HOST || '127.0.0.1',
     apiKeys: list(env.LIVE_API_KEYS),
     asr: {
-      provider: env.LIVE_ASR_PROVIDER === 'deepseek' ? 'deepseek' : env.LIVE_ASR_PROVIDER === 'local' ? 'local' : 'volc',
-      localUrl: env.LOCAL_ASR_URL || 'ws://127.0.0.1:6006',
-      apiKey: env.VOLC_ASR_API_KEY || volcKey,
+      provider: asrProvider,
+      localUrl: localAsrUrl,
+      apiKey: spec.offline ? '' : (env.VOLC_ASR_API_KEY || volcKey),
       // volc.seedasr.sauc.duration = 豆包流式语音识别 2.0 (1 元/小时); volc.bigasr.sauc.duration = 上一代 (4.5 元/小时)
       resourceId: env.VOLC_ASR_RESOURCE_ID || 'volc.seedasr.sauc.duration',
       url: env.VOLC_ASR_URL || 'wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async',
@@ -87,22 +272,31 @@ export function loadConfig(env = process.env): Config {
     },
     tts: {
       provider: ttsProvider,
-      localUrl: env.LOCAL_TTS_URL || 'http://127.0.0.1:6007',
-      apiKey: env.VOLC_TTS_API_KEY || volcKey,
+      localUrl: localTtsUrl,
+      apiKey: spec.offline ? '' : (env.VOLC_TTS_API_KEY || volcKey),
       resourceId: env.VOLC_TTS_RESOURCE_ID || 'seed-tts-2.0',
       url: env.VOLC_TTS_URL || 'https://openspeech.bytedance.com/api/v3/tts/unidirectional/sse',
       defaultSpeaker: env.LIVE_TTS_SPEAKER || (ttsProvider === 'deepseek' ? 'stella' : ttsProvider === 'local' ? '0' : DEFAULT_VOICE.id),
     },
-    deepseek: { apiKey: dsKey, baseUrl: (env.DEEPSEEK_TOOLS_BASE_URL || 'https://api.deepseek.com').replace(/\/+$/, '') },
+    deepseek: { apiKey: dsKey, baseUrl: spec.offline ? '' : (env.DEEPSEEK_TOOLS_BASE_URL || 'https://api.deepseek.com').replace(/\/+$/, '') },
     llm: {
-      apiKey: env.LIVE_LLM_API_KEY || env.DEEPSEEK_API_KEY || '',
+      profile,
+      apiKey: isSglang ? (env.LIVE_LLM_API_KEY || '') : (env.LIVE_LLM_API_KEY || env.DEEPSEEK_API_KEY || ''),
+      allowKeyless: spec.allowKeyless || isLoopbackUrl(llmBase),
+      probeModels: parseBool(env.LIVE_LLM_PROBE_MODEL, spec.probeModels),
+      offline: spec.offline,
       baseUrl: llmBase,
-      model: env.LIVE_LLM_MODEL || (isDeepSeek ? 'deepseek-flash' : env.DEEPSEEK_MODEL || ''),
-      extraBody: json(env.LIVE_LLM_EXTRA_BODY, isDeepSeek ? { thinking: { type: 'disabled' } } : {}),
+      model: env.LIVE_LLM_MODEL || (isSglang ? spec.defaultModel : isDeepSeek ? spec.defaultModel : env.DEEPSEEK_MODEL || spec.defaultModel),
+      extraBody: json(env.LIVE_LLM_EXTRA_BODY, { ...spec.defaultExtraBody }),
+      requestTimeoutMs: optionalMs(env.LIVE_LLM_REQUEST_TIMEOUT_MS, spec.defaultRequestTimeoutMs, 'LIVE_LLM_REQUEST_TIMEOUT_MS'),
+      firstTokenTimeoutMs: optionalMs(env.LIVE_LLM_FIRST_TOKEN_TIMEOUT_MS, spec.defaultFirstTokenTimeoutMs, 'LIVE_LLM_FIRST_TOKEN_TIMEOUT_MS'),
+      idleTimeoutMs: optionalMs(env.LIVE_LLM_IDLE_TIMEOUT_MS, spec.defaultIdleTimeoutMs, 'LIVE_LLM_IDLE_TIMEOUT_MS'),
+      toolMode: parseToolMode(env.LIVE_LLM_TOOL_MODE, spec.defaultToolMode),
+      toolFallback: parseToolFallback(env.LIVE_LLM_TOOL_FALLBACK, spec.defaultToolFallback),
     },
     usageLog: env.LIVE_USAGE_LOG || 'logs/usage.jsonl',
-    // DeepSeek Search (5 元/千次) when a DeepSeek key exists; LIVE_SEARCH_PROVIDER overrides.
-    search: pickSearch(env, dsKey),
+    // DeepSeek Search (5 元/千次) when a DeepSeek key exists; LIVE_SEARCH_PROVIDER overrides. Off under sglang.
+    search: pickSearch(env, dsKey, profile),
     dataDir: env.LIVE_DATA_DIR || 'data',
     transcriptLog: env.LIVE_TRANSCRIPT_LOG || undefined,
   };

@@ -2,7 +2,7 @@
 
 Vivic 是挂在 OpenClaw 上的一套插件和网页：人在手机上跟助手说话、看卡片，电视或大屏浏览器上看首页，电脑上跑网关，助手还能在一台专用的虚拟安卓平板里替用户点应用。模型用用户自己订阅或配好的服务（安装向导第 4 步的菜单：ChatGPT 会员、Kimi 会员、DeepSeek、Grok 会员，或「其他」打开 OpenClaw 完整列表），语音走单独的 Vivic Live。OpenClaw 本体不在这个仓库里，这里的代码都不改它的核心。
 
-读者按下面顺序看就行：这份指南 → [产品现状](PRD.md) → [接口](interfaces.md) → [换皮和配置](customize.md)。已有协议不要在这里重写：[安装](../install.md)、[手机协议](../phone-protocol.md)、[卡片约定](../cards-protocol.md)。
+读者按下面顺序看就行：这份指南 → [产品现状](PRD.md) → [接口](interfaces.md) → [换皮和配置](customize.md) → [本地推理与断网部署](local-inference.md)。已有协议不要在这里重写：[安装](../install.md)、[手机协议](../phone-protocol.md)、[卡片约定](../cards-protocol.md)。
 
 ## 开发环境
 

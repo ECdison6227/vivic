@@ -33,11 +33,14 @@
 | `LIVE_TARGET_API_KEY` | 逐项恢复文件或记忆时指定的目标环境密钥 | 取 `LIVE_API_KEYS` 中唯一的密钥 |
 | `LIVE_ROLLBACK_API_KEY` | 回退目标，必须与 `LIVE_API_KEYS` 中仅保留的原密钥一致 | 取 `LIVE_API_KEYS` 中唯一的密钥 |
 | `VOLC_API_KEY`（或分开的 `VOLC_ASR_API_KEY`、`VOLC_TTS_API_KEY`） | 火山引擎语音识别和合成 | — |
-| `LIVE_LLM_BASE_URL`、`LIVE_LLM_API_KEY`、`LIVE_LLM_MODEL` | 对话模型 | DeepSeek、`deepseek-flash` |
+| `LIVE_LLM_PROFILE` | 对话模型后端档案：`deepseek`、`openai-compatible`、`sglang`（设为 `sglang` 时默认连本机 `:30000/v1`、允许无密钥、自动探测 `/v1/models`、锁定本地语音并禁用外网搜索，详见 [本地推理指南](../../docs/dev/local-inference.md)） | 按地址自动推断 |
+| `LIVE_LLM_BASE_URL`、`LIVE_LLM_API_KEY`、`LIVE_LLM_MODEL` | 对话模型地址、密钥与模型名 | DeepSeek、`deepseek-flash`（`sglang` 档案默认 `http://127.0.0.1:30000/v1`、无密钥、自动探测模型名） |
+| `LIVE_LLM_FIRST_TOKEN_TIMEOUT_MS`、`LIVE_LLM_REQUEST_TIMEOUT_MS`、`LIVE_LLM_IDLE_TIMEOUT_MS` | 首字响应超时、单次请求总超时、流式分片空闲超时（毫秒，`0` 关闭） | `sglang` 默认 `15000`、`60000`、`20000`；其余默认不限、不限、`20000` |
+| `LIVE_LLM_TOOL_MODE`、`LIVE_LLM_TOOL_FALLBACK` | 工具调用策略（`native`、`auto`、`prompt`、`off`）及 `auto` 失败后的降级目标（`prompt`、`off`） | `sglang` 默认 `auto` + `prompt`；其余默认 `native` |
 | `DEEPSEEK_API_KEY` | DeepSeek 的搜索、识别、合成工具 | — |
 | `LIVE_ASR_PROVIDER`、`LIVE_TTS_PROVIDER` | `volc`、`deepseek` 或 `local` | `volc` |
 | `LIVE_TTS_SPEAKER` | 音色 | `zh_female_vv_uranus_bigtts` |
-| `LIVE_SEARCH_PROVIDER` | `deepseek`、`bing`、`bocha`、`tavily` | 有 DeepSeek 密钥时用 DeepSeek |
+| `LIVE_SEARCH_PROVIDER` | `deepseek`、`bing`、`bocha`、`tavily`、`off` | 有 DeepSeek 密钥时用 DeepSeek（`sglang` 档案固定 `off`） |
 | `LIVE_MAX_SESSIONS`、`LIVE_MAX_SESSIONS_PER_KEY` | 同时通话上限（总数、每把密钥） | `10`、`5` |
 | `LIVE_ALLOWED_ORIGINS` | 允许直连的网页来源 | 空 |
 | `TRIAL_SECONDS`、`TRIAL_SITE_MINUTES`、`TRIAL_MAX_CONCURRENT`、`TRIAL_PER_PERSON`、`TRIAL_ORIGINS` | 官网体验：单次时长、全站每天总分钟、同时体验人数、每人次数（0 不限）、允许的网页 | `180`、`300`、`4`、`0`、官网三个域名 |

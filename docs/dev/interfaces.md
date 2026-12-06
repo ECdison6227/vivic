@@ -372,14 +372,20 @@ openclaw migrate apply vivicloud --yes
 | `VOLC_TTS_URL` | `https://openspeech.bytedance.com/api/v3/tts/unidirectional/sse` | 火山合成地址 |
 | `LIVE_TTS_SPEAKER` | 火山默认 `zh_female_vv_uranus_bigtts`；DeepSeek 默认 `stella`；本机默认 `0` | 默认音色 |
 | `LOCAL_TTS_URL` | `http://127.0.0.1:6007` | 本机合成 |
-| `LIVE_LLM_BASE_URL` | 否则 `DEEPSEEK_BASE_URL`，再否则 `https://api.deepseek.com` | 对话接口，要兼容 OpenAI 的写法 |
-| `LIVE_LLM_API_KEY` | 否则 `DEEPSEEK_API_KEY` | 对话密钥。本机 http 的 llama.cpp 可以不设 |
-| `LIVE_LLM_MODEL` | 基址像 DeepSeek 时为 `deepseek-flash`，否则用 `DEEPSEEK_MODEL` | 模型名 |
-| `LIVE_LLM_EXTRA_BODY` | DeepSeek 时为 `{"thinking":{"type":"disabled"}}`，否则 `{}` | 合并进每次对话请求的 JSON |
+| `LIVE_LLM_PROFILE` | 基址像 DeepSeek 时为 `deepseek`，否则为 `openai-compatible` | 推理后端档案：`deepseek`、`openai-compatible` 或 `sglang`（详见 [local-inference.md](local-inference.md)） |
+| `LIVE_LLM_BASE_URL` | `sglang` 为 `http://127.0.0.1:30000/v1`，否则 `DEEPSEEK_BASE_URL`，再否则 `https://api.deepseek.com` | 对话接口，要兼容 OpenAI 的写法 |
+| `LIVE_LLM_API_KEY` | `sglang` 默认空，否则 `DEEPSEEK_API_KEY` | 对话密钥。`sglang` 档案及本机回环地址可以不设 |
+| `LIVE_LLM_MODEL` | `deepseek` 为 `deepseek-flash`；`sglang` 留空时启动探测 `/v1/models`；其余用 `DEEPSEEK_MODEL` | 模型名 |
+| `LIVE_LLM_EXTRA_BODY` | `deepseek` 为 `{"thinking":{"type":"disabled"}}`，否则 `{}` | 合并进每次对话请求的 JSON |
+| `LIVE_LLM_FIRST_TOKEN_TIMEOUT_MS` | `sglang` 为 `15000`，其余不设 | 首字响应超时（毫秒，`0` 关闭） |
+| `LIVE_LLM_REQUEST_TIMEOUT_MS` | `sglang` 为 `60000`，其余不设 | 单次请求总超时（毫秒，`0` 关闭） |
+| `LIVE_LLM_IDLE_TIMEOUT_MS` | `20000` | 流式读取空闲超时（毫秒，`0` 关闭） |
+| `LIVE_LLM_TOOL_MODE` | `sglang` 为 `auto`，其余 `native` | `native`、`auto`（失败一次自动降级并记日志）、`prompt`（提示词约束 `<tool_call>`）或 `off` |
+| `LIVE_LLM_TOOL_FALLBACK` | `prompt` | `LIVE_LLM_TOOL_MODE=auto` 降级时的目标模式：`prompt` 或 `off` |
 | `DEEPSEEK_API_KEY` | 空 | 同时用于对话（在上面没设时）和 DeepSeek 的识别、合成、搜索 |
 | `DEEPSEEK_TOOLS_BASE_URL` | `https://api.deepseek.com` | DeepSeek 工具接口 |
 | `DEEPSEEK_BASE_URL`、`DEEPSEEK_MODEL` | 空 | 上面两个 LLM 变量的后备 |
-| `LIVE_SEARCH_PROVIDER` | 有 DeepSeek 密钥时用 deepseek，否则看博查、Tavily，最后是 bing | `deepseek`、`bing`、`bocha`、`tavily` |
+| `LIVE_SEARCH_PROVIDER` | `sglang` 固定为 `off`；其余有 DeepSeek 密钥时用 deepseek，否则看博查、Tavily，最后是 bing | `deepseek`、`bing`、`bocha`、`tavily`、`off` |
 | `BOCHA_API_KEY`、`TAVILY_API_KEY` | 空 | 对应搜索 |
 | `LIVE_USAGE_LOG` | `logs/usage.jsonl` | 用量日志 |
 | `LIVE_DATA_DIR` | `data` | SQLite 和上传文件 |

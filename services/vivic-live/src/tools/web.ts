@@ -79,9 +79,10 @@ async function deepseek(query: string, key: string, signal?: AbortSignal): Promi
   }));
 }
 
-export interface SearchConfig { provider: 'deepseek' | 'bing' | 'bocha' | 'tavily'; key?: string }
+export interface SearchConfig { provider: 'deepseek' | 'bing' | 'bocha' | 'tavily' | 'off'; key?: string }
 
 export async function webSearch(cfg: SearchConfig, query: string, signal?: AbortSignal) {
+  if (cfg.provider === 'off') return [];
   const q = query.trim().slice(0, 200);
   if (!q) return [];
   if (cfg.provider === 'deepseek' && cfg.key) return deepseek(q, cfg.key, signal);
