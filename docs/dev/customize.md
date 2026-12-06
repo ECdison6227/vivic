@@ -74,7 +74,7 @@ OpenClaw 2026.11.10 把 `imageModel` 和 `pdfModel` 放在 `agents.defaults`，�
 | 服务端默认音色编号 | 环境变量 `LIVE_TTS_SPEAKER`。不设时：火山 `multi_female_vv_v3_uranus_bigtts`，DeepSeek `stella`，本机 `0`（`src/config.ts`） |
 | 通话中途换音色 | 客户端发 `change_voice`，字段 `voice_name`（`src/session.ts`）。没有配置文件项 |
 
-识别和合成改走 DeepSeek 或本机时，设 `LIVE_ASR_PROVIDER`、`LIVE_TTS_PROVIDER`，取值 `volc`、`deepseek`、`local`。其余变量表在 [interfaces.md](interfaces.md)。
+识别和合成分别用 `LIVE_ASR_PROVIDER`、`LIVE_TTS_PROVIDER` 选择，两者都支持 `volc`、`deepseek`、`local`。语音识别还支持 `bailian`，需要配置 `DASHSCOPE_API_KEY`。其余变量见[接口配置表](interfaces.md)。
 
 ## 大屏和网关
 

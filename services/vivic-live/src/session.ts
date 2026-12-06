@@ -20,20 +20,21 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { isLoopbackUrl, type Config } from './config.ts';
+import { ASR_PROVIDERS, isLoopbackUrl, type AsrProvider, type Config } from './config.ts';
+import { BailianStreamingAsr, BAILIAN_KEY_ERROR, BAILIAN_YUAN_PER_SECOND } from './providers/bailianAsr.ts';
 import { VolcStreamingAsr, type AsrUtterance } from './providers/volcAsr.ts';
 import { DeepSeekChunkedAsr } from './providers/deepseekAsr.ts';
 import { LocalStreamingAsr, synthesizeLocal } from './providers/localSpeech.ts';
 import { synthesizeDeepSeek, deepseekBillingChars, DEEPSEEK_VOICES } from './providers/deepseekTts.ts';
 
-/** What the session needs from a recogniser (Volcengine streaming or DeepSeek chunked). */
+/** Common interface for a session's speech recogniser. */
 export interface Recogniser {
   audioMs: number;
   readonly isClosed: boolean;
   start(): void;
   push(pcm: Buffer): void;
   finish(): void;
-  close(): void;
+  close(drainPendingAudio?: boolean): void | Promise<void>;
   on(event: string, listener: (...args: any[]) => void): this;
 }
 import {
@@ -311,7 +312,7 @@ export class RealtimeSession {
   private plainHistory = new WeakMap<ChatMessage, string>();
   // ASR
   private asr?: Recogniser;
-  private asrProvider: 'volc' | 'deepseek' | 'local';
+  private asrProvider: AsrProvider;
   private asrFailures = 0;
   private asrStartedAt = 0;
   private recentAudio: Buffer[] = [];
@@ -345,13 +346,14 @@ export class RealtimeSession {
   private usage = { llmPrompt: 0, llmCached: 0, llmCompletion: 0, ttsChars: 0, ttsBillingDeepSeek: 0, asrMs: 0, turns: 0, interrupts: 0 };
   private latencies: number[] = [];
 
-  private readonly createAsr: (cfg: Config['asr'], provider: 'volc' | 'deepseek' | 'local') => Recogniser;
+  private readonly createAsr: (cfg: Config['asr'], provider: AsrProvider) => Recogniser;
 
   private readonly tenant: string;
   private readonly user?: string;
   private readonly store?: Store;
   private readonly mode: 'full' | 'website_trial' | 'install_trial';
   private readonly onMeter?: () => void;
+  private readonly settleUsage?: (cost: number) => string | undefined;
   private readonly allowSearch?: () => boolean;
   private memoryScope: 'session' | 'user' = 'session';
   private memory: string[] = [];
@@ -359,8 +361,8 @@ export class RealtimeSession {
   private searchCalls = 0;
   private turnsSinceMemory = 0;
 
-  constructor(cfg: Config, transport: Transport, deps: { createAsr?: (cfg: Config['asr'], provider: 'volc' | 'deepseek' | 'local') => Recogniser; tenant?: string; user?: string; store?: Store; voiceOnly?: boolean;
-    mode?: 'full' | 'website_trial' | 'install_trial'; onMeter?: () => void; allowSearch?: () => boolean; farewellCloseDelayMs?: number; farewellAsrWaitMs?: number } = {}) {
+  constructor(cfg: Config, transport: Transport, deps: { createAsr?: (cfg: Config['asr'], provider: AsrProvider) => Recogniser; tenant?: string; user?: string; store?: Store; voiceOnly?: boolean;
+    mode?: 'full' | 'website_trial' | 'install_trial'; onMeter?: () => void; settleUsage?: (cost: number) => string | undefined; allowSearch?: () => boolean; farewellCloseDelayMs?: number; farewellAsrWaitMs?: number } = {}) {
     this.cfg = cfg;
     this.t = transport;
     this.farewellCloseDelayMs = deps.farewellCloseDelayMs ?? cfg.farewellCloseDelayMs ?? 2500;
@@ -370,6 +372,7 @@ export class RealtimeSession {
     this.store = deps.store;
     this.mode = deps.mode ?? (deps.voiceOnly ? 'website_trial' : 'full');
     this.onMeter = deps.onMeter;
+    this.settleUsage = deps.settleUsage;
     this.allowSearch = deps.allowSearch;
     const normalizedSpeaker = cfg.tts.provider === 'volc'
       ? (isLegacyVolcTts(cfg.tts) ? legacyVoiceId(cfg.tts.defaultSpeaker) : canonicalVoiceId(cfg.tts.defaultSpeaker))
@@ -380,6 +383,7 @@ export class RealtimeSession {
     this.asrProvider = cfg.asr.provider;
     this.createAsr = deps.createAsr ?? ((c, provider) => provider === 'deepseek'
       ? new DeepSeekChunkedAsr({ apiKey: cfg.deepseek.apiKey, baseUrl: cfg.deepseek.baseUrl, endWindowMs: c.endWindowMs })
+      : provider === 'bailian' ? new BailianStreamingAsr(cfg.bailian)
       : provider === 'local' ? new LocalStreamingAsr(c.localUrl)
       : new VolcStreamingAsr({ ...c }));
   }
@@ -465,17 +469,37 @@ export class RealtimeSession {
 
   abortResponse() { this.current?.abort.abort(); }
 
-  close(reason = 'client_closed') {
+  close(reason = 'client_closed', drainPendingAudio = false) {
     if (this.closed) return;
     this.closed = true;
+    const endedAt = Date.now();
     this.cancelFarewell();
     clearTimeout(this.drainTimer);
     this.abortResponse();
     if (this.current) { this.clearRunTimers(this.current); this.current.phase = 'done'; }
     for (const d of this.delegations.values()) d.abort?.abort(); // tasks are bound to the session, as in MOSS server mode
-    if (this.asr) { this.usage.asrMs += this.asr.audioMs; this.asr.audioMs = 0; this.asr.close(); }
-    void this.logUsage(reason);
-    if (this.memoryScope === 'user') void this.updateMemory();
+    const reportAsrCloseError = (err: unknown) => console.error(`[${this.id}] asr close failed`, err);
+    try {
+      const drained = this.asr?.close(drainPendingAudio);
+      if (drained) return drained.catch(reportAsrCloseError).then(() => this.finalizeUsage(reason, endedAt));
+    } catch (err) {
+      reportAsrCloseError(err);
+    }
+    return this.finalizeUsage(reason, endedAt);
+  }
+
+  private finalizeUsage(reason: string, endedAt: number) {
+    if (this.asr) {
+      this.usage.asrMs += this.asr.audioMs;
+      this.asr.audioMs = 0;
+    }
+    try {
+      reason = this.settleUsage?.(this.settledCost()) ?? reason;
+    } finally {
+      void this.logUsage(reason, endedAt);
+      if (this.memoryScope === 'user') void this.updateMemory();
+    }
+    return reason;
   }
 
   // ================================================================ session setup
@@ -510,12 +534,19 @@ export class RealtimeSession {
     if (scope === 'user' && !this.user) return this.error('memory_scope_requires_user', '使用 memory_scope=user 时 URL 需带 user 参数');
     this.memoryScope = scope;
     // Extension (not in MOSS): pick the speech recogniser per session for A/B testing.
-    if (this.mode !== 'install_trial' && ['deepseek', 'volc', 'local'].includes(msg.asr_provider)) {
+    if (this.mode !== 'install_trial' && ASR_PROVIDERS.includes(msg.asr_provider)) {
       if ((this.cfg.llm.offline || this.cfg.llm.profile === 'sglang') && msg.asr_provider !== 'local') {
         return this.error('invalid_public_request', '本地离线模式不支持云端语音识别');
       }
       if (msg.asr_provider === 'volc' && !this.cfg.asr.apiKey) return this.error('invalid_public_request', '未配置火山语音识别');
       if (msg.asr_provider === 'deepseek' && !this.cfg.deepseek.apiKey) return this.error('invalid_public_request', '未配置 DeepSeek Key');
+      if (msg.asr_provider === 'bailian') {
+        try {
+          if (!this.cfg.bailian.apiKey) throw new Error(BAILIAN_KEY_ERROR);
+        } catch (err) {
+          return this.error('invalid_public_request', (err as Error).message);
+        }
+      }
       this.asrProvider = msg.asr_provider;
     }
     if (scope === 'user' && this.store) this.memory = this.store.getMemory(this.tenant, this.user!);
@@ -663,7 +694,7 @@ export class RealtimeSession {
     const asr = this.createAsr(this.cfg.asr, this.asrProvider);
     if (asr instanceof DeepSeekChunkedAsr) asr.partialsWanted = () => (!!this.current && this.current.phase !== 'done') || !!this.pendingFarewell;
     this.asr = asr;
-    if (this.onMeter) asr.on('meter', this.onMeter);
+    if (this.onMeter) asr.on('meter', () => { if (!this.closed) this.onMeter?.(); });
     this.asrStartedAt = Date.now();
     asr.on('utterance', (u: AsrUtterance) => { this.asrFailures = 0; this.onUtterance(u); });
     asr.on('error', (err: Error) => console.error(`[${this.id}] asr error: ${err.message}`));
@@ -2217,7 +2248,9 @@ export class RealtimeSession {
 
   private costs() {
     // List prices (元). DeepSeek speech is 50% off for now; we meter at list price to stay conservative.
-    const asrPerHour = this.asrProvider === 'local' ? 0 : this.asrProvider === 'deepseek' ? 0.78 : /seedasr/.test(this.cfg.asr.resourceId) ? 1 : 4.5;
+    const asrPerHour = this.asrProvider === 'bailian'
+      ? BAILIAN_YUAN_PER_SECOND[this.cfg.bailian.model] * 3600
+      : { local: 0, deepseek: 0.78, volc: /seedasr/.test(this.cfg.asr.resourceId) ? 1 : 4.5 }[this.asrProvider];
     const perSearch = { deepseek: 0.005, bocha: 0.036, tavily: 0.056, bing: 0, off: 0 }[this.cfg.search.provider];
     const volcPer10k = volcTtsYuanPer10k(this.cfg.tts);
     return {
@@ -2238,19 +2271,19 @@ export class RealtimeSession {
     return cost;
   }
 
-  private async logUsage(reason: string) {
-    const minutes = (Date.now() - this.startedAt) / 60000;
+  private async logUsage(reason: string, endedAt: number) {
+    const minutes = (endedAt - this.startedAt) / 60000;
     const cost = this.costs();
     const total = cost.asr + cost.tts + cost.llm;
     const sorted = [...this.latencies].sort((a, b) => a - b);
     const record = {
-      at: new Date().toISOString(), session: this.id, reason, minutes: +minutes.toFixed(2), ...this.usage, asrMs: Math.round(this.usage.asrMs),
+      at: new Date(endedAt).toISOString(), session: this.id, reason, minutes: +minutes.toFixed(2), ...this.usage, asrMs: Math.round(this.usage.asrMs),
       costYuan: { asr: +cost.asr.toFixed(4), tts: +cost.tts.toFixed(4), llm: +cost.llm.toFixed(4), total: +total.toFixed(4), perMinute: minutes > 0 ? +(total / minutes).toFixed(4) : 0 },
       firstAudioMs: sorted.length ? { p50: sorted[Math.floor(sorted.length / 2)], max: sorted.at(-1) } : null,
     };
     console.log(`[${this.id}] usage ${JSON.stringify(record)}`);
     try {
-      this.store?.recordUsage({ session_id: this.id, tenant: this.tenant, model: 'duplex-live-1', started_at: this.startedAt, ended_at: Date.now(), minutes: +minutes.toFixed(3),
+      this.store?.recordUsage({ session_id: this.id, tenant: this.tenant, model: 'duplex-live-1', started_at: this.startedAt, ended_at: endedAt, minutes: +minutes.toFixed(3),
         asr_ms: Math.round(this.usage.asrMs), tts_chars: this.usage.ttsChars, llm_prompt: this.usage.llmPrompt, llm_cached: this.usage.llmCached,
         llm_completion: this.usage.llmCompletion, search_calls: this.searchCalls, cost_yuan: +total.toFixed(5) });
     } catch (err) { console.error(`[${this.id}] usage record failed: ${(err as Error).message}`); }

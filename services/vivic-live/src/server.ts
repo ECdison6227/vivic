@@ -254,20 +254,18 @@ server.on('upgrade', (req, socket, head) => {
       return reject(socket, '500 Internal Server Error');
     }
     if ('code' in lease) return reject(socket, lease.status, lease.code);
-    let session: RealtimeSession | undefined;
-    const release = () => {
-      try { session?.close(); } catch (err) { console.error('session close failed', err); }
-      try { lease.release(session?.settledCost()); }
+    const abandonUpgrade = () => {
+      try { lease.release(); }
       catch (err) { console.error('trial settlement failed', err); }
     };
-    socket.once('close', release);
+    socket.once('close', abandonUpgrade);
     try {
       wss.handleUpgrade(req, socket, head, ws => {
         lease.start();
-        session = attach(ws, { id: lease.id, name: 'install trial' }, user, false, lease);
+        attach(ws, { id: lease.id, name: 'install trial' }, user, false, lease);
+        socket.off('close', abandonUpgrade); // The attached session now owns final settlement.
       });
     } catch {
-      release();
       socket.destroy();
     }
     return;
@@ -309,24 +307,27 @@ function attach(ws: WebSocket, tenant: Tenant, user: string | undefined, trial =
   }, { tenant: tenant.id, user, store: trial ? undefined : store,
     mode: lease ? 'install_trial' : trial ? 'website_trial' : 'full',
     allowSearch: lease?.search,
+    settleUsage: lease && (cost => {
+      try { return lease.release(cost); }
+      catch (err) { console.error('trial settlement failed', err); ws.terminate(); }
+    }),
     onMeter: lease && (() => {
       if (lease.costReached(session.inFlightCost())) closeInstall();
     }),
   });
   let closing = false;
-  function closeInstall(idle = false) {
+  async function closeInstall(idle = false) {
     if (!lease || closing) return;
     closing = true;
     let code = idle ? 'idle' : 'trial_session_limit';
     try {
-      session.abortResponse();
-      code = lease.release(session.settledCost()) ?? code;
+      const settled = session.close(code, Date.now() >= lease.deadline);
+      code = (settled instanceof Promise ? await settled : settled) ?? code;
       if (code !== 'idle' && ws.readyState === ws.OPEN) ws.send(JSON.stringify({ action: 'session.closing', data: { code, reason: '本次语音试用通话已结束', reconnect: false } }));
     } catch (err) {
       console.error('trial close failed', err);
       ws.terminate();
     } finally {
-      session.close(code);
       ws.close(1000, code);
       setTimeout(() => ws.terminate(), 1500).unref();
     }
@@ -358,7 +359,7 @@ function attach(ws: WebSocket, tenant: Tenant, user: string | undefined, trial =
   const idle = setTimeout(() => lease ? closeInstall(true) : ws.close(1000, 'idle'), lease ? 60_000 : 90_000);
   let budgetStart = Date.now(), budgetBytes = 0;
   ws.on('message', (data, isBinary) => {
-    if (ws.readyState !== ws.OPEN) return;
+    if (closing || ws.readyState !== ws.OPEN) return;
     idle.refresh();
     // Uplink faster than ~2x real time (16 kHz PCM16 = 32 kB/s) is abuse.
     budgetBytes += (data as Buffer).length;
@@ -374,7 +375,6 @@ function attach(ws: WebSocket, tenant: Tenant, user: string | undefined, trial =
   ws.on('close', () => {
     clearTimeout(maxTimer); clearTimeout(idle); clearInterval(checkpoint);
     try { session.close(); } catch (err) { console.error('session close failed', err); }
-    try { lease?.release(session.settledCost()); } catch (err) { console.error('trial settlement failed', err); }
     sessions.delete(session);
     if (trial) {
       trials.active = Math.max(0, trials.active - 1);
@@ -382,7 +382,6 @@ function attach(ws: WebSocket, tenant: Tenant, user: string | undefined, trial =
     }
   });
   ws.on('error', () => ws.terminate());
-  return session;
 }
 
 if (cfg.llm.probeModels) {

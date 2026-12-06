@@ -364,7 +364,10 @@ openclaw migrate apply vivicloud --yes
 | `LIVE_MAX_SESSIONS` | 10 | 同时会话上限 |
 | `LIVE_MAX_SESSIONS_PER_KEY` | 5 | 每个密钥的同时会话 |
 | `LIVE_ALLOWED_ORIGINS` | 空 | 额外允许的浏览器来源，逗号分隔 |
-| `LIVE_ASR_PROVIDER` | volc | `volc`、`deepseek` 或 `local` |
+| `LIVE_ASR_PROVIDER` | volc | `volc`、`deepseek`、`local` 或 `bailian` |
+| `DASHSCOPE_API_KEY` | 空 | 百炼语音识别密钥，选择 `bailian` 时必填 |
+| `LIVE_BAILIAN_ASR_MODEL` | `fun-asr-realtime` | `fun-asr-realtime`（0.00033 元/秒）或 `paraformer-realtime-v2`（0.00024 元/秒），其他值会导致启动失败 |
+| `LIVE_BAILIAN_VOCABULARY_ID` | 空 | 可选的百炼热词表 ID |
 | `VOLC_ASR_API_KEY` | 否则用 `VOLC_API_KEY` 或 `VOLC_TTS_API_KEY` | 火山识别密钥 |
 | `VOLC_ASR_RESOURCE_ID` | `volc.seedasr.sauc.duration` | 火山识别资源 |
 | `VOLC_ASR_URL` | `wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async` | 火山识别地址 |

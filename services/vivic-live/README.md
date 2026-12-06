@@ -39,13 +39,19 @@
 | `LIVE_LLM_FIRST_TOKEN_TIMEOUT_MS`、`LIVE_LLM_REQUEST_TIMEOUT_MS`、`LIVE_LLM_IDLE_TIMEOUT_MS` | 首字响应超时、单次请求总超时、流式分片空闲超时（毫秒，`0` 关闭） | `sglang` 默认 `15000`、`60000`、`20000`；其余默认不限、不限、`20000` |
 | `LIVE_LLM_TOOL_MODE`、`LIVE_LLM_TOOL_FALLBACK` | 工具调用策略（`native`、`auto`、`prompt`、`off`）及 `auto` 失败后的降级目标（`prompt`、`off`） | `sglang` 默认 `auto` + `prompt`；其余默认 `native` |
 | `DEEPSEEK_API_KEY` | DeepSeek 的搜索、识别、合成工具 | — |
-| `LIVE_ASR_PROVIDER`、`LIVE_TTS_PROVIDER` | `volc`、`deepseek` 或 `local` | `volc` |
+| `LIVE_ASR_PROVIDER` | `volc`、`deepseek`、`local` 或 `bailian` | `volc` |
+| `DASHSCOPE_API_KEY` | 选择百炼识别时必填 | 空 |
+| `LIVE_BAILIAN_ASR_MODEL` | `fun-asr-realtime`（0.00033 元/秒）或 `paraformer-realtime-v2`（0.00024 元/秒） | `fun-asr-realtime` |
+| `LIVE_BAILIAN_VOCABULARY_ID` | 百炼热词表 ID | 空 |
+| `LIVE_TTS_PROVIDER` | `volc`、`deepseek` 或 `local` | `volc` |
 | `LIVE_TTS_SPEAKER` | 音色 | `multi_female_vv_v3_uranus_bigtts` |
 | `LIVE_SEARCH_PROVIDER` | `deepseek`、`bing`、`bocha`、`tavily`、`off` | 有 DeepSeek 密钥时用 DeepSeek（`sglang` 档案固定 `off`） |
 | `LIVE_MAX_SESSIONS`、`LIVE_MAX_SESSIONS_PER_KEY` | 同时通话上限（总数、每把密钥） | `10`、`5` |
 | `LIVE_ALLOWED_ORIGINS` | 允许直连的网页来源 | 空 |
 | `TRIAL_SECONDS`、`TRIAL_SITE_MINUTES`、`TRIAL_MAX_CONCURRENT`、`TRIAL_PER_PERSON`、`TRIAL_ORIGINS` | 官网体验：单次时长、全站每天总分钟、同时体验人数、每人次数（0 不限）、允许的网页 | `180`、`300`、`4`、`0`、官网三个域名 |
 | `LIVE_DATA_DIR` | SQLite 和文件存放目录 | `data` |
+
+在本目录运行 `node scripts/asr-bench.ts test/fixtures/utt0.pcm deepseek,bailian` 可依次实测两家服务，使用各自的密钥并产生识别费用。16 kHz 单声道 PCM16LE 裸流和同格式 WAV 可直接使用，其他 WAV 编码或采样率用本机已有的 ffmpeg 转换。每家输出一行 JSON，含识别全文、从开始送音频到首个中间结果的毫秒数，以及从最后一个有声帧到末句定稿的毫秒数。有声帧按 20 ms 音频的均方根幅度至少为 0.015 判定。文件播完即结束输入，缺少对应事件时延迟为 `null`。
 
 ## 安装试用
 

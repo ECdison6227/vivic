@@ -1,5 +1,6 @@
 /** Runtime configuration. Secrets come from the environment only and are never logged. */
 import { isIP } from 'node:net';
+import { bailianAsrModel, BAILIAN_KEY_ERROR, type BailianAsrOptions } from './providers/bailianAsr.ts';
 import {
   DEFAULT_VOLC_TTS_V3_MODEL,
   DEFAULT_VOLC_TTS_V3_URL,
@@ -14,6 +15,10 @@ import { canonicalVoiceId, DEFAULT_VOICE, isUnmappedLegacyVolcVoiceId, isUnmappe
 export type LlmProfile = 'deepseek' | 'openai-compatible' | 'sglang';
 export type LlmToolMode = 'native' | 'auto' | 'prompt' | 'off';
 export type LlmToolFallback = 'prompt' | 'off';
+
+const TTS_PROVIDERS = ['volc', 'deepseek', 'local'] as const;
+export const ASR_PROVIDERS = [...TTS_PROVIDERS, 'bailian'] as const;
+export type AsrProvider = typeof ASR_PROVIDERS[number];
 
 export interface LlmProfileSpec {
   profile: LlmProfile;
@@ -82,7 +87,7 @@ export interface Config {
   apiKeys: string[];
   /** Speech providers. "deepseek" = DeepSeek tool APIs (same key as the LLM). */
   asr: {
-    provider: 'volc' | 'deepseek' | 'local';
+    provider: AsrProvider;
     /** local provider: ws URL of local/asr_server.py */
     localUrl: string;
     apiKey: string;
@@ -102,6 +107,7 @@ export interface Config {
   };
   /** DeepSeek tool APIs (ASR / TTS / Search / Fetch); empty key = unavailable. */
   deepseek: { apiKey: string; baseUrl: string };
+  bailian: BailianAsrOptions;
   llm: {
     profile: LlmProfile;
     apiKey: string;
@@ -172,13 +178,13 @@ function optionalMs(raw: string | undefined, fallback: number | undefined, name:
   return n === 0 ? undefined : Math.round(n);
 }
 
-function pickSpeechProvider(raw: string | undefined, profile: LlmProfile, name: string): 'volc' | 'deepseek' | 'local' {
+function pickSpeechProvider<T extends string>(raw: string | undefined, profile: LlmProfile, name: string, choices: readonly T[]) {
   const v = raw?.trim().toLowerCase();
   if (profile === 'sglang') {
     if (!v || v === 'local') return 'local';
     throw new Error(`sglang 档案为离线本地模式，${name} 只能设为 local（当前值：${raw}）`);
   }
-  return v === 'deepseek' ? 'deepseek' : v === 'local' ? 'local' : 'volc';
+  return choices.find(provider => provider === v) ?? 'volc';
 }
 
 function pickSearch(env: NodeJS.ProcessEnv, dsKey: string, profile: LlmProfile): Config['search'] {
@@ -274,8 +280,15 @@ export function loadConfig(env = process.env): Config {
 
   const volcKey = spec.offline ? '' : (env.VOLC_API_KEY || env.VOLC_TTS_API_KEY || '');
   const dsKey = spec.offline ? '' : (env.DEEPSEEK_API_KEY || (isDeepSeek ? env.LIVE_LLM_API_KEY || '' : ''));
-  const asrProvider = pickSpeechProvider(env.LIVE_ASR_PROVIDER, profile, 'LIVE_ASR_PROVIDER');
-  const ttsProvider = pickSpeechProvider(env.LIVE_TTS_PROVIDER, profile, 'LIVE_TTS_PROVIDER');
+  const asrProvider = pickSpeechProvider(env.LIVE_ASR_PROVIDER, profile, 'LIVE_ASR_PROVIDER', ASR_PROVIDERS);
+  const ttsProvider = pickSpeechProvider(env.LIVE_TTS_PROVIDER, profile, 'LIVE_TTS_PROVIDER', TTS_PROVIDERS);
+  const bailianKey = spec.offline ? '' : (env.DASHSCOPE_API_KEY?.trim() ?? '');
+  const rawBailianModel = spec.offline ? undefined : env.LIVE_BAILIAN_ASR_MODEL?.trim() || undefined;
+  const vocabularyId = env.LIVE_BAILIAN_VOCABULARY_ID?.trim() || undefined;
+  const resolveBailian = () => ({ apiKey: bailianKey, model: bailianAsrModel(rawBailianModel), vocabularyId });
+  // A session can select Bailian even when the server defaults to another recogniser.
+  let bailian = asrProvider === 'bailian' ? resolveBailian() : undefined;
+  if (bailian && !bailian.apiKey) throw new Error(BAILIAN_KEY_ERROR);
   const rawTtsUrl = env.VOLC_TTS_URL?.trim();
   const rawTtsModel = env.VOLC_TTS_MODEL_ID?.trim();
   const rawTtsResource = env.VOLC_TTS_RESOURCE_ID?.trim();
@@ -330,6 +343,7 @@ export function loadConfig(env = process.env): Config {
       defaultSpeaker: configuredSpeaker || (ttsProvider === 'deepseek' ? 'stella' : ttsProvider === 'local' ? '0' : defaultVolcSpeaker),
     },
     deepseek: { apiKey: dsKey, baseUrl: spec.offline ? '' : (env.DEEPSEEK_TOOLS_BASE_URL || 'https://api.deepseek.com').replace(/\/+$/, '') },
+    get bailian() { return bailian ??= resolveBailian(); },
     llm: {
       profile,
       apiKey: env.LIVE_LLM_API_KEY || (allowDeepSeekKey ? dsKey : ''),

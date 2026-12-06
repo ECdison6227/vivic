@@ -49,6 +49,7 @@ export class DeepSeekChunkedAsr extends EventEmitter {
   private lastInterimAt = 0;
   private interimBusy = false;
   private finalSeq = 0; // interim results older than the latest final are dropped
+  private pendingFinals = new Set<Promise<void>>();
   private controller = new AbortController();
 
   constructor(options: DeepSeekAsrOptions) {
@@ -87,7 +88,10 @@ export class DeepSeekChunkedAsr extends EventEmitter {
   }
 
   /** Client signalled end of input: flush whatever is buffered as a final utterance. */
-  finish() { if (this.utter) this.endUtterance(); }
+  async finish() {
+    if (this.utter) this.endUtterance();
+    await Promise.all(this.pendingFinals);
+  }
 
   close() {
     if (this.closed) return;
@@ -114,11 +118,13 @@ export class DeepSeekChunkedAsr extends EventEmitter {
     const start = this.utterStart;
     this.utter = null; this.utterBytes = 0;
     this.finalSeq++;
-    void this.recognise(pcm).then(text => {
+    const final = this.recognise(pcm).then(text => {
       if (this.closed) return;
       // An empty final still closes the utterance so a pending partial does not linger.
       this.emit('utterance', { key: String(start), text, definite: true, startMs: start, endMs: start + pcm.length / BYTES_PER_MS } satisfies AsrUtterance);
     }, err => { if (!this.closed) this.emit('error', err as Error); });
+    this.pendingFinals.add(final);
+    void final.finally(() => this.pendingFinals.delete(final));
   }
 
   private async recognise(pcm: Buffer): Promise<string> {
