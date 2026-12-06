@@ -341,7 +341,11 @@ openclaw migrate apply vivicloud --yes
 
 二进制帧是 16 kHz、16 位、小端、单声道 PCM。默认下行 48 kHz PCM。
 
-服务发出的主要动作：`session_attached`、`session.updated`、`voice_changed`、`media.configured`、`media.output.configured`、`client_context.updated`、`input.speech.started`、`input.speech.stopped`、`input.transcript.updated`、`input.transcript.done`、`output.transcript.updated`、`output.transcript.done`、`response.audio.started`、`response.audio.context`、`response.audio.done`、`response.audio.stop`、`response.card`、`response.cue`、`response.cue.cut`、`response.interrupted`、`response.ended`、`response.function_call_arguments.done`、`response.done`、`session.delegation.*`、`session.files.attached`、`conversation.item.created`、`pong`、`error`。字段以 `session.ts` 里对应的 `emit` 为准。MOSS 原文里有、这里没列出的动作，服务会回 `unsupported_action`。
+服务发出的主要动作：`session_attached`、`session.updated`、`voice_changed`、`media.configured`、`media.output.configured`、`client_context.updated`、`input.speech.started`、`input.speech.stopped`、`input.transcript.updated`、`input.transcript.done`、`output.transcript.updated`、`output.transcript.checkpoint`、`output.transcript.done`、`response.audio.started`、`response.audio.context`、`response.audio.done`、`response.audio.stop`、`response.card`、`response.cue`、`response.cue.cut`、`response.interrupted`、`response.ended`、`response.function_call_arguments.done`、`response.done`、`session.delegation.*`、`session.files.attached`、`conversation.item.created`、`pong`、`error`。字段以 `session.ts` 里对应的 `emit` 为准。MOSS 原文里有、这里没列出的动作，服务会回 `unsupported_action`。
+
+本版语音插件按句保存普通口播，要求 `vivic-live` 支持 `response.audio.context.char_offset` 和 `output.transcript.checkpoint`。一句的最后一个音频块在 `response.audio.context` 的 `data.char_offset` 中给出该句在可见转写中的 UTF-16 结束偏移，可直接用作字符串切片的右边界。如果发出音频块后才得知该句合成结束，服务通过 `output.transcript.checkpoint` 补发同一 `run_id`、`turn_id`、`chunk_id` 的 `char_offset` 和累计 `audio_ms`。手机回执确认音频连续播至该块后，插件才能在挂断时保存对应前缀。
+
+发布时先升级默认线上和自建的语音服务。用本版插件验证两句普通口播，手机只确认播完首句就挂断，检查聊天历史恰好保留第一句。验证通过后再升级插件或发布一键安装包。
 
 `response.card` 的 `data` 含 `run_id`、`turn_id`、`card_id` 和 `card`。前两个编号与本轮语音一致，`card_id` 标识这张卡片。客户端可立即展示，无需发送 `response.create`。`card` 含最长 40 字的 `title`、可选图标名 `icon` 和 1 到 4 个 `blocks`，序列化后最多 6144 字节。组件字段沿用 Vivic Space 的 `cardBlockSchema`，支持 `text`、`sentence`、`stats`、`countdown`、`progress`、`stages`、`list`、`table`、`links`。客户端必须用纯文本渲染所有文字字段（`textContent`），图标按名称查表，链接只放行 `http`/`https`。
 

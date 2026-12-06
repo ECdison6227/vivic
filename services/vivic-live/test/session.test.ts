@@ -742,6 +742,41 @@ test('plain speech sends UTF-16 sentence ends with the last chunk or a checkpoin
   assert.equal(h.find('response.cue').length, 0);
 });
 
+test('ordinary English speech reports a UTF-16 end offset for each sentence in the displayed transcript', async t => {
+  const first = 'The train leaves at nine.';
+  const second = 'The hotel is near the station.';
+  const text = first + ' ' + second;
+  const h = harness({ llm: () => llmText(text), ttsChunks: 1 });
+  t.after(() => h.session.close());
+  h.asr.say('说说今天的行程', true);
+  const [done] = await h.waitFor('response.audio.done');
+  assert.deepEqual(h.ttsRequests.map(r => r.text), [first, second]);
+  assert.deepEqual(h.find('output.transcript.updated').map(e => e.data.text), [first, text]);
+  const transcript = h.find('output.transcript.done')[0].data.text;
+  assert.equal(transcript, text);
+  const offsets = h.find('response.audio.context').map(e => e.data.char_offset);
+  assert.deepEqual(offsets, [first.length, text.length]);
+  assert.equal(transcript.slice(0, offsets[0]), first);
+
+  // Stop halfway through the second 100 ms chunk. Its prefix must match the same transcript.
+  h.send({ action: 'playback.stopped', ...done.data, played_audio_ms: 150 });
+  h.send({ action: 'playback.completed', ...done.data });
+  assert.equal(h.find('response.interrupted')[0].data.text, text.slice(0, first.length + 1 + Math.floor(second.length / 2)));
+});
+
+test('the second sentence starts after the closing quote and space in UTF-16 cue offsets', async t => {
+  const first = 'Look at “🌙.”';
+  const second = 'It is bright.';
+  const h = harness({ llm: () => llmText(first + ' [cue:sky]' + second), ttsChunks: 1 });
+  t.after(() => h.session.close());
+  h.asr.say('请抬头看', true);
+  await h.waitFor('response.audio.done');
+  const transcript = h.find('output.transcript.done')[0].data.text;
+  assert.equal(transcript, first + ' ' + second);
+  assert.deepEqual(h.find('response.audio.context').map(e => e.data.char_offset), [first.length, transcript.length]);
+  assert.deepEqual(h.find('response.cue').map(e => e.data.char_offset), [first.length + 1]);
+});
+
 test('inline [cue:...] works out of the box without extra flags, aligns response.cue before audio chunks, preserves history and strips from delegation context', async t => {
   let turn = 0;
   const scripted = [

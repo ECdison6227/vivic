@@ -11,6 +11,12 @@
 - **常改的地方**：怎么连服务、传什么参数：`src/provider.js`；音频和事件转发：`src/bridge.js`。
 - **依赖与版本**：Node.js ≥ 24；OpenClaw ≥ 2026.9.5（安装向导要求 2026.11.10）；语音密钥 `VIVIC_VOICE_KEY`（环境变量或配置）。
 
+## 语音服务升级顺序
+
+本版插件按手机播放回执逐句保存普通口播，要求连接的 `vivic-live` 支持 `response.audio.context.char_offset` 和 `output.transcript.checkpoint`。旧服务缺少句末位置时，中途挂断可能丢失已经听完的句子。
+
+默认线上服务和自建服务都要先升级语音服务。用本版插件试打一通电话，让助手说两句，手机播完第一句后立即挂断。确认聊天历史恰好保留第一句，再升级用户侧插件或发布一键安装包。
+
 ## 安装试用
 
 一键安装时，向导通过 `POST /v1/trial/install` 领取 `vt_` 开头的语音凭证，只将密钥写入 Talk 配置。重跑时若密钥与服务地址冲突，向导直接提示修复。继续使用原试用凭证时，通过 `GET /v1/trial/install/status` 查余额。插件从网关携带 Bearer 凭证拨号，保留客户端工具、委派和卡片。试用凭证只允许连接 `wss://edsionc.top/duplex/v1/realtime`（443 端口）。本机测试和其他自建服务须使用该服务的密钥。可通过 `VIVIC_VOICE_URL` 配置地址，运行 `cd ~/Vivic && npm run voice-key` 填写该服务的密钥。

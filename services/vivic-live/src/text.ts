@@ -10,6 +10,9 @@
  */
 const HARD = /[。！？!?；;\n]/;
 const SOFT = /[，,、：:]/;
+// A final initial also covers dotted abbreviations such as e.g., p.m. and U.S.
+const ABBREVIATION = /\b(?:[a-z]|mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|no|fig|dept|inc|ltd|approx)\.$/i;
+const PERIOD_CLOSER = /["'”’)]/;
 const MARK_BASE = 0xe000;
 const MARK_LIMIT = 0xf900;
 const PUA_RE = /[\uE000-\uF8FF]/g;
@@ -363,6 +366,27 @@ export function unpackMarkedSegment(piece: string, marks: readonly string[], car
   return { text: out, marks: segMarks };
 }
 
+/** A period needs whitespace lookahead, even when the stream stops just after a quote. */
+function sentenceEndAt(text: string, i: number) {
+  if (HARD.test(text[i])) return i;
+  if (text[i] !== '.' || i === 0 || /[.\\/\s]/.test(text[i - 1])) return -1;
+  let end = i;
+  while (end + 1 < text.length && PERIOD_CLOSER.test(text[end + 1])) end++;
+  if (end + 1 === text.length || !/\s/.test(text[end + 1])) return -1;
+  return ABBREVIATION.test(text.slice(0, i + 1)) ? -1 : end;
+}
+
+/** Keep the other punctuation in a URL or path together with its periods. */
+function isAddressPunctuation(text: string, i: number) {
+  if (!/[:?,!;]/.test(text[i])) return false;
+  const next = text[i + 1];
+  if (next && /\s/.test(next)) return false;
+  const token = text.slice(0, i).match(/[^\s，。！？；]*$/u)![0];
+  // The slash after a scheme or drive letter may still be in the next delta.
+  if (text[i] === ':' && (!next || /[\\/]/.test(next)) && /\b(?:https?|ftps?|[a-z])$/i.test(token)) return true;
+  return /\b(?:https?|ftps?):\/\/|\b[a-z]:[\\/]|^(?:\.{0,2}|~)\/|\b[\w-]+\.[a-z]{2,}(?:[/?#:]|$)/i.test(token);
+}
+
 export class SentenceChunker {
   private buffer = '';
   private emitted = 0;
@@ -401,10 +425,9 @@ export class SentenceChunker {
     const activeMarks = this.cues || this.sawMark || hasMarkToken(b);
     for (let i = 0; i < b.length; i++) {
       const ch = b[i];
-      if (HARD.test(ch)) {
-        if (/[.]/.test(ch)) continue;
-        return i;
-      }
+      if (isAddressPunctuation(b, i)) continue;
+      const end = sentenceEndAt(b, i);
+      if (end >= 0) return end;
       if (SOFT.test(ch)) {
         const after = b.slice(i + 1);
         if (i > 0 && /\d/.test(b[i - 1])) {
@@ -432,7 +455,7 @@ export class SentenceChunker {
       const code = after.charCodeAt(j);
       if (isMarkToken(code)) return true;
       const ch = after[j];
-      if ((HARD.test(ch) && ch !== '.') || SOFT.test(ch)) return false;
+      if (!isAddressPunctuation(after, j) && (sentenceEndAt(after, j) >= 0 || SOFT.test(ch))) return false;
     }
     return false;
   }
