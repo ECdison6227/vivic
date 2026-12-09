@@ -32,6 +32,7 @@ export class HomeGateway extends InboxGateway {
       if (tvId !== undefined && tvId !== deviceId) forbidden();
       return deviceId;
     }
+    if (tvs.size === 0) throw new HomeError('NO_TV','家里还没有接上电视');
     if (tvId === undefined && tvs.size === 1) return tvs.values().next().value;
     if (tvId === undefined) invalid();
     if (!tvs.has(tvId)) forbidden();

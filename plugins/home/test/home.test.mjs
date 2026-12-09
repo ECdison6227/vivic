@@ -43,7 +43,7 @@ function fixture(t, packages, overrides = {}) {
   const scheduler = {signal:new AbortController().signal, schedule: job => jobs.push(job)};
   const online = new Map([tv,tv2].map(id => [id,{connId:'node-'+id}]));
   const context = {gatewayTlsFingerprint:'aa:'.repeat(31)+'aa',nodeRegistry:online};
-  const api = { pluginConfig: { users: overrides.users ?? people, tvDeviceIds: [tv, tv2], packages }, config: { gateway: { bind:'lan', port: 18789, tls: { enabled: true } } },
+  const api = { pluginConfig: { users: overrides.users ?? people, tvDeviceIds: overrides.tvDeviceIds ?? [tv, tv2], packages }, config: { gateway: { bind:'lan', port: 18789, tls: { enabled: true } } },
     runtime: { llm:overrides.llm, state: { resolveStateDir: () => root } }, logger,
     registerGatewayMethod(name, handler, { scope }) { methods.set(name, { handler, scope }); },
     registerNodeInvokePolicy(policy) {
@@ -882,4 +882,9 @@ test('按键热路径没有 SQLite 操作，每次仅分派一次 node.invoke', 
   assert.deepEqual(f.calls,[]);
   t.diagnostic('2000 次插件按键调用，内存节点替身，p50=' + samples[999].toFixed(3) +
     ' ms，p95=' + samples[1899].toFixed(3) + ' ms，p99=' + samples[1979].toFixed(3) + ' ms');
+});
+
+test('没有电视时，手机取电视状态得到 NO_TV', async t => {
+  const f = fixture(t, undefined, {tvDeviceIds: []});
+  assert.equal((await f.request(adult,'tv.state.get')).error.code,'NO_TV');
 });
