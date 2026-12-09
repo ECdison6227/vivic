@@ -40,7 +40,7 @@ const authContext = [
 const authLink = /[?&#/](?:(?:access|refresh|id|reset|auth|session)[_-]?)?(?:token|code|otp|ticket|nonce|secret|signature|auth|verification|challenge|oobcode|samlresponse)=|\/(?:oauth2?|sso|auth|activate|verify|recover|reset|magic[-_]?link)(?:[/?#=]|$)/i;
 const shortNumber = /(?<![\dA-Za-z])\d(?:[ \t-]?\d){3,7}(?![\dA-Za-z])/;
 const mixedCode = /(?<![a-z0-9])(?=[a-z0-9]{0,7}\d)[a-z0-9]{4,8}(?![a-z0-9])/i;
-const labeledLetters = /^(?:[ \t]*[:=]\s*[a-zA-Z]{4,8}|[ \t]*(?:为|是|is\b)\s*[A-Z]{4,8}|[ \t]*\n[ \t]*[A-Z]{4,8})(?![a-zA-Z0-9])/;
+const labeledLetters = /^(?:[ \t]*[:=]\s*[a-zA-Z]{4,8}|[ \t]*(?:为|是|is\b)\s*[A-Z]{4,8}|[ \t]*\n[ \t]*[A-Z]{4,8}|[ \t]+[A-Z]{4,8})(?![a-zA-Z0-9])/;
 // Read through whitespace to a clause boundary. ASCII punctuation inside a
 // token (4821.x, 4821!x) is part of the value. Never accept a numeric prefix.
 const pickupLabel = /(?:(?:取件|取货|提货|自提|取餐)(?:码|密码)|\bpickup (?:code|password))\s*(?:(?:为|是|is\b)\s*)?(?:[:=]\s*)?/i;
