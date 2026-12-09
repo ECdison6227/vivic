@@ -96,6 +96,7 @@ export const PLUGIN_DIRS = [
   'plugins/phone',
   'plugins/relay',
   'plugins/migrate',
+  'plugins/home',
 ];
 export const DEFAULT_CONFIG_ENTRIES = [
   ['gateway.bind', 'lan'],
@@ -205,6 +206,7 @@ export const PLUGIN_CAPABILITIES = {
   'vivic-replies': '回答卡片：读取对话内容，把回答整理成卡片',
   'vivic-phone': '虚拟平板：读取对话内容，在电脑上专用的虚拟平板里替你操作应用',
   'vivic-relay': '远程中继：让手机在 4G、5G 或任意 Wi-Fi 下异地扫码配对并连接本机网关',
+  'vivic-home': '家庭电视：接收手机通知摘要，提供电视问答和手机遥控',
   'vivic-migrate': '旧资料迁移：把旧版 Vivic 的资料搬到新系统',
 };
 export const LEGACY_MIGRATE_CONFIRM_PROMPT = '发现旧版 Vivic 的资料，要现在搬过来吗？[y/N] ';
@@ -1245,9 +1247,8 @@ export function appendPathToProfile(binDir, homeDir = homedir(), platform = proc
 export async function stepInstallPlugins(options = {}) {
   const ctx = normalizeContext(options);
   const step = '第 3/11 步：安装 Vivic 插件';
-  ctx.io.log('第 3/11 步：检查并安装 Vivic 的 5 个插件...');
-
   const plugins = options.plugins ?? readPluginManifests(ctx.rootDir);
+  ctx.io.log(`第 3/11 步：检查并安装 Vivic 的 ${plugins.length} 个插件...`);
 
   if (ctx.dryRun) {
     logDryRun(ctx, ['plugins', 'list', '--json']);

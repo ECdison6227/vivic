@@ -15,7 +15,7 @@
 | --- | --- | --- |
 | 1 | `stepInstallDeps` | 在仓库根目录装依赖 |
 | 2 | `stepCheckVersion` | 检查 OpenClaw 版本，低于最低版本时升级 |
-| 3 | `stepInstallPlugins` | 链接安装 `PLUGIN_DIRS` 里的 5 个插件，装前确认一次（`--yes` 跳过） |
+| 3 | `stepInstallPlugins` | 链接安装 `PLUGIN_DIRS` 里的 7 个插件，装前确认一次（`--yes` 跳过） |
 | 4 | `stepRunOnboard` | 选主力模型服务（`MODEL_SERVICES`）并登录，把主模型换成这家推荐的；可再登录别家做备用 |
 | 5 | `stepMigrateLegacy` | 发现旧版 `~/.vivicloud` 时问要不要搬 |
 | 6 | `stepApplyDefaults` | 写默认配置，补齐主助手的中文工作区、默认名字 Vivic，保留已有语音路由并补齐全新 Talk 设置 |

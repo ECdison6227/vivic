@@ -176,6 +176,43 @@
 
 独占 HTTP 路径常量是 `/vivic-phone/private`，只接受 JSON 的 POST。请求体和错误码见协议「最小画面与人工输入」。
 
+## vivic-home
+
+入口 `plugins/home/index.js` 使用 `gatewayMethodDispatch: authenticated-request`。电视配对配置为 `voice-node`。手机和电视用同一设备公钥分别建立 operator 与 node 连接。字段细节、增量处理和 PNG 格式见[家庭消息调用约定](../home-inbox-protocol.md)。
+
+| 网关方法 | Scope | 参数 → 成功结果 |
+| --- | --- | --- |
+| `vivic.inbox.ingest` | `operator.write` | 通知变化 → `{ok:true,iconStored?}`。通知键无效返回 `INVALID`。 |
+| `vivic.inbox.list` | `operator.read` | `{}` → `{items:[...]}`，仅本人登记手机。 |
+| `vivic.tv.users.list` | `operator.read` | `{}` → `{users:[{id,name,role,avatarRef,pairedDeviceId}]}`，登记手机和电视均可读。 |
+| `vivic.tv.users.switch` | `operator.read` | `{userId,tvId?}` → `{tvId,userId}`。电视只切自身；手机可指定电视。 |
+| `vivic.tv.state.get` | `operator.read` | `{tvId?}` → `{tvId,userId}`。首次选择前 `userId` 为 `null`。 |
+| `vivic.tv.focus.report` | `operator.read` | 登记电视传 `{focusField}` → `{ok:true}`。失焦传 `null`，获得焦点传 `{fieldSeq,kind,hint?}`。 |
+| `vivic.tv.key` | `operator.write` | `{tvId,key,action,repeat?}` → 电视按键应答。 |
+| `vivic.tv.text` | `operator.write` | `{tvId,op,text,fieldSeq}` → 电视的布尔应答，`fieldSeq` 原样透传。 |
+| `vivic.tv.media` | `operator.write` | `{tvId,op,positionMs?}` → 电视媒体应答。`seek` 必须带 `positionMs`。 |
+| `vivic.tv.wifi.list` | `operator.write` | `{tvId}` → 电视扫描到的 Wi-Fi 列表。 |
+| `vivic.tv.wifi.join` | `operator.write` | `{tvId,ssid,password}` → 电视连接应答。开放网络的密码传空字符串。 |
+| `vivic.tv.digest.list` | `operator.read` | `{userId}` → `{items:[...]}`，只含当前成年人的日常和待回复摘要，其余返回空列表。 |
+| `vivic.tv.image.get` | `operator.read` | `{ref}` → PNG 的 base64 字符串。只接受该电视当前可见的应用图标引用。 |
+| `vivic.tv.confirm.request` | `operator.read` | `{confirmId}` → `{ok:true}`，由当前成年人的手机打开原通知。 |
+| `vivic.tv.ask` | `operator.read` | `{userId,text,askId}` → `{askId,accepted:true}`。仅登记电视；儿童、访客、未选或已注销的当前用户返回 `DISABLED`。 |
+| `vivic.tv.devices.list` | `operator.read` | `{}` → `[{deviceId,name,owner}]`。仅当前用户为成年人的登记电视。 |
+| `vivic.tv.devices.revoke` | `operator.read` | `{deviceId}` → `{ok:true}`。同上，仅可移除已配对、已登记的非主人手机。 |
+| `vivic.tv.pair.create` | `operator.write` | `{nonce?}` → `{setupCode,url,tlsFingerprintSha256}`。仅已配对的主人手机。 |
+
+电视问答只把固定提示词和该用户七天内最近八轮问答交给无会话模型接口。历史存于插件 SQLite。普通聊天列表和历史查询无法读取。模型完成后向发起电视发送一个文字 `delta` 和结束帧。 网关每次按有效的 `operator.admin` 令牌识别主人。登记的成年主人换机后，新手机立即受保护。配置标记 `owner: true` 的手机也受撤销保护。无法确认有效成年主人时，拒绝撤销所有手机。
+
+插件错误码为 `INVALID_REQUEST`（字段或选择无效）、`INVALID`（通知键、焦点或遥控参数无效）、`FORBIDDEN`（设备、用户或目标越权）、`DISABLED`（当前用户禁用电视问答）和 `UNAVAILABLE`（存储、节点、代理或配对条件暂不可用）。网关先检查连接的 scope。问答受理后的错误由回答节点命令传回。
+
+电视节点声明 `vivic.tv.key`、`vivic.tv.text`、`vivic.tv.media`、`vivic.tv.wifi.list`、`vivic.tv.wifi.join`、`vivic.tv.digest.push`、`vivic.tv.answer.push`；手机节点声明 `vivic.inbox.open`。宿主从插件策略自动生成安卓节点默认放行表。状态保存于 SQLite。摘要和回答分别通过定向节点调用发送。
+
+`vivic.tv.users.switch` 在选择已持久化后通过 `ctx.gatewayEvents.emit` 发布短名 `state`，线上事件为 `plugin.vivic-home.state`，scope 为 `operator.read`。手机和电视发起的成功调用均触发广播，载荷只有 `tvId` 和 `userId`。
+
+登记电视通过 `vivic.tv.focus.report` 报告焦点。网关取调用电视的设备编号，以短名 `focus` 发布 `plugin.vivic-home.focus`，scope 为 `operator.read`，载荷为 `{tvId,focusField}`。失焦用 `null`，其余只接受非负整数 `fieldSeq`、`kind`（`text`、`search`、`password`、`number`）和可选字符串 `hint`（最多 80 个 UTF-16 单元）。
+
+五个手机遥控方法使用已认证请求的 `dispatchGatewayMethod('node.invoke', ...)`。按键只查内存中的设备登记和在线连接。网关去掉 `tvId`，原样传递其余字段（含文字操作的 `fieldSeq`），将节点应答直接返回手机。文本和 Wi-Fi 密码仅在这次定向调用中使用。
+
 ## vivic-voice
 
 入口 `plugins/voice/index.js`。编号 `vivic-voice`。不随清单声明启动时机（`openclaw.plugin.json` 没有 `activation`）。不注册聊天工具，也不注册钩子。

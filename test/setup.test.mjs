@@ -103,11 +103,11 @@ function configGet(config, path) {
   return value === undefined ? notFound(path) : ok(JSON.stringify(value));
 }
 
-test('readPluginManifests reads all 6 plugin IDs and absolute paths in order', () => {
+test('readPluginManifests reads all 7 plugin IDs and absolute paths in order', () => {
   const plugins = readPluginManifests(REPO_ROOT);
   assert.deepEqual(
     plugins.map((p) => p.id),
-    ['vivic-space', 'vivic-voice', 'vivic-replies', 'vivic-phone', 'vivic-relay', 'vivic-migrate']
+    ['vivic-space', 'vivic-voice', 'vivic-replies', 'vivic-phone', 'vivic-relay', 'vivic-migrate', 'vivic-home']
   );
   assert.deepEqual(
     plugins.map((p) => p.absPath),
@@ -118,6 +118,7 @@ test('readPluginManifests reads all 6 plugin IDs and absolute paths in order', (
       resolve(REPO_ROOT, 'plugins/phone'),
       resolve(REPO_ROOT, 'plugins/relay'),
       resolve(REPO_ROOT, 'plugins/migrate'),
+      resolve(REPO_ROOT, 'plugins/home'),
     ]
   );
 });
@@ -450,7 +451,7 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
       const key = args.join(' ');
       if (key === '--version') return ok('2026.11.12');
       if (key === 'plugins list --json') {
-        return ok('["vivic-space","vivic-voice","vivic-replies","vivic-phone","vivic-relay","vivic-migrate"]');
+        return ok('["vivic-space","vivic-voice","vivic-replies","vivic-phone","vivic-relay","vivic-migrate","vivic-home"]');
       }
       if (args[0] === 'onboard') return ok();
       if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') return configGet(config, args[2]);
@@ -965,7 +966,7 @@ test('stepInstallPlugins prompts with capabilities, respects --yes, skips prompt
       },
     });
     assert.equal(prompted, false);
-    assert.deepEqual(res.installed, ['vivic-voice', 'vivic-replies', 'vivic-phone', 'vivic-relay']);
+    assert.deepEqual(res.installed, ['vivic-voice', 'vivic-replies', 'vivic-phone', 'vivic-relay', 'vivic-home']);
     assert.deepEqual(
       calls.slice(1).map((c) => c.args),
       [
@@ -973,9 +974,26 @@ test('stepInstallPlugins prompts with capabilities, respects --yes, skips prompt
         ['plugins', 'install', '-l', resolve(REPO_ROOT, 'plugins/replies'), '--force', '--accept-capabilities'],
         ['plugins', 'install', '-l', resolve(REPO_ROOT, 'plugins/phone'), '--force', '--accept-capabilities'],
         ['plugins', 'install', '-l', resolve(REPO_ROOT, 'plugins/relay'), '--force', '--accept-capabilities'],
+        ['plugins', 'install', '-l', resolve(REPO_ROOT, 'plugins/home'), '--force', '--accept-capabilities'],
       ]
     );
   }
+});
+
+test('升级六插件安装时只补家庭电视，重跑沿用已链接的插件', async () => {
+  const installed = readPluginManifests(REPO_ROOT).map(plugin => plugin.id).filter(id => id !== 'vivic-home');
+  const actions = [];
+  const {io} = createIo();
+  const {exec} = createFakeExec((_bin, args) => {
+    if (args.join(' ') === 'plugins list --json') return ok(JSON.stringify(installed));
+    actions.push(args);
+    installed.push('vivic-home');
+    return ok();
+  });
+  const options = {rootDir:REPO_ROOT,io,exec,yes:true};
+  assert.deepEqual((await stepInstallPlugins(options)).installed,['vivic-home']);
+  assert.deepEqual((await stepInstallPlugins(options)).installed,[]);
+  assert.deepEqual(actions,[['plugins','install','-l',resolve(REPO_ROOT,'plugins/home'),'--force','--accept-capabilities']]);
 });
 
 test('stepMigrateLegacy stops running gateway with inherit stdio, re-checks status, and aborts migrate cleanly if still running', async () => {

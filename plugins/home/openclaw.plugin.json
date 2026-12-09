@@ -1,0 +1,209 @@
+{
+  "id": "vivic-home",
+  "name": "Vivic 帮你看过的消息",
+  "description": "手机私有收件箱及按当前用户定向下发的电视摘要",
+  "activation": {
+    "onStartup": true
+  },
+  "contracts": {
+    "gatewayMethodDispatch": [
+      "authenticated-request"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "users": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "role": {
+              "enum": [
+                "adult",
+                "child",
+                "guest"
+              ]
+            },
+            "pairedDeviceId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "familyGroups": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true,
+              "default": []
+            },
+            "familyContacts": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true,
+              "default": []
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "owner": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "id",
+            "role"
+          ]
+        },
+        "uniqueItems": true,
+        "default": [],
+        "maxItems": 6
+      },
+      "tvDeviceIds": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "uniqueItems": true,
+        "default": []
+      },
+      "packages": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "chat": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "default": [
+              "com.tencent.mm",
+              "com.tencent.mobileqq",
+              "com.tencent.tim",
+              "com.android.mms",
+              "com.google.android.apps.messaging",
+              "com.samsung.android.messaging",
+              "com.alibaba.android.rimet",
+              "com.ss.android.lark",
+              "com.larksuite.suite"
+            ]
+          },
+          "private": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "default": [
+              "com.eg.android.AlipayGphone",
+              "com.chinamworld.main",
+              "com.icbc",
+              "com.chinaunicom.mobilebusiness",
+              "cmb.pb"
+            ]
+          },
+          "parcel": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "default": [
+              "com.cainiao.wireless",
+              "com.taobao.taobao",
+              "com.jingdong.app.mall",
+              "com.xunmeng.pinduoduo",
+              "com.sf.activity",
+              "com.sfexpress.sfexpress"
+            ]
+          },
+          "food": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "default": [
+              "com.sankuai.meituan",
+              "com.sankuai.meituan.takeoutnew",
+              "me.ele"
+            ]
+          },
+          "travel": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "default": [
+              "com.sdu.didi.psnger",
+              "com.MobileTicket",
+              "com.autonavi.minimap",
+              "com.baidu.BaiduMap",
+              "ctrip.android.view"
+            ]
+          },
+          "calendar": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "default": [
+              "com.android.calendar",
+              "com.google.android.calendar",
+              "com.coloros.calendar",
+              "com.miui.calendar"
+            ]
+          },
+          "weather": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "default": [
+              "com.coloros.weather2",
+              "com.heytap.weather",
+              "com.miui.weather2",
+              "com.huawei.android.totemweather",
+              "com.moji.mjweather"
+            ]
+          },
+          "appliance": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "default": [
+              "com.xiaomi.smarthome",
+              "com.huawei.smarthome"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

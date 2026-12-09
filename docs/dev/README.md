@@ -23,11 +23,12 @@ npm test                               # 全部检查，见下文「测试」
 
 | 模块 | 目录 | 一句话 |
 | --- | --- | --- |
-| 安装向导 | [scripts/](../../scripts/README.md) | 一条命令装好 OpenClaw、5 个插件、模型登录和手机配对 |
+| 安装向导 | [scripts/](../../scripts/README.md) | 一条命令装好 OpenClaw、7 个插件、模型登录和手机配对 |
 | 大屏插件 vivic-space | [plugins/space/](../../plugins/space/README.md) | 存卡片、定时刷新、大屏配对和字幕，给大屏网页和手机提供接口 |
 | 大屏网页 | [space-web/](../../space-web/README.md) | 电视和浏览器上显示的首页，构建后放进大屏插件 |
 | 回答整理 vivic-replies | [plugins/replies/](../../plugins/replies/README.md) | 让主助手的回答短而准，必要时收成卡片 |
 | 虚拟平板 vivic-phone | [plugins/phone/](../../plugins/phone/README.md) | 在电脑上开一台安卓平板，助手看屏幕、点控件，敏感步骤交给真人 |
+| 家庭消息 vivic-home | [plugins/home/](../../plugins/home/README.md) | 手机收件箱与电视遥控、输入焦点、用户切换、定向摘要与问答、家庭设备配对和撤销 |
 | 语音插件 vivic-voice | [plugins/voice/](../../plugins/voice/README.md) | 把 OpenClaw 的实时语音接到 Vivic Live |
 | 语音服务 Vivic Live | [services/vivic-live/](../../services/vivic-live/README.md) | 全双工语音：边听边想边说，部署在服务器上 |
 | 旧资料迁移 vivic-migrate | [plugins/migrate/](../../plugins/migrate/README.md) | 把旧版 Vivic 的记忆、卡片、对话搬进 OpenClaw |
@@ -80,14 +81,14 @@ cd apps/android
 2. `npm run test:display`：大屏网页类型检查、测试、构建。
 3. `scripts/check-display-dist.mjs`：构建结果必须和 `plugins/space/space/` 逐文件相同。
 4. `test/setup.test.mjs`：安装向导。
-5. 五个插件各自的测试。
+5. 工作区内各插件的测试。
 
 语音服务不在根目录测试里，进 `services/vivic-live/` 单独跑 `npm test` 和 `npm run typecheck`。
 
 插件自己的测试命令（各自 `package.json`）：
 
 - `plugins/space`：`npm test`，实际是 `node scripts/selftest.mjs`。
-- `plugins/voice`、`plugins/replies`、`plugins/phone`、`plugins/migrate`：`node --test`。
+- `plugins/voice`、`plugins/replies`、`plugins/phone`、`plugins/home`、`plugins/migrate`：`node --test`。
 - 语音插件另有手动自测：`node scripts/selftest.mjs <一段 wav>`，要本机能读到 `VIVIC_VOICE_KEY`。说明见 `plugins/voice/README.md`。
 - `services/vivic-live`：在该目录 `npm test`、`npm run typecheck`。根目录的 `npm test` 不包含它。
 - 只看一份旧资料快照会搬多少：仓库根目录 `node scripts/plan-snapshot.mjs`（只读）。
