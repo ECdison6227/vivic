@@ -117,3 +117,9 @@ describe('vivic-relay identity, security & compatibility', () => {
     );
   });
 });
+
+it('only real loopback hosts may use plaintext relay URLs', async () => {
+  const { isLoopbackHostname } = await import('../lib/identity.js');
+  for (const h of ['localhost', '127.0.0.1', '127.1.2.3', '::1', '[::1]']) assert.equal(isLoopbackHostname(h), true, h);
+  for (const h of ['127.evil.com', '127.0.0.1.nip.io', '127.0.0.256', 'relay.example.com']) assert.equal(isLoopbackHostname(h), false, h);
+});

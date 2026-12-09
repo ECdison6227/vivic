@@ -35,9 +35,16 @@ test('default config uses Volcengine Seed-TTS 3.0, infers legacy 2.0 from legacy
   assert.equal(loadConfig({ VOLC_API_KEY: 'test-key', LIVE_TTS_SPEAKER: 'es_male_mariano_uranus_bigtts' }).tts.defaultSpeaker, 'multi_male_mariano_v3_uranus_bigtts');
   assert.equal(loadConfig({ VOLC_API_KEY: 'test-key', LIVE_TTS_SPEAKER: 'zh_male_xuanyijieshuo_uranus_bigtts' }).tts.defaultSpeaker, 'multi_male_xuanyijieshuo_v3_uranus_bigtts');
 
-  // Unmapped legacy 1.0/2.0 speaker fails fast at startup with clear migration guidance
-  assert.throws(() => loadConfig({ VOLC_API_KEY: 'test-key', LIVE_TTS_SPEAKER: 'pt_male_unmapped_uranus_bigtts' }), /VOLC_TTS_RESOURCE_ID=seed-tts-2\.0/);
-  assert.throws(() => loadConfig({ VOLC_API_KEY: 'test-key', LIVE_TTS_SPEAKER: 'zh_female_legacy_moon_bigtts' }), /VOLC_TTS_RESOURCE_ID=seed-tts-2\.0/);
+  // Unmapped legacy 1.0/2.0 speaker with no explicit endpoint keeps running on 2.0 after upgrade
+  for (const speaker of ['pt_male_unmapped_uranus_bigtts', 'zh_female_legacy_moon_bigtts']) {
+    const kept = loadConfig({ VOLC_API_KEY: 'test-key', LIVE_TTS_SPEAKER: speaker });
+    assert.equal(isLegacyVolcTts(kept.tts), true);
+    assert.equal(kept.tts.url, LEGACY_VOLC_TTS_V2_URL);
+    assert.equal(kept.tts.resourceId, LEGACY_VOLC_TTS_V2_RESOURCE);
+    assert.equal(kept.tts.defaultSpeaker, speaker);
+  }
+  // An explicit 3.0 choice with an unmapped legacy speaker still fails fast with guidance
+  assert.throws(() => loadConfig({ VOLC_API_KEY: 'test-key', VOLC_TTS_URL: DEFAULT_VOLC_TTS_V3_URL, LIVE_TTS_SPEAKER: 'pt_male_unmapped_uranus_bigtts' }), /VOLC_TTS_RESOURCE_ID=seed-tts-2\.0/);
 
   // Existing deployment pinning ONLY legacy SSE URL infers seed-tts-2.0 and legacy speaker
   const pinnedLegacyUrl = loadConfig({ VOLC_API_KEY: 'test-key', VOLC_TTS_URL: LEGACY_VOLC_TTS_V2_URL });

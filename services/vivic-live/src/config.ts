@@ -306,11 +306,15 @@ export function loadConfig(env = process.env): Config {
   if (urlIsV3 && resourceIsLegacy) {
     throw new Error(`VOLC_TTS_URL (${rawTtsUrl}) 为 3.0 地址，不能搭配旧版资源 (${explicitTtsResource})`);
   }
-  const volcLegacyTts = urlIsLegacy || resourceIsLegacy;
+  const rawSpeaker = env.LIVE_TTS_SPEAKER?.trim();
+  // Upgrades keep old configs alive: an unmapped 1.0/2.0 voice with no explicit endpoint stays on 2.0.
+  const keepLegacyForSpeaker = Boolean(
+    rawSpeaker && ttsProvider === 'volc' && !rawTtsUrl && !explicitTtsResource && isUnmappedLegacyVolcVoiceId(rawSpeaker),
+  );
+  const volcLegacyTts = urlIsLegacy || resourceIsLegacy || keepLegacyForSpeaker;
   const ttsResourceId = explicitTtsResource || (volcLegacyTts ? LEGACY_VOLC_TTS_V2_RESOURCE : DEFAULT_VOLC_TTS_V3_MODEL);
   const ttsUrl = rawTtsUrl || (volcLegacyTts ? LEGACY_VOLC_TTS_V2_URL : DEFAULT_VOLC_TTS_V3_URL);
   const defaultVolcSpeaker = volcLegacyTts ? legacyVoiceId(DEFAULT_VOICE.id) : DEFAULT_VOICE.id;
-  const rawSpeaker = env.LIVE_TTS_SPEAKER?.trim();
   if (rawSpeaker && ttsProvider === 'volc' && !volcLegacyTts && isUnmappedLegacyVolcVoiceId(rawSpeaker)) {
     throw new Error(`LIVE_TTS_SPEAKER (${rawSpeaker}) 为旧版 1.0/2.0 音色且无已核实的 3.0 映射，请改选 3.0 音色（如 ${DEFAULT_VOICE.id}）或显式设置 VOLC_TTS_RESOURCE_ID=seed-tts-2.0 保留旧版`);
   }

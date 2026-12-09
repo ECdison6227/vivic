@@ -18,7 +18,9 @@ export function isValidSecret(value) {
 
 export function isLoopbackHostname(hostname) {
   const clean = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
-  return clean === 'localhost' || clean === '127.0.0.1' || clean === '::1' || clean.startsWith('127.');
+  if (clean === 'localhost' || clean === '::1') return true;
+  const octets = clean.split('.');
+  return octets.length === 4 && octets[0] === '127' && octets.every((o) => /^\d{1,3}$/.test(o) && Number(o) <= 255);
 }
 
 export function hasLoopbackTrustedProxy(proxies) {
