@@ -17,14 +17,14 @@
 
 回合推送使用原版 `agent_end` 钩子。安装向导默认设置 `plugins.entries.vivic-home.hooks.allowConversationAccess=true`，已有部署需核对该配置。
 
-| 时机与接收手机 | `kind` / 通知 `tag` | 固定正文 |
+| 时机与接收手机 | `data.kind` | `data.body` 固定正文 |
 | --- | --- | --- |
-| `agent_end`，`cron` 回合成功且有可见回复，发送给所属用户的手机；归属未知时发送给主人 | `reminder` | Vivic 有一条提醒 |
-| `agent_end`，`user` 回合成功且有可见回复，发起手机或会话所属用户的手机节点离线 | `reply` | Vivic 回复你了 |
+| 定时任务成功且有可见回复，任务未设为 `delivery.mode = "none"` 时发给所属用户的手机，归属未知时发给主人 | `reminder` | Vivic 有一条提醒 |
+| 用户回合成功且有可见回复，只发给已登记且离线的发起手机。仅在没有发起设备记录时按会话归属查找离线手机 | `reply` | Vivic 回复你了 |
 | 电视的 `vivic.tv.confirm.request` 通过身份检查，目标仍有效，手机打开原通知失败（离线或无应答） | `reminder` | Vivic 有一条提醒 |
 | `exec.approval.requested` 或 `plugin.approval.requested`，网关待审批记录绑定了有审批权限的审核手机或发起手机 | `approval` | Vivic 需要你确认一下 |
 
-心跳、静默回复、空回复均跳过。同一用户每种通知在 60 秒内最多发送一次，电视确认与定时提醒共用提醒额度。全部推送只含固定文案。收件人判定见[家庭消息协议](../../docs/home-inbox-protocol.md#安卓系统推送)。
+电脑发起的回合、心跳、静默回复和空回复均跳过。同一用户每种通知在 60 秒内最多发送一次，电视确认与定时提醒共用提醒额度。FCM 只发送数据消息，`data` 包含 `kind`、固定标题 `title: "Vivic"` 和固定正文 `body`，`android.priority` 为 `HIGH`。安卓端设置通知渠道和标签，并决定显示与去重。[家庭消息协议](../../docs/home-inbox-protocol.md#安卓系统推送)
 
 审批订阅使用宿主的本机默认连接。在远端模式或指定 `OPENCLAW_GATEWAY_URL` 时，SDK 不授予这条连接本机审批身份，插件会记录提示。订阅期间宿主会把它计作在线审批客户端，即使个别请求没有匹配的手机，这类请求也可能等到超时。
 

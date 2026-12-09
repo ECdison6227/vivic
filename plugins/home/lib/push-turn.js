@@ -63,11 +63,9 @@ async function sessionUser(api, config, ctx) {
   return config.byUser.get(id);
 }
 
-async function cronUser(api, push, ctx) {
-  const config = push.home.config;
+async function cronUser(api, config, ctx, job) {
   const target = androidUser(config,ctx.sessionKey);
   if (target) return target;
-  const job = ctx.jobId && push.resolveGateway?.()?.cron?.getJob(ctx.jobId);
   // The isolated execution transcript can have a different creator from the originating conversation.
   const source = job?.sourceConversation;
   if (source) {
@@ -82,9 +80,9 @@ export function registerPushTurnHooks(api, getPush) {
   function remember(runId, sessionKey, deviceId) {
     const push = getPush();
     if (!push || !runId || !sessionKey) return;
-    const origins = push.turnPhones;
+    const origins = push.turnOrigins;
     const old = origins.get(runId);
-    if (!old && !push.home.config.byPhone.has(deviceId)) return;
+    if (!old && !deviceId) return;
     // The host can clear api.runContext on lifecycle.end before the asynchronous agent_end hook.
     // Keep only ingress identity until completion; bound commands which never start an agent.
     if (!old && origins.size >= 4096) origins.delete(origins.keys().next().value);
@@ -114,17 +112,19 @@ export function registerPushTurnHooks(api, getPush) {
       const config = push.home.config;
       const runId = ctx.runId ?? event.runId;
       if (ctx.runId && event.runId && ctx.runId !== event.runId) return;
-      const origin = ctx.trigger === 'user' && push.turnPhones.get(runId);
+      const origin = ctx.trigger === 'user' && push.turnOrigins.get(runId);
       if (origin && (origin.ambiguous || origin.sessionKey !== ctx.sessionKey)) return;
-      if (origin && event.success) push.turnPhones.delete(runId);
+      if (origin && event.success) push.turnOrigins.delete(runId);
       if (!await hasVisibleAnswer(event) || push.closed) return;
       if (ctx.trigger === 'user') {
-        const user = config.byPhone.get(origin?.deviceId) ?? await sessionUser(api,config,ctx);
+        const user = origin ? config.byPhone.get(origin.deviceId) : await sessionUser(api,config,ctx);
         if (user?.pairedDeviceId && push.offline(user.pairedDeviceId))
           await push.notify(user.pairedDeviceId,'reply',() => push.offline(user.pairedDeviceId));
         return;
       }
-      const recipient = await cronUser(api,push,ctx);
+      const job = ctx.jobId && push.resolveGateway?.()?.cron?.getJob(ctx.jobId);
+      if (job?.delivery?.mode === 'none') return;
+      const recipient = await cronUser(api,config,ctx,job);
       const id = recipient ? recipient.pairedDeviceId : push.firstOwner((await push.listPairs()).paired);
       if (id) await push.notify(id,'reminder',() => true,!recipient);
     } catch {

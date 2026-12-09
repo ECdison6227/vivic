@@ -203,6 +203,12 @@
 | `vivic.tv.devices.revoke` | `operator.read` | `{deviceId}` → `{ok:true}`。同上，仅可移除已配对、已登记的非主人手机。 |
 | `vivic.tv.pair.create` | `operator.write` | `{nonce?}` → `{setupCode,url,tlsFingerprintSha256}`。仅已配对的主人手机。 |
 
+手机系统推送使用 FCM 数据消息，`message` 形如 `{token,data:{kind,title:"Vivic",body},android:{priority:"HIGH"}}`。安卓端用固定正文显示通知，自行设置渠道、标签并去重。
+
+- `reply` 用于成功且有可见回复的用户回合。`reply_dispatch` 或 `message_received` 记录已认证的发起设备，`agent_end` 仅向发起设备为已登记手机且节点离线的用户推送。电脑发起或设备记录冲突时跳过。仅在没有发起设备记录时按会话归属查找离线手机。
+- `reminder` 用于电视确认时手机打开原通知失败，以及成功且有可见回复的定时任务。任务显式设置 `delivery.mode = "none"` 时跳过推送，包括原本应由主人接收的提醒。
+- `approval` 只发给网关待审批记录中有审批权限的已登记审核手机或发起手机。固定文案和完整消息示例见[家庭消息协议](../home-inbox-protocol.md#安卓系统推送)。
+
 电视问答只把固定提示词和该用户七天内最近八轮问答交给无会话模型接口。历史存于插件 SQLite。普通聊天列表和历史查询无法读取。模型完成后向发起电视发送一个文字 `delta` 和结束帧。 网关每次按有效的 `operator.admin` 令牌识别主人。登记的成年主人换机后，新手机立即受保护。配置标记 `owner: true` 的手机也受撤销保护。无法确认有效成年主人时，拒绝撤销所有手机。
 
 插件错误码为 `INVALID_REQUEST`（字段或选择无效）、`INVALID`（通知键、焦点或遥控参数无效）、`FORBIDDEN`（设备、用户或目标越权）、`DISABLED`（当前用户禁用电视问答）和 `UNAVAILABLE`（存储、节点、代理或配对条件暂不可用）。网关先检查连接的 scope。问答受理后的错误由回答节点命令传回。

@@ -119,8 +119,8 @@ test('按真实宿主审批事件和登记身份定向推送，正反两种事�
     await onEvent({event:kind+'.approval.requested',payload});
   }
   const alerts = f.requests.filter(r => r.url === sendUrl).map(r => JSON.parse(r.body).message);
-  const expected = {token:fcmToken,notification:{title:'Vivic',body:'Vivic 需要你确认一下'},
-    android:{priority:'HIGH',notification:{channel_id:'vivic_alerts',tag:'approval'}},data:{kind:'approval'}};
+  const expected = {token:fcmToken,data:{kind:'approval',title:'Vivic',body:'Vivic 需要你确认一下'},
+    android:{priority:'HIGH'}};
   assert.deepEqual(alerts,[expected,expected]);
   f.push.close();
   assert.equal(stops,1);
@@ -184,8 +184,8 @@ test('电视打开原通知成功时免推，节点无应答或离线时只给�
   assert.equal(await confirm(),'UNAVAILABLE');
   await new Promise(resolve => setImmediate(resolve));
   const messages = f.requests.filter(r => r.url === sendUrl).map(r => JSON.parse(r.body).message);
-  const expected = {token:fcmToken,notification:{title:'Vivic',body:'Vivic 有一条提醒'},
-    data:{kind:'reminder'},android:{priority:'HIGH',notification:{channel_id:'vivic_alerts',tag:'reminder'}}};
+  const expected = {token:fcmToken,data:{kind:'reminder',title:'Vivic',body:'Vivic 有一条提醒'},
+    android:{priority:'HIGH'}};
   assert.deepEqual(messages,[expected]);
 });
 
@@ -233,6 +233,24 @@ test('FCM 回应前换发的 token 得以保留，授权等待期间注销或服
   await f.notify();
   assert.equal(f.requests.filter(r => r.url === sendUrl).length,1);
   assert.equal(f.store.pushToken(deviceId),'reopened');
+});
+
+test('离线解绑后 FCM 返回 404 NOT_FOUND 和 UNREGISTERED，后续提醒跳过旧地址',async t => {
+  const f = setup(t);
+  const sent = [];
+  f.state.respond = async (url,options) => {
+    if (url === oauth) return oauthResult;
+    const {token} = JSON.parse(options.body).message;
+    sent.push(token);
+    return token === fcmToken ? stale : ok;
+  };
+  await f.notify();
+  assert.equal(f.store.pushToken(deviceId),undefined);
+  f.state.now += 60000;
+  await f.notify();
+  f.store.registerPush(deviceId,'new-address');
+  await f.notify();
+  assert.deepEqual(sent,[fcmToken,'new-address']);
 });
 
 test('授权失败不发送、不清除设备、不记录服务端回显', async t => {
@@ -286,8 +304,8 @@ test('agent_end 按本回合最后的可见答案判断；静默、仅工具或�
   const visible = completed([{type:'text',text:privateReply+'，文中提到 NO_REPLY。'}]);
   visible.messages.push({role:'custom',customType:'openclaw.nested-tool.v1',content:'宿主附加的工具观测'});
   await f.end('cron',visible);
-  assert.deepEqual(f.alerts(),[{token:fcmToken,notification:{title:'Vivic',body:'Vivic 有一条提醒'},
-    data:{kind:'reminder'},android:{priority:'HIGH',notification:{channel_id:'vivic_alerts',tag:'reminder'}}}]);
+  assert.deepEqual(f.alerts(),[{token:fcmToken,data:{kind:'reminder',title:'Vivic',body:'Vivic 有一条提醒'},
+    android:{priority:'HIGH'}}]);
 });
 
 test('离线回复按 chat.send 的发起设备或会话归属投递；复查断线、重连及未知网关状态',async t => {
@@ -313,8 +331,8 @@ test('离线回复按 chat.send 的发起设备或会话归属投递；复查断
   f.state.respond = async () => ok;
   dispatch('disconnected');
   await f.end('user',completed(),{sessionKey,runId:'disconnected'});
-  assert.deepEqual(f.alerts(),[{token:'second-token',notification:{title:'Vivic',body:'Vivic 回复你了'},
-    data:{kind:'reply'},android:{priority:'HIGH',notification:{channel_id:'vivic_alerts',tag:'reply'}}}]);
+  assert.deepEqual(f.alerts(),[{token:'second-token',data:{kind:'reply',title:'Vivic',body:'Vivic 回复你了'},
+    android:{priority:'HIGH'}}]);
 
   // Tool-restricted chat.send has message_received even when the claiming dispatch hook is skipped.
   const web = {messageId:'r2',sessionKey,content:privateReply,metadata:{provider:'webchat',surface:'webchat'}};
@@ -330,6 +348,42 @@ test('离线回复按 chat.send 的发起设备或会话归属投递；复查断
   f.push.resolveGateway = () => undefined;
   await f.end('user',completed(),{runId:'offline-unknown'});
   assert.equal(f.alerts().length,2);
+});
+
+test('电脑从任一网页入口发起或两个入口的设备冲突时，家人的离线手机都不收回复',async t => {
+  const f = turnFixture(t), sessionKey = phoneKey(second);
+  const desktop = {connId:'desktop',connect:{device:{id:'3'.repeat(64)},role:'operator',scopes:['operator.write']},
+    internal:{authenticatedOperator:true}};
+  const dispatch = runId => f.hooks.get('reply_dispatch')({ctx:buildChatCaller(desktop),sessionKey,runId});
+  const received = (runId,client) => withRequest({client},() => f.hooks.get('message_received')({
+    metadata:{provider:'webchat',surface:'webchat'},messageId:runId,sessionKey},{sessionKey}));
+  dispatch('dispatch-only');
+  await f.end('user',completed(),{sessionKey,runId:'dispatch-only'});
+  received('received-only',desktop);
+  await f.end('user',completed(),{sessionKey,runId:'received-only'});
+  dispatch('conflict');
+  received('conflict',{...desktop,connect:{...desktop.connect,device:{id:deviceId}}});
+  await f.end('user',completed(),{sessionKey,runId:'conflict'});
+  assert.deepEqual(f.alerts(),[]);
+
+  await f.end('user',completed(),{sessionKey,runId:'no-origin'});
+  assert.deepEqual(f.alerts().map(m => m.token),['second-token']);
+});
+
+test('明确关闭投递的定时任务跳过手机会话和默认主人，开启投递后才发提醒',async t => {
+  const f = turnFixture(t), jobId = 'job', isolated = 'agent:main:cron:job:run:isolated';
+  f.paired[0].createdAtMs = 1;
+  f.paired[0].tokens.operator.scopes = ['operator.admin'];
+  f.paired[0].scopes = ['operator.admin'];
+  f.jobs.set(jobId,{delivery:{mode:'none'}});
+  for (const sessionKey of [phoneKey(second),isolated])
+    await f.end('cron',completed(),{jobId,sessionKey});
+  assert.deepEqual(f.alerts(),[]);
+
+  f.jobs.set(jobId,{delivery:{mode:'announce'}});
+  for (const sessionKey of [phoneKey(second),isolated])
+    await f.end('cron',completed(),{jobId,sessionKey});
+  assert.deepEqual(f.alerts().map(m => m.token),['second-token',fcmToken]);
 });
 
 test('归属已知的会话和独立 cron 回到对应手机；无法归属的 cron 只找最早配对的有效成年主人',async t => {
@@ -388,6 +442,6 @@ test('最终回复只有宿主标记的可交付媒体时仍发提醒，只传�
   event.messages[0].openclawDelivery = {mediaUrls:['./私有文件.png']};
   await f.end('cron',event);
   assert.equal(f.alerts().length,1);
-  assert.deepEqual(f.alerts()[0].data,{kind:'reminder'});
+  assert.deepEqual(f.alerts()[0].data,{kind:'reminder',title:'Vivic',body:'Vivic 有一条提醒'});
   assert.doesNotMatch(JSON.stringify(f.alerts())+JSON.stringify(f.logs),/私有文件/);
 });

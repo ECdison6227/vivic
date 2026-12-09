@@ -172,6 +172,15 @@ test('手机推送登记按设备持久化，两种写方法都沿用收件箱�
   assert.doesNotMatch(JSON.stringify(f.logs),/私有登记地址|儿童地址/);
 });
 
+test('手机换发推送地址后重新登记，网关重启仍只保留新地址', async t => {
+  const f = fixture(t);
+  for (const token of ['解绑前的地址','重新绑定后的地址'])
+    ok(await f.request(adult,'push.register',{platform:'fcm',token}));
+  f.restart();
+  assert.deepEqual(f.query('SELECT device_id,token FROM push_devices'),
+    [{device_id:adult,token:'重新绑定后的地址'}]);
+});
+
 test('手机和网关共享的遮蔽样例，以及标题、替代文字和分隔码', () => {
   for (const {masked, ...notification} of cases)
     assert.equal(shouldMask(notification), masked, notification.title);

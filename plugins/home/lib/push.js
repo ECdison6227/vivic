@@ -21,7 +21,7 @@ function pairedOperator(device, kind) {
 
 export class PhonePush {
   seen = new WeakSet();
-  turnPhones = new Map();
+  turnOrigins = new Map();
 
   constructor(home, fcm, logger, listPairs = listDevicePairing) {
     this.home = home;
@@ -119,7 +119,7 @@ export class PhonePush {
   close() {
     if (this.closed) return;
     this.closed = true;
-    this.turnPhones.clear();
+    this.turnOrigins.clear();
     this.client?.stop();
     this.fcm.close();
   }

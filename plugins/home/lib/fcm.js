@@ -85,8 +85,7 @@ export function openFcm(path, logger, request = post, now = Date.now) {
         const bearer = cached && now() < cached.expiresAt - 300000 ? cached.token :
           await (refreshing ??= exchange().finally(() => { refreshing = undefined; }));
         if (lifetime.signal.aborted || !await eligible() || lifetime.signal.aborted || !current()) return;
-        const message = {token,notification:{title:'Vivic',body:copy[kind]},data:{kind},
-          android:{priority:'HIGH',notification:{channel_id:'vivic_alerts',tag:kind}}};
+        const message = {token,data:{kind,title:'Vivic',body:copy[kind]},android:{priority:'HIGH'}};
         const result = await sendRequest(sendUrl,{'content-type':'application/json',authorization:'Bearer '+bearer},
           JSON.stringify({message}));
         if (lifetime.signal.aborted) return;
