@@ -6,8 +6,8 @@ function normalize(value) {
 const zhCredential = '(?:密[码碼钥鑰]|口令|令牌|凭据|憑據)';
 const enCredential = '(?:password|passcode|passphrase|pin|otp|totp|token|key|credentials?|(?:api|secret|private|access|security)[-\\s]+(?:key|token|code))';
 const secretNoun = '(?:' + zhCredential + '|\\b' + enCredential + '\\b)';
-// Remove only an unanswered question at the end of the message. In particular,
-// a question in the title followed by a value in the body is still an issuance.
+const credentialMention = new RegExp(secretNoun, 'i');
+const questionCue = /\?|[吗嗎呢][。.!]*$|什么|什麼|多少|能否|能不能|是不是|^(?:what|which|how|do|does|did|can|could|would|is|are|have)\b/i;
 const queryWord = /(?:(?:是|为|為|有)[ \t]*)?(?:什么|什麼|多少|哪个|哪一个)(?:位|来着)?/;
 const queryAction = /(?:是不是|能不能|可不可以)(?:(?:要|需要)?(?:再|重新)?(?:说|念|练)(?:一次|一遍)|告诉我)?/;
 const queryPhrase = '(?:' + [queryWord.source, queryAction.source, '吗', '嗎', '呢'].join('|') + ')';
@@ -66,9 +66,21 @@ function messagePickups(title, body) {
   return [parsePickups(title), parsePickups(body)];
 }
 
+function hasTextAfterCredentialQuestion(title, body) {
+  // Android puts the ordinary or expanded body in text. Only message text can
+  // answer a question. Check before removing pickup numbers or any other text.
+  const message = title + '\n' + body;
+  if (!credentialMention.test(message)) return false;
+  const parts = message.split(/[\r\n\u2028\u2029]+|(?<=[?。!])(?=[^?。!])/u)
+    .map(part => part.trim()).filter(Boolean);
+  return parts.slice(0, -1).some(part => credentialMention.test(part) &&
+    (unansweredQuestion.test(part) || questionCue.test(part)));
+}
+
 export function shouldMask(p) {
   if (p.masked === true) return true;
   const fields = [p.title, p.text, p.conversationTitle, p.category].map(normalize);
+  if (hasTextAfterCredentialQuestion(fields[0], fields[1])) return true;
   const message = messagePickups(fields[0], fields[1]);
   const metadata = fields.slice(2).map(parsePickups);
   if ([...message, ...metadata].some(section => section.invalid)) return true;

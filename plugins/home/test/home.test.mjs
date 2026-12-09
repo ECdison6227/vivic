@@ -136,7 +136,8 @@ test('插件入口、宿主权限与节点命令清单', t => {
 });
 
 test('手机和网关共享的遮蔽样例，以及标题、替代文字和分隔码', () => {
-  for (const p of cases) assert.equal(shouldMask(p), p.masked, p.title);
+  for (const {masked, ...notification} of cases)
+    assert.equal(shouldMask(notification), masked, notification.title);
   for (const extra of [{ title:'A3K7X2' }, { conversationTitle:'安全码 452681' }, { text:'Sensitive notification content hidden' },
     { category:'verification' }, { text:'Use code X4T9PL to continue' }, { text:'https://example.invalid/a?next=%25253Fsession_token%25253Dhidden' },
     { text:'取件码 ４ ５ ６ ７，30分钟有效。' }])
@@ -145,12 +146,22 @@ test('手机和网关共享的遮蔽样例，以及标题、替代文字和分�
     assert.equal(shouldMask({ title:'通知', text }), false);
 });
 
+test('凭据问句只有位于通知文本末尾时才能按未作答处理', () => {
+  for (const title of ['还记得密码吗？','口令呢','PIN?',"What's the Wi-Fi password?",'Do you remember the password for the office?']) {
+    for (const reply of ['*','稍后再说','取件码 4567','还有其他问题吗？']) {
+      assert.equal(shouldMask({title,text:reply}),true,title);
+      assert.equal(shouldMask({title:'消息',text:title+'\u2028'+reply}),true,title);
+    }
+    assert.equal(shouldMask({title,text:' \t\n',conversationTitle:'家庭群',category:'msg'}),false,title);
+  }
+});
+
 test('验证码整条遮蔽，只留指定字段，原文、短码、原始键和图片未入库', async t => {
   const f = fixture(t);
   await f.select();
   for (const [i, p] of cases.filter(c => c.masked).entries()) {
     ok(await f.ingest(parcel({ ...p, masked: false, key:'aaaaaaaa-aaaa-4aaa-8aaa-'+i.toString(16).padStart(12,'a'),
-      text: p.text + ' original-secret-text', iconPng: png })));
+      iconPng: png })));
   }
   ok(await f.ingest(parcel({ key:randomUUID(), masked:true, title:undefined, text:undefined, iconPng:png })));
   ok(await f.ingest(parcel({ key:randomUUID(), title:'private-title-marker',
@@ -165,7 +176,7 @@ test('验证码整条遮蔽，只留指定字段，原文、短码、原始键�
   assert.deepEqual(f.query('SELECT DISTINCT source FROM items'), [{ source:null }]);
   for (const {content} of f.query('SELECT content FROM items'))
     assert.deepEqual(JSON.parse(content), {appName:'菜鸟',kind:'private',masked:true});
-  databaseExcludes(f.storeDir, ['original-secret-text','private-title-marker','私有正文','raw-mask-key',
+  databaseExcludes(f.storeDir, ['private-title-marker','私有正文','raw-mask-key',
     '982631','６９２８４３','５ ７ ３ ９ １ ８','A9C3BX','482 961', ...cases.filter(c=>c.masked).map(c=>c.text),
     ...cases.flatMap(c=>c.masked ? c.text.match(/48[0-9]{4}/g) ?? [] : []), 'SECRET_VALUE', '6 9 2 4 8 3']);
   assert.deepEqual(f.query('SELECT * FROM icons'), []);

@@ -101,5 +101,15 @@
   {"title":"家庭群","text":"口令是什么？答案是 mountain-river。","masked":true},
   {"title":"口令是什么？","text":"mountain-river","masked":true},
   {"title":"驿站","text":"取件码：4821\nmountain-river","masked":true},
-  {"title":"提醒","text":"PIN: ???","masked":true}
+  {"title":"提醒","text":"PIN: ???","masked":true},
+  {"title":"还记得密码吗？","text":"mountain-river","masked":true},
+  {"title":"What's the Wi-Fi password?","text":"sunny-day-42","masked":true},
+  {"title":"口令呢？","text":"7734","masked":true},
+  {"title":"还记得密码吗","text":"稍后再说","masked":true},
+  {"title":"Do you remember the PIN for this device?","text":"blue-stone","masked":true},
+  {"title":"通知","text":"口令呢？\n展开通知中的文字","masked":true},
+  {"title":"通知","text":"还记得密码吗？下一行再说。","masked":true},
+  {"title":"今天练习的口令是什么？","text":"","masked":false},
+  {"title":"还记得密码吗？","text":" \t\n","conversationTitle":"家庭群","category":"msg","masked":false},
+  {"title":"What's the Wi-Fi password?","text":"","masked":false}
 ]
