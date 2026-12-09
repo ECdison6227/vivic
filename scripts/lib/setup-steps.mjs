@@ -737,7 +737,8 @@ function collectRawOutput(result, redactSecrets = []) {
 function isMissingConfigError(result) {
   if (result?.error) return false;
   const text = `${result?.stderr ?? ''}\n${result?.stdout ?? ''}`;
-  return /\b(enoent|not found|not set|does not exist|no such|missing|undefined|unset)\b|未找到|未设置|不存在/i.test(text);
+  // 新版 OpenClaw 删掉的设置项会报 Unknown config path，删掉的项不可能生效，按未设置处理。
+  return /\b(enoent|not found|not set|does not exist|no such|missing|undefined|unset)\b|unknown config path|未找到|未设置|不存在/i.test(text);
 }
 
 function normalizeContext(options = {}) {

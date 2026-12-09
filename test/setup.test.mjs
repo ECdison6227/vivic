@@ -592,6 +592,18 @@ test('stepApplyDefaults uses pre-onboard snapshot to preserve user-set values (i
     assert.deepEqual(selfHostCalls.find((c) => c.args[0] === 'qr').args, ['qr', '--limited', '--json', '--no-ascii', '--public-url', `${selfHostedBase}/${id.tunnelId}`]);
     delete onlineCfg.plugins.entries['vivic-relay'].config.publicBaseUrl;
 
+    // OpenClaw 2026.11.13 起删了 allowInsecureAuth，读它报 Unknown config path：按未设置处理，仍给公网码
+    const { calls: removedKeyCalls, exec: removedKeyExec } = createFakeExec((_bin, args) => {
+      if (args[2] === 'gateway.controlUi.allowInsecureAuth') {
+        return { status: 1, stdout: '{"ok":false,"error":{"type":"cli_error","message":"Unknown config path: gateway.controlUi.allowInsecureAuth. Run openclaw config schema to inspect valid paths."}}\n', stderr: '', error: null };
+      }
+      if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') return configGet(onlineCfg, args[2]);
+      if (args[0] === 'qr') return ok(JSON.stringify({ setupCode: 'REMOTE-CODE', gatewayUrl: liveUrl, access: 'limited' }));
+      throw new Error(`Unexpected command: ${args.join(' ')}`);
+    });
+    await runPair({ exec: removedKeyExec, io, stateDir: pairState, env: {}, renderQr: async () => '[QR]' });
+    assert.deepEqual(removedKeyCalls.find((c) => c.args[0] === 'qr').args, ['qr', '--limited', '--json', '--no-ascii', '--public-url', liveUrl]);
+
     // 停用中继时回退局域网/Tailscale（不传 --public-url）
     onlineCfg.plugins.entries['vivic-relay'].config.enabled = false;
     const { calls: offCalls, exec: offExec } = createFakeExec((_bin, args) => {
