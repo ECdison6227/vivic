@@ -33,7 +33,7 @@ const directory = fileURLToPath(new URL('.', import.meta.url));
 
 function fixture(t, packages, overrides = {}) {
   const root = mkdtempSync(join(directory, '.test-home-'));
-  const methods = new Map(), policies = new Map(), pushes = [], logs = [], broadcasts = [];
+  const methods = new Map(), policies = new Map(), hooks = new Map(), pushes = [], logs = [], broadcasts = [];
   const logger = Object.fromEntries(['debug','info','warn','error','trace'].map(l => [l, (...args) => logs.push(args)]));
   let service, rpcHook;
   const jobs = [], calls = [], devices = [
@@ -43,8 +43,10 @@ function fixture(t, packages, overrides = {}) {
   const scheduler = {signal:new AbortController().signal, schedule: job => jobs.push(job)};
   const online = new Map([tv,tv2].map(id => [id,{connId:'node-'+id}]));
   const context = {gatewayTlsFingerprint:'aa:'.repeat(31)+'aa',nodeRegistry:online};
-  const api = { pluginConfig: { users: overrides.users ?? people, tvDeviceIds: overrides.tvDeviceIds ?? [tv, tv2], packages }, config: { gateway: { bind:'lan', port: 18789, tls: { enabled: true } } },
+  const api = { pluginConfig: { users: overrides.users ?? people, tvDeviceIds: overrides.tvDeviceIds ?? [tv, tv2], packages,
+      push:{fcm:{serviceAccountPath:join(root,'missing-fcm.json')}} }, config: { gateway: { bind:'lan', port: 18789, tls: { enabled: true } } },
     runtime: { llm:overrides.llm, state: { resolveStateDir: () => root } }, logger,
+    on(name, handler) { hooks.set(name,handler); },
     registerGatewayMethod(name, handler, { scope }) { methods.set(name, { handler, scope }); },
     registerNodeInvokePolicy(policy) {
       assert.deepEqual(policy.defaultPlatforms, ['android']);
@@ -81,7 +83,9 @@ function fixture(t, packages, overrides = {}) {
     const gatewayEvents = createGatewayEvents({
       pluginId: service.id, lease: { assertActive() {} }, broadcast: (...frame) => broadcasts.push(frame),
     });
+    const beforeStart = logs.length;
     service.start({ config: api.config, scheduler, logger, gatewayEvents });
+    assert.deepEqual(logs.splice(beforeStart),[['未配置 FCM 服务帐号，安卓系统推送已关闭']]);
   };
   install();
   t.after(() => { service.stop(); rmSync(root, { recursive: true, force: true }); });
@@ -100,7 +104,7 @@ function fixture(t, packages, overrides = {}) {
     const db = new DatabaseSync(join(storeDir, 'inbox.sqlite'), { readOnly: true });
     try { return db.prepare(sql).all().map(r => ({ ...r })); } finally { db.close(); }
   }
-  return { methods, policies, pushes, logs, broadcasts, request, storeDir, query, route, jobs, calls, devices, context,
+  return { methods, policies, hooks, pushes, logs, broadcasts, request, storeDir, query, route, jobs, calls, devices, context,
     intercept(fn) { rpcHook = fn; }, restart() { service.stop(); install(); },
     select: (device = adult, userId = 'a', tvId = tv) => request(device, 'tv.users.switch', { tvId, userId }),
     digest: (userId = 'a', device = tv) => request(device, 'tv.digest.list', { userId }),
@@ -122,9 +126,11 @@ function databaseExcludes(dir, secrets) {
 test('插件入口、宿主权限与节点命令清单', t => {
   const f = fixture(t);
   assert.equal(plugin.id, 'vivic-home');
+  assert.deepEqual([...f.hooks.keys()].sort(),['agent_end','message_received','reply_dispatch']);
   assert.deepEqual(manifest.contracts.gatewayMethodDispatch, ['authenticated-request']);
   assert.deepEqual(Object.fromEntries([...f.methods].map(([k,v]) => [k,v.scope])), {
     'vivic.inbox.ingest':'operator.write', 'vivic.inbox.list':'operator.read', 'vivic.tv.users.switch':'operator.read',
+    'vivic.push.register':'operator.write', 'vivic.push.unregister':'operator.write',
     'vivic.tv.users.list':'operator.read', 'vivic.tv.ask':'operator.read', 'vivic.tv.state.get':'operator.read',
     'vivic.tv.devices.list':'operator.read', 'vivic.tv.devices.revoke':'operator.read', 'vivic.tv.pair.create':'operator.write',
     'vivic.tv.digest.list':'operator.read', 'vivic.tv.confirm.request':'operator.read', 'vivic.tv.image.get':'operator.read',
@@ -133,6 +139,37 @@ test('插件入口、宿主权限与节点命令清单', t => {
   });
   assert.deepEqual([...f.policies.keys()].sort(), ['vivic.inbox.open','vivic.tv.answer.push','vivic.tv.digest.push',
     'vivic.tv.key','vivic.tv.media','vivic.tv.text','vivic.tv.wifi.join','vivic.tv.wifi.list']);
+});
+
+test('手机推送登记按设备持久化，两种写方法都沿用收件箱鉴权', async t => {
+  const f = fixture(t);
+  const params = {token:'私有登记地址',platform:'fcm'};
+  const register = (device, p = params) => f.request(device,'push.register',p);
+  for (const device of [tv,guest,stranger]) {
+    missing(await register(device));
+    missing(await f.request(device,'push.unregister'));
+  }
+  for (const method of ['push.register','push.unregister']) {
+    for (const extra of [{internal:{}},{internal:{authenticatedOperator:true,syntheticClient:true}},{invalidated:true}])
+      missing(await f.request(adult,method,method.endsWith('.register') ? params : {},extra));
+  }
+  for (const p of [{}, {...params,token:'   '}, {...params,token:1}, {...params,token:'a'.repeat(4097)},
+    {...params,platform:'apns'}, {...params,deviceId:other}]) assert.equal((await register(adult,p)).error.code,'INVALID_REQUEST');
+  ok(await register(adult,{...params,token:'a'.repeat(4096)}));
+  ok(await register(adult));
+  ok(await register(child,{...params,token:'儿童地址'}));
+  f.restart();
+  const rows = () => f.query('SELECT device_id,token FROM push_devices ORDER BY device_id');
+  assert.deepEqual(rows(),[{device_id:adult,token:params.token},{device_id:child,token:'儿童地址'}]);
+  assert.equal((await f.request(child,'push.unregister',{deviceId:adult})).error.code,'INVALID_REQUEST');
+  ok(await f.request(child,'push.unregister'));
+  ok(await f.request(child,'push.unregister'));
+  assert.equal((await register(other)).error.code,'INVALID_REQUEST');
+  assert.deepEqual(rows(),[{device_id:adult,token:params.token}]);
+  ok(await f.request(adult,'push.unregister'));
+  ok(await register(other));
+  assert.deepEqual(rows(),[{device_id:other,token:params.token}]);
+  assert.doesNotMatch(JSON.stringify(f.logs),/私有登记地址|儿童地址/);
 });
 
 test('手机和网关共享的遮蔽样例，以及标题、替代文字和分隔码', () => {

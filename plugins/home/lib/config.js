@@ -22,5 +22,7 @@ export function readConfig(raw = {}) {
   const defaults = manifest.configSchema.properties.packages.properties;
   const packages = Object.fromEntries(Object.entries(defaults).map(([kind, schema]) =>
     [kind, new Set(raw.packages?.[kind] ?? schema.default)]));
-  return { byUser, byPhone, ownerId, tvs, packages };
+  const serviceAccountPath = raw.push?.fcm?.serviceAccountPath ??
+    manifest.configSchema.properties.push.properties.fcm.properties.serviceAccountPath.default;
+  return { byUser, byPhone, ownerId, tvs, packages, serviceAccountPath };
 }

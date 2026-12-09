@@ -123,13 +123,14 @@ test('readPluginManifests reads all 7 plugin IDs and absolute paths in order', (
   );
 });
 
-test('DEFAULT_CONFIG_ENTRIES contains all 7 expected default paths and values', () => {
+test('DEFAULT_CONFIG_ENTRIES contains the expected default paths and values', () => {
   assert.deepEqual(DEFAULT_CONFIG_ENTRIES, [
     ['gateway.bind', 'lan'],
     ['gateway.tls.enabled', true],
     ['gateway.tls.autoGenerate', true],
     ['plugins.entries.vivic-replies.hooks.allowConversationAccess', true],
     ['plugins.entries.vivic-phone.hooks.allowConversationAccess', true],
+    ['plugins.entries.vivic-home.hooks.allowConversationAccess', true],
     ['plugins.entries.canvas.enabled', false],
     ['tools.deny', ['canvas']],
   ]);
@@ -395,6 +396,7 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
       entries: {
         'vivic-replies': { hooks: { allowConversationAccess: true } },
         'vivic-phone': { hooks: { allowConversationAccess: true } },
+        'vivic-home': { hooks: { allowConversationAccess: true } },
         canvas: { enabled: false },
       },
     },
@@ -538,6 +540,7 @@ test('stepApplyDefaults uses pre-onboard snapshot to preserve user-set values (i
     plugins: {
       entries: {
         'vivic-phone': { hooks: { allowConversationAccess: true } },
+        'vivic-home': { hooks: { allowConversationAccess: true } },
       },
     },
   });

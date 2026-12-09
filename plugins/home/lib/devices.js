@@ -33,7 +33,7 @@ function hasAdminToken(device) {
 
 // device.pair.list exposes the approved role and scopes separately from the
 // token summaries. Historical grants or a token alone cannot establish ownership.
-function isPairedOwner(device) {
+export function isPairedOwner(device) {
   return (device?.role === 'operator' || Array.isArray(device?.roles) && device.roles.includes('operator')) &&
     Array.isArray(device.scopes) && device.scopes.includes('operator.admin') && hasAdminToken(device);
 }
@@ -69,6 +69,8 @@ export class FamilyDevices {
     check();
     const result = await this.rpc('device.pair.remove', { deviceId });
     if (result?.deviceId !== deviceId) unavailable();
+    this.home.store.unregisterPush(deviceId);
+    this.home.push?.sync();
     return {ok:true};
   }
   async create(deviceId, context, check) {

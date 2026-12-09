@@ -43,7 +43,7 @@ test('电视只读 scope 支持十个电视 RPC，手机遥控、配对和通知
     const authoritative = normalize(name,scope);
     (satisfied(authoritative.scope,guestScopes) ? admitted : denied).push(name);
   }},assert.fail);
-  assert.deepEqual(denied.sort(),['vivic.inbox.ingest','vivic.tv.key','vivic.tv.media','vivic.tv.pair.create',
+  assert.deepEqual(denied.sort(),['vivic.inbox.ingest','vivic.push.register','vivic.push.unregister','vivic.tv.key','vivic.tv.media','vivic.tv.pair.create',
     'vivic.tv.text','vivic.tv.wifi.join','vivic.tv.wifi.list']);
   assert.ok(admitted.includes('vivic.tv.focus.report'));
   assert.equal(admitted.filter(n => n.startsWith('vivic.tv.')).length,10);

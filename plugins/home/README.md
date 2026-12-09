@@ -6,10 +6,27 @@
 
 - **做什么**　手机通知经过遮蔽、分类和七天清理。电视读取当前成年人的摘要、发起问答或管理已配对手机。
 - **入口**　`index.js` 注册方法、安卓节点策略与网关服务。设备身份来自已认证的连接。
-- **对外接口**　下表列出十八个网关方法。手机可以遥控指定电视。电视向手机报告输入框焦点，摘要、回答和打开通知按设备定向投递。
+- **对外接口**　下表列出二十个网关方法。手机可以遥控指定电视。电视向手机报告输入框焦点，摘要、回答和打开通知按设备定向投递。
 - **本地跑和测**　在本目录运行 `node --test`。测试经过注册的方法、真实 SQLite 文件和宿主的配对、命令放行与事件代码。
 - **常改的地方**　配置和包名在 `openclaw.plugin.json`；通知分类、投影及存储在 `lib/classify.js`、`lib/protocol.js`、`lib/store.js`；问答、设备管理和节点投递分别在 `lib/ask.js`、`lib/devices.js`、`lib/node-policy.js`。
 - **依赖与版本**　使用 Node.js 自带的 SQLite 及 OpenClaw 提供的 SDK。已核对宿主 2026.11.10 和 2026.11.13。运行需要 Node.js 24.16 或受宿主支持的更新版本。
+
+## 安卓系统推送
+
+在插件配置的 `push.fcm.serviceAccountPath` 指定 Firebase 服务帐号 JSON，默认读取 `~/.vivic-secrets/fcm-service-account.json`。该帐号需有目标项目的 FCM 发送权限。插件用独立 HTTPS Agent 获取和缓存 OAuth 令牌，提前五分钟刷新。缺少凭据时启动日志提示一次，手机仍可登记和注销。
+
+回合推送使用原版 `agent_end` 钩子。安装向导默认设置 `plugins.entries.vivic-home.hooks.allowConversationAccess=true`，已有部署需核对该配置。
+
+| 时机与接收手机 | `kind` / 通知 `tag` | 固定正文 |
+| --- | --- | --- |
+| `agent_end`，`cron` 回合成功且有可见回复，发送给所属用户的手机；归属未知时发送给主人 | `reminder` | Vivic 有一条提醒 |
+| `agent_end`，`user` 回合成功且有可见回复，发起手机或会话所属用户的手机节点离线 | `reply` | Vivic 回复你了 |
+| 电视的 `vivic.tv.confirm.request` 通过身份检查，目标仍有效，手机打开原通知失败（离线或无应答） | `reminder` | Vivic 有一条提醒 |
+| `exec.approval.requested` 或 `plugin.approval.requested`，网关待审批记录绑定了有审批权限的审核手机或发起手机 | `approval` | Vivic 需要你确认一下 |
+
+心跳、静默回复、空回复均跳过。同一用户每种通知在 60 秒内最多发送一次，电视确认与定时提醒共用提醒额度。全部推送只含固定文案。收件人判定见[家庭消息协议](../../docs/home-inbox-protocol.md#安卓系统推送)。
+
+审批订阅使用宿主的本机默认连接。在远端模式或指定 `OPENCLAW_GATEWAY_URL` 时，SDK 不授予这条连接本机审批身份，插件会记录提示。订阅期间宿主会把它计作在线审批客户端，即使个别请求没有匹配的手机，这类请求也可能等到超时。
 
 ## 网关方法
 
@@ -17,6 +34,8 @@
 | --- | --- | --- |
 | `vivic.inbox.ingest` | `operator.write` | 通知变化 → `{ok:true,iconStored?}`。通知键无效返回 `INVALID`。 |
 | `vivic.inbox.list` | `operator.read` | `{}` → `{items:[...]}`，仅本人登记手机。 |
+| `vivic.push.register` | `operator.write` | `{token,platform:"fcm"}` → `{ok:true}`，登记或更新本人手机的推送地址，最长 4096。 |
+| `vivic.push.unregister` | `operator.write` | `{}` → `{ok:true}`，注销本人手机的推送地址，可重复调用。 |
 | `vivic.tv.users.list` | `operator.read` | `{}` → `{users:[{id,name,role,avatarRef,pairedDeviceId}]}`，登记手机和电视均可读。 |
 | `vivic.tv.users.switch` | `operator.read` | `{userId,tvId?}` → `{tvId,userId}`。电视只切自身；手机可指定电视。 |
 | `vivic.tv.state.get` | `operator.read` | `{tvId?}` → `{tvId,userId}`。首次选择前 `userId` 为 `null`。 |

@@ -23,6 +23,12 @@ export class Inbox {
       );
       CREATE INDEX IF NOT EXISTS expiry ON items(posted_at);
       CREATE TABLE IF NOT EXISTS icons (package_name TEXT PRIMARY KEY, png BLOB NOT NULL);
+      CREATE TABLE IF NOT EXISTS push_devices (
+        device_id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, approvals INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS push_times (
+        user_id TEXT NOT NULL, kind TEXT NOT NULL, sent_at INTEGER NOT NULL, PRIMARY KEY(user_id, kind)
+      );
       CREATE TABLE IF NOT EXISTS tv_users (tv_id TEXT PRIMARY KEY, user_id TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tv_turns (
         id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, created_at INTEGER NOT NULL, question TEXT NOT NULL, answer TEXT NOT NULL
@@ -44,6 +50,31 @@ export class Inbox {
   }
 
   selections() { return this.db.prepare('SELECT tv_id, user_id FROM tv_users').all(); }
+  registerPush(deviceId, token, approvals) {
+    // One atomic write. A caller can rotate its token but cannot displace another phone.
+    const result = this.db.prepare(`
+      INSERT INTO push_devices(device_id,token,approvals)
+      SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM push_devices WHERE token=? AND device_id<>?)
+      ON CONFLICT(device_id) DO UPDATE SET token=excluded.token, approvals=excluded.approvals
+    `).run(deviceId,token,approvals ? 1 : 0,token,deviceId);
+    return result.changes === 1;
+  }
+  pushToken(deviceId, approval = false) {
+    return this.db.prepare('SELECT token FROM push_devices WHERE device_id=? AND approvals>=?').get(deviceId,approval ? 1 : 0)?.token;
+  }
+  unregisterPush(deviceId) {
+    this.db.prepare('DELETE FROM push_devices WHERE device_id=?').run(deviceId);
+  }
+  clearInvalidPush(deviceId, token) {
+    this.db.prepare('DELETE FROM push_devices WHERE device_id=? AND token=?').run(deviceId,token);
+  }
+  claimPush(userId, kind, now) {
+    return this.db.prepare(`
+      INSERT INTO push_times VALUES(?,?,?)
+      ON CONFLICT(user_id,kind) DO UPDATE SET sent_at=excluded.sent_at
+      WHERE sent_at <= excluded.sent_at - 60000
+    `).run(userId,kind,now).changes === 1;
+  }
   select(tvId, userId) {
     this.db.prepare('INSERT INTO tv_users VALUES(?,?) ON CONFLICT(tv_id) DO UPDATE SET user_id=excluded.user_id').run(tvId,userId);
   }
@@ -76,6 +107,7 @@ export class Inbox {
   }
   prune(now) {
     return this.transaction(() => {
+      this.db.prepare('DELETE FROM push_times WHERE sent_at<=?').run(now - 60000);
       this.db.prepare('DELETE FROM tv_turns WHERE created_at<=?').run(now - week);
       const old = this.db.prepare('SELECT * FROM items WHERE posted_at<=?').all(now - week).map(row);
       for (const item of old) this.erase(item);

@@ -104,6 +104,7 @@ export const DEFAULT_CONFIG_ENTRIES = [
   ['gateway.tls.autoGenerate', true],
   ['plugins.entries.vivic-replies.hooks.allowConversationAccess', true],
   ['plugins.entries.vivic-phone.hooks.allowConversationAccess', true],
+  ['plugins.entries.vivic-home.hooks.allowConversationAccess', true],
   ['plugins.entries.canvas.enabled', false],
   ['tools.deny', ['canvas']],
 ];

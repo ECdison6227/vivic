@@ -79,6 +79,23 @@
         "uniqueItems": true,
         "default": []
       },
+      "push": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "fcm": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "serviceAccountPath": {
+                "type": "string",
+                "minLength": 1,
+                "default": "~/.vivic-secrets/fcm-service-account.json"
+              }
+            }
+          }
+        }
+      },
       "packages": {
         "type": "object",
         "additionalProperties": false,

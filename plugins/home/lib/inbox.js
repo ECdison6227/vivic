@@ -124,8 +124,14 @@ export class InboxGateway {
       return latest?.kind === 'needsConfirm' && latest.openKey === item.openKey && latest.postedAt > this.now() - week &&
         visible(latest, user, this.config.packages);
     };
-    await this.enqueue(deviceId, () => this.nodes.deliver(this.call, user.pairedDeviceId, open,
-      { itemId: item.id, key: item.openKey, packageName: item.packageName }, current));
+    try {
+      await this.enqueue(deviceId, () => this.nodes.deliver(this.call, user.pairedDeviceId, open,
+        { itemId: item.id, key: item.openKey, packageName: item.packageName }, current));
+    } catch (err) {
+      // A frozen phone can still have a registered node connection.
+      if (this.push && current()) void this.push.notify(user.pairedDeviceId,'reminder',current);
+      throw err;
+    }
     return { ok: true };
   }
 

@@ -17,6 +17,25 @@ export class HomeGateway extends InboxGateway {
     if (!this.config.byPhone.has(deviceId) && !this.config.tvs.has(deviceId)) forbidden();
   }
 
+  registerPush(deviceId,p,client) {
+    this.phone(deviceId);
+    fields(p,['platform','token']);
+    if (p.platform !== 'fcm' || typeof p.token !== 'string' || !p.token.trim() || p.token.length > 4096) invalid();
+    const scopes = client.connect.scopes;
+    const approvals = scopes.includes('operator.approvals') || scopes.includes('operator.admin');
+    if (!this.store.registerPush(deviceId,p.token,approvals)) invalid();
+    this.push?.sync();
+    return {ok:true};
+  }
+
+  unregisterPush(deviceId,p) {
+    this.phone(deviceId);
+    fields(p,[]);
+    this.store.unregisterPush(deviceId);
+    this.push?.sync();
+    return {ok:true};
+  }
+
   users(deviceId,p) {
     fields(p,[]);
     this.registered(deviceId);
@@ -131,6 +150,7 @@ export function registerMethods(api, getHome, dispatch) {
   }
   for (const [name, scope, operation] of [
     ['vivic.inbox.ingest','operator.write','ingest'], ['vivic.inbox.list','operator.read','list'],
+    ['vivic.push.register','operator.write','registerPush'], ['vivic.push.unregister','operator.write','unregisterPush'],
     ['vivic.tv.users.list','operator.read','users'], ['vivic.tv.users.switch','operator.read','select'],
     ['vivic.tv.state.get','operator.read','state'], ['vivic.tv.ask','operator.read','ask'],
     ['vivic.tv.devices.list','operator.read','devicesList'], ['vivic.tv.devices.revoke','operator.read','revoke'],

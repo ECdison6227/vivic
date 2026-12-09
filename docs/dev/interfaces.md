@@ -20,7 +20,7 @@
 
 客户端把终稿拆成多条消息时，用包 `@vivic/openclaw-replies/messages` 的 `splitReply`（`plugins/replies/package.json` 的 `exports`）。卡片种类和整理规则见卡片约定第一节，不要在客户端再写一套。
 
-安装向导只打开 `plugins.entries.vivic-replies.hooks.allowConversationAccess`。该插件 README 还要求 `allowPromptInjection: true`，向导不写这一项。
+安装向导为 `vivic-replies`、`vivic-phone` 和 `vivic-home` 设置 `hooks.allowConversationAccess`。`vivic-replies` 的 README 还要求 `allowPromptInjection: true`，向导不写这一项。
 
 ## vivic-space
 
@@ -184,6 +184,8 @@
 | --- | --- | --- |
 | `vivic.inbox.ingest` | `operator.write` | 通知变化 → `{ok:true,iconStored?}`。通知键无效返回 `INVALID`。 |
 | `vivic.inbox.list` | `operator.read` | `{}` → `{items:[...]}`，仅本人登记手机。 |
+| `vivic.push.register` | `operator.write` | `{token,platform:"fcm"}` → `{ok:true}`，登记或更新本人手机的推送地址，最长 4096。 |
+| `vivic.push.unregister` | `operator.write` | `{}` → `{ok:true}`，注销本人手机的推送地址，可重复调用。 |
 | `vivic.tv.users.list` | `operator.read` | `{}` → `{users:[{id,name,role,avatarRef,pairedDeviceId}]}`，登记手机和电视均可读。 |
 | `vivic.tv.users.switch` | `operator.read` | `{userId,tvId?}` → `{tvId,userId}`。电视只切自身；手机可指定电视。 |
 | `vivic.tv.state.get` | `operator.read` | `{tvId?}` → `{tvId,userId}`。首次选择前 `userId` 为 `null`。 |

@@ -7,14 +7,18 @@ import manifest from './openclaw.plugin.json' with { type: 'json' };
 import { readConfig } from './lib/config.js';
 import { TvQuestions } from './lib/ask.js';
 import { FamilyDevices, lanEndpoints } from './lib/devices.js';
+import { openFcm } from './lib/fcm.js';
 import { HomeGateway, registerMethods } from './lib/gateway.js';
 import { HomeNodes } from './lib/node-policy.js';
+import { PhonePush } from './lib/push.js';
+import { registerPushTurnHooks } from './lib/push-turn.js';
 import { Inbox } from './lib/store.js';
 
 export function registerHome(api, rpc = callGatewayFromCli, endpoints = lanEndpoints, dispatch = dispatchGatewayMethod) {
   let home, timer;
   const nodes = new HomeNodes();
   nodes.register(api);
+  registerPushTurnHooks(api,() => home?.push);
   registerMethods(api, () => home, dispatch);
   api.registerService({
     id: manifest.id, apiVersion: 2,
@@ -41,6 +45,13 @@ export function registerHome(api, rpc = callGatewayFromCli, endpoints = lanEndpo
       home = new HomeGateway(readConfig(api.pluginConfig),new Inbox(join(api.runtime.state.resolveStateDir(),manifest.id)),
         nodes,call,questions,ctx.gatewayEvents);
       home.devices = new FamilyDevices(home,local,() => endpoints(config,port));
+      const fcm = openFcm(home.config.serviceAccountPath,api.logger);
+      if (fcm) {
+        if (config.plugins?.entries?.[manifest.id]?.hooks?.allowConversationAccess !== true)
+          api.logger.warn('回合推送需要开启 plugins.entries.vivic-home.hooks.allowConversationAccess');
+        home.push = new PhonePush(home,fcm,api.logger);
+        home.push.start(config);
+      }
       home.prune();
       timer = setInterval(() => {
         try { home.prune(); }
@@ -50,6 +61,7 @@ export function registerHome(api, rpc = callGatewayFromCli, endpoints = lanEndpo
     },
     stop() {
       clearInterval(timer);
+      home?.push?.close();
       home?.close();
       home = undefined;
     },

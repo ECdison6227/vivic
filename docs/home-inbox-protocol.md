@@ -8,6 +8,8 @@
 | --- | --- | --- |
 | `vivic.inbox.ingest` | `operator.write` | 通知变化 → `{ok:true,iconStored?}`。通知键无效返回 `INVALID`。 |
 | `vivic.inbox.list` | `operator.read` | `{}` → `{items:[...]}`，仅本人登记手机。 |
+| `vivic.push.register` | `operator.write` | `{token,platform:"fcm"}` → `{ok:true}`，登记或更新本人手机的推送地址，最长 4096。 |
+| `vivic.push.unregister` | `operator.write` | `{}` → `{ok:true}`，注销本人手机的推送地址，可重复调用。 |
 | `vivic.tv.users.list` | `operator.read` | `{}` → `{users:[{id,name,role,avatarRef,pairedDeviceId}]}`，登记手机和电视均可读。 |
 | `vivic.tv.users.switch` | `operator.read` | `{userId,tvId?}` → `{tvId,userId}`。电视只切自身；手机可指定电视。 |
 | `vivic.tv.state.get` | `operator.read` | `{tvId?}` → `{tvId,userId}`。首次选择前 `userId` 为 `null`。 |
@@ -26,6 +28,23 @@
 | `vivic.tv.pair.create` | `operator.write` | `{nonce?}` → `{setupCode,url,tlsFingerprintSha256}`。仅已配对的主人手机。 |
 
 插件错误码为 `INVALID_REQUEST`（字段或选择无效）、`INVALID`（通知键、焦点或遥控参数无效）、`FORBIDDEN`（设备、用户或目标越权）、`DISABLED`（当前用户禁用电视问答）和 `UNAVAILABLE`（存储、节点、代理或配对条件暂不可用）。网关先检查连接的 scope。问答受理后的错误由回答节点命令传回。
+
+## 安卓系统推送
+
+手机在 FCM 地址首次取得或轮换后调用 `vivic.push.register`，退出绑定时调用 `vivic.push.unregister`。两者与收件箱写入共用手机身份校验。地址按设备保存在收件箱 SQLite 中，重复登记会更新本机地址。地址被另一台设备占用时返回 `INVALID_REQUEST`。服务帐号路径由 `push.fcm.serviceAccountPath` 指定，默认 `~/.vivic-secrets/fcm-service-account.json`。未配置凭据时只保存登记。
+
+| 时机与接收手机 | `kind` / 通知 `tag` | 固定正文 |
+| --- | --- | --- |
+| `agent_end`，`cron` 回合成功且有可见回复，发送给所属用户的手机；归属未知时发送给主人 | `reminder` | Vivic 有一条提醒 |
+| `agent_end`，`user` 回合成功且有可见回复，发起手机或会话所属用户的手机节点离线 | `reply` | Vivic 回复你了 |
+| 电视的 `vivic.tv.confirm.request` 通过身份检查，目标仍有效，手机打开原通知失败（离线或无应答） | `reminder` | Vivic 有一条提醒 |
+| `exec.approval.requested` 或 `plugin.approval.requested`，网关待审批记录绑定了有审批权限的审核手机或发起手机 | `approval` | Vivic 需要你确认一下 |
+
+回复优先按 `chat.send` 当轮已认证的发起设备投递。安卓默认会话 `agent:<agentId>:node-<设备指纹前12位>` 须唯一匹配登记手机。其他会话按宿主记录的人类所有者或创建者匹配 `users[].id`。独立定时任务还可从任务记录的来源会话定位用户。归属未知时，仅定时提醒可以转给最早配对、当前仍有有效管理员权限的登记成年主人。收件人已知但未登记 FCM 地址时跳过。
+
+回合钩子需要 `plugins.entries.vivic-home.hooks.allowConversationAccess=true`。仅处理成功回合的最终可见回复，跳过 `heartbeat`、`NO_REPLY`、空回复和仅有工具调用的回合。发送回复前再次查目标手机的节点连接，已重连或无法确认离线时跳过。定时提醒和审批可以发给在线手机。
+
+通知标题为「Vivic」，`android.priority=HIGH`，渠道为 `vivic_alerts`，`data` 只有 `kind`。安卓端需创建该渠道。每位用户同一 `kind` 的两次发送尝试至少相隔 60 秒，时间保存在收件箱 SQLite 中。电视打开失败仍返回 `UNAVAILABLE`。FCM 确认地址失效时，只清理本次使用的地址。其他错误记录一次，不重试。
 
 ## 手机写入和读取
 
