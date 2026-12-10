@@ -1,6 +1,6 @@
 import { PhoneError } from './errors.js';
 
-export const sharedHistoryMessage = '有群聊与主对话共用记录，为防平板内容被群成员看到，虚拟平板已停用；取消该设置后可用';
+export const sharedHistoryMessage = '群聊与主对话共用记录，虚拟平板已停用。请关闭记录共用后再使用';
 
 export function groupSharesHistory(config) {
   return config?.session?.scope === 'global' || config?.session?.groupScope === 'main' ||

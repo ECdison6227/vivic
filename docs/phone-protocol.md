@@ -17,7 +17,7 @@
 
 在原任务展示服务端返回的完整 `activation.notice`。`activation.canConfirm` 表示当前连接是否具备确认权限。仅在 `status:"required"` 且 `canConfirm:true` 时提供启用按钮，其余等待启用的连接可提示请管理员确认。定向进度按各接收连接返回该值，助手工具没有真人连接，返回 `false`。用户点「我已了解风险，启用虚拟平板」才调用 `vivic.phone.confirmActivation`，传原 `sessionKey`、`taskId`、展示的 `version` 和 `accepted:true`。确认者须使用已认证的真人 operator 连接，具备 `operator.admin` 和原会话写权限。客户端无需提交所有者编号，服务端使用对话与连接的认证身份。首次受理时优先绑定发起人的个人身份，其次是确认者的个人身份，两端均无个人身份时绑定 `gateway-owner`。
 
-Vivic 部署使用 `gateway.tls.enabled: true` 和 `gateway.tls.autoGenerate: true`。第一台主人手机扫描指向 WSS 的默认 `openclaw qr` 完整权限码，核对网关证书指纹后配对。其他只需聊天权限的手机使用 `openclaw qr --limited`。确认启用以实际连接的 `operator.admin` 为准。专用虚拟平板另取 `limited` 设置码，仅以节点身份接入。受限配对手机已有某会话的历史读取权限时，可与其他聊天内容一样读取该会话中的平板结果。
+Vivic 部署使用 `gateway.tls.enabled: true` 和 `gateway.tls.autoGenerate: true`。主人手机扫描指向 WSS 的默认 `openclaw qr` 完整权限码，核对网关证书指纹后配对。确认启用以实际连接的 `operator.admin` 为准。专用虚拟平板另取 `limited` 设置码，仅以节点身份接入。平板结果遵循原会话的历史读取权限。
 
 专用节点启用和重连均采用网关的协议。TLS 开启时，安卓手动端点为 `wss://127.0.0.1:<网关端口>`，固定网关叶证书 SHA-256 指纹。显式回环地址的设置码可能省略 `tlsFingerprint`，插件从已核验的本机证书补齐。旧明文绑定优先沿用原节点身份、令牌和数据。
 
@@ -27,7 +27,7 @@ Vivic 部署使用 `gateway.tls.enabled: true` 和 `gateway.tls.autoGenerate: tr
 
 所有者通过运行中的网关调用 `openclaw agent` 时，可以用 `--session-id`、`--session-key` 或默认主会话。插件核对本轮所有者标记、已认证的管理员命令行连接，以及网关为同一连接、会话和运行标识登记的受理记录。回复须返回当前命令行或本会话的内部入口，若指定或继承了外部渠道则隐藏工具。
 
-**群聊共用记录会停用整台虚拟平板。** 全局 `session.groupScope: "main"`、任一渠道绑定的 `bindings[].session.groupScope: "main"`，以及共用全部会话的 `session.scope: "global"` 均会触发停用，包括所有者的私聊和命令行。两个工具从目录隐藏，任务发现、查询、看屏和控制返回 `GROUP_SHARED_SESSION`，订阅停止推送内容。客户端展示「有群聊与主对话共用记录，为防平板内容被群成员看到，虚拟平板已停用；取消该设置后可用」。取消共用设置后可以再次使用。此前已写入共享记录的消息仍按宿主的历史访问权限可见。
+**群聊共用记录会停用整台虚拟平板。** 全局 `session.groupScope: "main"`、任一渠道绑定的 `bindings[].session.groupScope: "main"`，以及共用全部会话的 `session.scope: "global"` 均会触发停用，包括所有者的私聊和命令行。两个工具从目录隐藏，任务发现、查询、看屏和控制返回 `GROUP_SHARED_SESSION`，订阅停止推送内容。客户端展示「群聊与主对话共用记录，虚拟平板已停用。请关闭记录共用后再使用」。取消共用设置后可以再次使用。此前已写入共享记录的消息仍按宿主的历史访问权限可见。
 
 网关面板接受已验证的个人绑定、管理员连接，或以网关共享令牌或密码认证的 `gateway-owner` 操作者连接。查询、订阅、看屏和接管还须原会话授权。已有版本 3 的个人绑定继续有效。更早版本没有绑定记录的数据保留在原目录，重新启用会创建空白平板。
 

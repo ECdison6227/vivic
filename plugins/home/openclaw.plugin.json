@@ -1,7 +1,7 @@
 {
   "id": "vivic-home",
   "name": "Vivic 帮你看过的消息",
-  "description": "手机私有收件箱及按当前用户定向下发的电视摘要",
+  "description": "主人手机的私有收件箱与电视摘要",
   "activation": {
     "onStartup": true
   },
@@ -16,59 +16,14 @@
     "properties": {
       "users": {
         "type": "array",
+        "description": "旧版登记，只读取其中标为主人的手机和群名单。新登记请填写 pairedDeviceId。",
         "items": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "role": {
-              "enum": [
-                "adult",
-                "child",
-                "guest"
-              ]
-            },
-            "pairedDeviceId": {
-              "type": "string",
-              "pattern": "^[0-9a-f]{64}$"
-            },
-            "familyGroups": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "minLength": 1
-              },
-              "uniqueItems": true,
-              "default": []
-            },
-            "familyContacts": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "minLength": 1
-              },
-              "uniqueItems": true,
-              "default": []
-            },
-            "name": {
-              "type": "string",
-              "minLength": 1
-            },
-            "owner": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "id",
-            "role"
-          ]
-        },
-        "uniqueItems": true,
-        "default": [],
-        "maxItems": 6
+          "type": "object"
+        }
+      },
+      "pairedDeviceId": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
       },
       "tvDeviceIds": {
         "type": "array",
@@ -220,6 +175,22 @@
             ]
           }
         }
+      },
+      "notificationGroups": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "uniqueItems": true
+      },
+      "notificationContacts": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "uniqueItems": true
       }
     }
   }

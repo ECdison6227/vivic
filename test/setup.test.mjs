@@ -444,7 +444,7 @@ test('runSetup snapshots defaults BEFORE onboard so onboard-written gateway.bind
   assert.ok(logs.includes('配对码：SETUP-CODE-OWNER-123'));
   assert.ok(logs.includes('网关地址：wss://192.168.1.10:18789'));
   assert.ok(logs.includes('权限：主人'));
-  assert.ok(logs.includes('用 Vivic 手机 App 扫这个码。这台手机是主人设备，之后再加其他手机，新打开一个终端窗口运行 cd ~/Vivic && npm run pair。'));
+  assert.ok(logs.includes('请用主人手机上的 Vivic 扫这个码。'));
 
   // Re-run check: when all 7 defaults already exist BEFORE onboard, defaults patch is skipped completely
   {
@@ -567,33 +567,32 @@ test('stepApplyDefaults uses pre-onboard snapshot to preserve user-set values (i
       if (args[0] === 'qr') return ok(JSON.stringify({ setupCode: 'REMOTE-CODE', gatewayUrl: liveUrl, access: 'full' }));
       throw new Error(`Unexpected command: ${args.join(' ')}`);
     });
-    const ownerRes = await runPair({ exec: onlineExec, io, stateDir: pairState, env: {}, owner: true, renderQr: async () => '[QR]' });
+    const ownerRes = await runPair({ exec: onlineExec, io, stateDir: pairState, env: {}, renderQr: async () => '[QR]' });
     assert.equal(ownerRes.ok, true);
     const qrCall = onlineCalls.find((c) => c.args[0] === 'qr');
     assert.deepEqual(qrCall.args, ['qr', '--json', '--no-ascii', '--public-url', liveUrl]);
 
-    // 已有主人手机时，即使传 --owner 也强制降级为受限配对码
+    // 已有主人手机时直接使用已有配对
     const { calls: existingOwnerCalls, exec: existingOwnerExec } = createFakeExec((_bin, args) => {
       if (args.join(' ') === 'devices list --json') {
         return ok('{"pending":[],"paired":[{"deviceId":"owner-1","platform":"android","roles":["operator"],"scopes":["operator.admin"]}]}\n');
       }
-      if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') return configGet(onlineCfg, args[2]);
-      if (args[0] === 'qr') return ok(JSON.stringify({ setupCode: 'LIMITED-CODE', gatewayUrl: liveUrl, access: 'limited' }));
       throw new Error(`Unexpected command: ${args.join(' ')}`);
     });
-    await runPair({ exec: existingOwnerExec, io, stateDir: pairState, env: {}, owner: true, renderQr: async () => '[QR]' });
-    assert.deepEqual(existingOwnerCalls.find((c) => c.args[0] === 'qr').args, ['qr', '--limited', '--json', '--no-ascii', '--public-url', liveUrl]);
+    await runPair({ exec: existingOwnerExec, io, stateDir: pairState, env: {}, renderQr: async () => '[QR]' });
+    assert.deepEqual(existingOwnerCalls.map(c => c.args),[['devices','list','--json']]);
 
     // 自建中继显式配置 publicBaseUrl 时，优先用显式 publicBaseUrl + 当前 tunnelId 拼装配对地址
     const selfHostedBase = 'wss://relay.selfhosted.example/r';
     onlineCfg.plugins.entries['vivic-relay'].config.publicBaseUrl = selfHostedBase;
     const { calls: selfHostCalls, exec: selfHostExec } = createFakeExec((_bin, args) => {
+      if (args[0] === 'devices') return ok('{"paired":[]}');
       if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') return configGet(onlineCfg, args[2]);
-      if (args[0] === 'qr') return ok(JSON.stringify({ setupCode: 'SELF-CODE', gatewayUrl: `${selfHostedBase}/${id.tunnelId}`, access: 'limited' }));
+      if (args[0] === 'qr') return ok(JSON.stringify({ setupCode: 'SELF-CODE', gatewayUrl: `${selfHostedBase}/${id.tunnelId}`, access: 'full' }));
       throw new Error(`Unexpected command: ${args.join(' ')}`);
     });
     await runPair({ exec: selfHostExec, io, stateDir: pairState, env: {}, renderQr: async () => '[QR]' });
-    assert.deepEqual(selfHostCalls.find((c) => c.args[0] === 'qr').args, ['qr', '--limited', '--json', '--no-ascii', '--public-url', `${selfHostedBase}/${id.tunnelId}`]);
+    assert.deepEqual(selfHostCalls.find((c) => c.args[0] === 'qr').args, ['qr', '--json', '--no-ascii', '--public-url', `${selfHostedBase}/${id.tunnelId}`]);
     delete onlineCfg.plugins.entries['vivic-relay'].config.publicBaseUrl;
 
     // OpenClaw 2026.11.13 起删了 allowInsecureAuth，读它报 Unknown config path：按未设置处理，仍给公网码
@@ -601,33 +600,36 @@ test('stepApplyDefaults uses pre-onboard snapshot to preserve user-set values (i
       if (args[2] === 'gateway.controlUi.allowInsecureAuth') {
         return { status: 1, stdout: '{"ok":false,"error":{"type":"cli_error","message":"Unknown config path: gateway.controlUi.allowInsecureAuth. Run openclaw config schema to inspect valid paths."}}\n', stderr: '', error: null };
       }
+      if (args[0] === 'devices') return ok('{"paired":[]}');
       if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') return configGet(onlineCfg, args[2]);
-      if (args[0] === 'qr') return ok(JSON.stringify({ setupCode: 'REMOTE-CODE', gatewayUrl: liveUrl, access: 'limited' }));
+      if (args[0] === 'qr') return ok(JSON.stringify({ setupCode: 'REMOTE-CODE', gatewayUrl: liveUrl, access: 'full' }));
       throw new Error(`Unexpected command: ${args.join(' ')}`);
     });
     await runPair({ exec: removedKeyExec, io, stateDir: pairState, env: {}, renderQr: async () => '[QR]' });
-    assert.deepEqual(removedKeyCalls.find((c) => c.args[0] === 'qr').args, ['qr', '--limited', '--json', '--no-ascii', '--public-url', liveUrl]);
+    assert.deepEqual(removedKeyCalls.find((c) => c.args[0] === 'qr').args, ['qr', '--json', '--no-ascii', '--public-url', liveUrl]);
 
     // 停用中继时回退局域网/Tailscale（不传 --public-url）
     onlineCfg.plugins.entries['vivic-relay'].config.enabled = false;
     const { calls: offCalls, exec: offExec } = createFakeExec((_bin, args) => {
+      if (args[0] === 'devices') return ok('{"paired":[]}');
       if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') return configGet(onlineCfg, args[2]);
-      if (args[0] === 'qr') return ok(JSON.stringify({ setupCode: 'LAN-CODE', gatewayUrl: 'wss://192.168.1.10:18789', access: 'limited' }));
+      if (args[0] === 'qr') return ok(JSON.stringify({ setupCode: 'LAN-CODE', gatewayUrl: 'wss://192.168.1.10:18789', access: 'full' }));
       throw new Error(`Unexpected command: ${args.join(' ')}`);
     });
     await runPair({ exec: offExec, io, stateDir: pairState, env: {}, renderQr: async () => '[QR]' });
-    assert.deepEqual(offCalls.find((c) => c.args[0] === 'qr').args, ['qr', '--limited', '--json', '--no-ascii']);
+    assert.deepEqual(offCalls.find((c) => c.args[0] === 'qr').args, ['qr', '--json', '--no-ascii']);
 
     // allowInsecureAuth=true 时同样拒绝使用中继（与插件共用判断）
     onlineCfg.plugins.entries['vivic-relay'].config.enabled = true;
     onlineCfg.gateway.controlUi = { allowInsecureAuth: true };
     const { calls: insecureCalls, exec: insecureExec } = createFakeExec((_bin, args) => {
+      if (args[0] === 'devices') return ok('{"paired":[]}');
       if (args[0] === 'config' && args[1] === 'get' && args[3] === '--json') return configGet(onlineCfg, args[2]);
-      if (args[0] === 'qr') return ok(JSON.stringify({ setupCode: 'LAN-CODE', gatewayUrl: 'wss://192.168.1.10:18789', access: 'limited' }));
+      if (args[0] === 'qr') return ok(JSON.stringify({ setupCode: 'LAN-CODE', gatewayUrl: 'wss://192.168.1.10:18789', access: 'full' }));
       throw new Error(`Unexpected command: ${args.join(' ')}`);
     });
     await runPair({ exec: insecureExec, io, stateDir: pairState, env: {}, renderQr: async () => '[QR]' });
-    assert.deepEqual(insecureCalls.find((c) => c.args[0] === 'qr').args, ['qr', '--limited', '--json', '--no-ascii']);
+    assert.deepEqual(insecureCalls.find((c) => c.args[0] === 'qr').args, ['qr', '--json', '--no-ascii']);
   }
 
   // trusted-proxy 与 allowInsecureAuth=true：不写 trustedProxies
@@ -2034,7 +2036,7 @@ test('读回重新检查附件凭据，新出现的按量密钥或失效的固�
 
 test('stepShowOwnerQr handles existing mobile owner and TLS-downgraded owner QR accurately', async (t) => {
   const stateDir = tempState(t);
-  // 1. Existing iOS owner phone -> requests --limited
+  // 1. Existing iOS owner phone -> skip QR
   {
     const { logs, io } = createIo();
     const { calls, exec } = createFakeExec((_bin, args) => {
@@ -2044,15 +2046,6 @@ test('stepShowOwnerQr handles existing mobile owner and TLS-downgraded owner QR 
           JSON.stringify({
             pending: [],
             paired: [{ deviceId: 'dev-1', displayName: 'iPhone', platform: 'iOS', scopes: ['operator.admin', 'operator.write'] }],
-          })
-        );
-      }
-      if (key === 'qr --limited --json --no-ascii') {
-        return ok(
-          JSON.stringify({
-            setupCode: 'LIMITED-CODE-456',
-            gatewayUrl: 'wss://192.168.1.10:18789',
-            access: 'limited',
           })
         );
       }
@@ -2067,19 +2060,11 @@ test('stepShowOwnerQr handles existing mobile owner and TLS-downgraded owner QR 
     });
 
     assert.equal(res.ownerExists, true);
-    assert.equal(res.limited, true);
-    assert.deepEqual(
-      calls.map((c) => c.args),
-      [
-        ['devices', 'list', '--json'],
-        ['qr', '--limited', '--json', '--no-ascii'],
-      ]
-    );
-    assert.ok(logs.includes('已经有主人设备了，这次给的是普通权限的码'));
-    assert.ok(logs.includes('权限：普通'));
+    assert.deepEqual(calls.map(c => c.args),[['devices','list','--json']]);
+    assert.ok(logs.includes('主人手机已配对，可以直接使用。'));
   }
 
-  // 2. Requested owner QR but gateway returned limited/accessDowngraded -> prints 权限：普通 and TLS hint
+  // 2. Requested owner QR but gateway returned limited/accessDowngraded -> no QR, explain TLS requirement
   {
     const { logs, io } = createIo();
     const { exec } = createFakeExec((_bin, args) => {
@@ -2098,27 +2083,9 @@ test('stepShowOwnerQr handles existing mobile owner and TLS-downgraded owner QR 
       throw new Error(`Unexpected: ${key}`);
     });
 
-    const res = await stepShowOwnerQr({
-      exec,
-      io,
-      stateDir,
-      renderQr: async () => '[DOWNGRADED-QR]',
-    });
-
-    assert.equal(res.ownerExists, false);
-    assert.equal(res.limited, true);
-    assert.equal(res.downgraded, true);
-    assert.ok(logs.includes('权限：普通'));
-    assert.equal(logs.includes('权限：主人'), false);
-    assert.ok(
-      logs.includes(
-        '因为网关没有开启加密连接，这次只能给普通权限的码。开启加密（gateway.tls）后重新运行安装命令（curl -fsSL https://vivic.edsionc.top/install | bash）即可拿到主人码'
-      )
-    );
-    assert.equal(
-      logs.some((l) => l.includes('这台手机是主人设备')),
-      false
-    );
+    await assert.rejects(stepShowOwnerQr({exec,io,stateDir,renderQr:assert.fail}),
+      err => err instanceof SetupStepError && err.format().includes('gateway.tls'));
+    assert.ok(!logs.join('').includes('DOWNGRADED-CODE-789'));
   }
 });
 
@@ -2385,49 +2352,19 @@ test('runPair displays permission based on actual access field, supports OPENCLA
     });
     await runPair({ dryRun: true, exec, io, stateDir, env: { OPENCLAW_BIN: customBin } });
     assert.equal(calls.length, 0);
-    assert.ok(logs.some((l) => l.includes(`[dry-run] ${customBin} qr --limited --json --no-ascii`)));
+    assert.ok(logs.some((l) => l.includes(`[dry-run] ${customBin} qr --json --no-ascii`)));
   }
 
-  // normal pair (limited)
-  {
-    const { calls, exec } = createFakeExec(() =>
-      ok(JSON.stringify({ setupCode: 'PAIR-LIMITED-999', gatewayUrl: 'wss://10.0.0.2:18789', access: 'limited' }))
-    );
-    await runPair({
-      exec,
-      io,
-      stateDir,
-      env: { OPENCLAW_BIN: customBin },
-      renderQr: async (code, opts) => {
-        assert.equal(code, 'PAIR-LIMITED-999');
-        assert.deepEqual(opts, { type: 'terminal', small: true });
-        return '[PAIR-QR]';
-      },
-    });
-    assert.deepEqual(calls, [{ bin: customBin, args: ['qr', '--limited', '--json', '--no-ascii'], stdio: 'pipe' }]);
-    assert.ok(logs.includes('[PAIR-QR]'));
-    assert.ok(logs.includes('配对码：PAIR-LIMITED-999'));
-    assert.ok(logs.includes('网关地址：wss://10.0.0.2:18789'));
-    assert.ok(logs.includes('权限：普通'));
-    assert.ok(logs.includes('其他设备扫码，权限比主人设备少：不能改设置'));
-  }
-
-  // pair displays actual access="full" if returned
-  {
-    const { logs: fullLogs, io: fullIo } = createIo();
-    const { exec } = createFakeExec(() =>
-      ok(JSON.stringify({ setupCode: 'PAIR-FULL-001', gatewayUrl: 'wss://10.0.0.2:18789', access: 'full' }))
-    );
-    await runPair({
-      exec,
-      io: fullIo,
-      stateDir,
-      env: {},
-      renderQr: async () => '[FULL-QR]',
-    });
-    assert.ok(fullLogs.includes('权限：主人'));
-    assert.equal(fullLogs.includes('其他设备扫码，权限比主人设备少：不能改设置'), false);
-  }
+  const { calls, exec } = createFakeExec((_bin,args) => args[0] === 'devices' ? ok('{"paired":[]}') :
+    ok(JSON.stringify({ setupCode:'PAIR-FULL-001', gatewayUrl:'wss://10.0.0.2:18789', access:'full' })));
+  await runPair({ exec, io, stateDir, env:{OPENCLAW_BIN:customBin}, renderQr:async (code,opts) => {
+    assert.equal(code,'PAIR-FULL-001');
+    assert.deepEqual(opts,{type:'terminal',small:true});
+    return '[PAIR-QR]';
+  }});
+  assert.ok(calls.every(call => call.bin === customBin));
+  assert.ok(logs.includes('[PAIR-QR]'));
+  assert.ok(logs.includes('权限：主人'));
 
   // failure
   {

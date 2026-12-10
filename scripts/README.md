@@ -23,7 +23,7 @@
 | 8 | `stepConfigureModels` | 主模型是 OpenAI 时写一组 OpenAI 默认模型（`DEFAULT_OPENAI_MODELS`） |
 | 9 | `stepConfigureFallbacks` | 按 `FALLBACK_MODEL_BY_PROVIDER` 的顺序补可用备用模型。按具体接口、主助手账户与轮换顺序核对会员路由，统一处理备用、辅助、决策、媒体模型和全局附件处理，保存后读回核对 |
 | 10 | `stepRestartGateway` | 重启网关并等它起来 |
-| 11 | `stepShowOwnerQr` | 出主人配对码（第一台配对的手机是主人设备） |
+| 11 | `stepShowOwnerQr` | 检查主人手机配对，未配对时出码 |
 
 每一步都能重跑：已完成的会跳过。出错时抛 `SetupStepError`，带上失败的命令、原始输出和给用户看的下一步提示。第 4 步的细节（主助手怎么认、ChatGPT 会员和按量密钥怎么处理）见 [二次开发指南](../docs/dev/README.md#本地安装)。
 
@@ -33,7 +33,7 @@
 | --- | --- |
 | `bootstrap.sh` | 一行命令安装：下载代码包到 `~/Vivic`（整目录替换，重跑即更新）再运行 `install.sh`；代码包来自你的服务器 |
 | `publish-install.sh` | 合并进 main 后运行：把 main 打成代码包、连同 `bootstrap.sh` 一起传到服务器（`/download/vivic.tar.gz` 和 `/install`） |
-| `pair.mjs` | 给已装好的网关再出一个普通权限的手机配对码 |
+| `pair.mjs` | 给尚未配对的主人手机生成配对码 |
 | `check-licensed-assets.mjs` | 扫插件、大屏源码和发布目录，拦住禁用字体和指定指纹的素材 |
 | `check-display-dist.mjs` | 大屏构建结果必须和 `plugins/space/space/` 逐文件一致，不一致时打印同步命令 |
 | `plan-snapshot.mjs` | 只读：看一份旧资料快照迁移时会搬多少 |

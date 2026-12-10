@@ -2,7 +2,7 @@
   "name": "@vivic/openclaw-home",
   "version": "0.1.0",
   "type": "module",
-  "description": "Vivic 家庭消息收件箱与电视摘要",
+  "description": "Vivic 主人手机收件箱与电视摘要",
   "main": "./index.js",
   "files": ["index.js", "openclaw.plugin.json", "lib", "README.md"],
   "engines": { "node": ">=24.16" },

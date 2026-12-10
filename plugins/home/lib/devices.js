@@ -33,50 +33,20 @@ function hasAdminToken(device) {
 
 // device.pair.list exposes the approved role and scopes separately from the
 // token summaries. Historical grants or a token alone cannot establish ownership.
-export function isPairedOwner(device) {
+function isPairedOwner(device) {
   return (device?.role === 'operator' || Array.isArray(device?.roles) && device.roles.includes('operator')) &&
     Array.isArray(device.scopes) && device.scopes.includes('operator.admin') && hasAdminToken(device);
 }
 
-export class FamilyDevices {
-  constructor(home, rpc, endpoints) {
-    this.home = home;
+export class TvPairing {
+  constructor(rpc, endpoints) {
     this.rpc = rpc;
     this.endpoints = endpoints;
   }
-  async paired() {
-    const {config} = this.home;
-    const result = await this.rpc('device.pair.list', {});
-    if (!Array.isArray(result?.paired)) unavailable();
-    const phones = result.paired.filter(d => config.byPhone.has(d.deviceId));
-    return phones.map(device => {
-      const user = config.byPhone.get(device.deviceId);
-      const activeOwner = isPairedOwner(device);
-      return {deviceId:device.deviceId, name:device.operatorLabel || device.displayName || user.name || user.id,
-        owner:hasAdminToken(device) || device.deviceId === config.ownerId, activeOwner:activeOwner && user.role === 'adult'};
-    });
-  }
-  async list(check) {
-    check();
-    const phones = await this.paired();
-    check();
-    return phones.map(({deviceId,name,owner}) => ({deviceId,name,owner}));
-  }
-  async revoke(deviceId, check) {
-    check();
-    const phones = await this.paired();
-    if (!phones.some(d => d.activeOwner) || !phones.some(d => d.deviceId === deviceId && !d.owner)) forbidden();
-    check();
-    const result = await this.rpc('device.pair.remove', { deviceId });
-    if (result?.deviceId !== deviceId) unavailable();
-    this.home.store.unregisterPush(deviceId);
-    this.home.push?.sync();
-    return {ok:true};
-  }
   async create(deviceId, context, check) {
-    if (this.home.config.byPhone.get(deviceId)?.role !== 'adult') forbidden();
-    const phones = await this.paired();
-    if (!phones.some(d => d.deviceId === deviceId && d.activeOwner)) forbidden();
+    const pairing = await this.rpc('device.pair.list', {});
+    if (!Array.isArray(pairing?.paired)) unavailable();
+    if (!isPairedOwner(pairing.paired.find(device => device.deviceId === deviceId))) forbidden();
     check();
     const allowed = this.endpoints();
     const rawPin = context?.gatewayTlsFingerprint;

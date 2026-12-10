@@ -4,7 +4,6 @@ import { caller, fields, forbidden, iconBytes, invalid, notification, phoneItem,
 import { week } from './store.js';
 
 export class InboxGateway {
-  viewers = new Map();
   queues = new Map();
 
   constructor(config, store, nodes, call, now = Date.now) {
@@ -16,16 +15,11 @@ export class InboxGateway {
   }
 
   phone(deviceId) {
-    const user = this.config.byPhone.get(deviceId);
-    if (!user || user.role === 'guest') forbidden();
-    return user;
+    if (!deviceId || deviceId !== this.config.pairedDeviceId) forbidden();
   }
 
-  audience(tvId, binding) {
-    if (binding?.ready && this.viewers.get(tvId) === binding && this.config.tvs.has(tvId)) {
-      const user = this.config.byUser.get(binding.userId);
-      if (user?.role === 'adult') return user;
-    }
+  tv(deviceId) {
+    if (!this.config.tvs.has(deviceId)) forbidden();
   }
 
   // Preserve event order on one TV and let unrelated TVs proceed independently.
@@ -40,23 +34,22 @@ export class InboxGateway {
 
   notify(before, after) {
     const pending = [];
-    for (const [tvId, binding] of this.viewers) {
-      const user = this.audience(tvId, binding);
-      const had = visible(before, user, this.config.packages);
-      const has = visible(after, user, this.config.packages);
-      if (!has && !had) continue;
-      const op = has ? (had ? 'updated' : 'added') : 'removed';
-      const item = tvItem(has ? after : before, this.store);
-      if (!has) {
-        item.title = '';
-        item.body = '';
-        delete item.confirm;
-      }
+    const had = visible(before, this.config);
+    const has = visible(after, this.config);
+    if (!had && !has) return;
+    const op = has ? (had ? 'updated' : 'added') : 'removed';
+    const item = tvItem(has ? after : before, this.store);
+    if (!has) {
+      item.title = '';
+      item.body = '';
+      delete item.confirm;
+    }
+    for (const tvId of this.config.tvs) {
       const current = () => {
-        if (!this.audience(tvId, binding)) return false;
-        const latest = this.store.get(user.id, item.id);
-        if (!has) return !visible(latest, user, this.config.packages);
-        return visible(latest, user, this.config.packages) && latest.postedAt > this.now() - week &&
+        if (!this.config.tvs.has(tvId)) return false;
+        const latest = this.store.get(item.id);
+        if (!has) return !visible(latest, this.config);
+        return visible(latest, this.config) && latest.postedAt > this.now() - week &&
           latest.postedAt === item.postedAt && latest.kind === item.kind && latest.body === item.body &&
           latest.appName === item.appName && latest.title === item.title;
       };
@@ -72,13 +65,13 @@ export class InboxGateway {
   }
 
   async ingest(deviceId, p) {
-    const user = this.phone(deviceId);
+    this.phone(deviceId);
     const now = this.now();
     notification(p, now);
-    const result = p.change === 'posted' ? classify(p, user, this.config.packages) : undefined;
+    const result = p.change === 'posted' ? classify(p, this.config) : undefined;
     const masked = result ? result.masked : p.iconPng !== undefined && shouldMask(p);
     const png = masked ? undefined : iconBytes(p.iconPng);
-    const { before, after } = this.store.change(user.id, { ...p, phoneDeviceId: deviceId }, result, png, now);
+    const { before, after } = this.store.change({ ...p, phoneDeviceId: deviceId }, result, png, now);
     await this.notify(before, after);
     const receipt = { ok: true };
     if (p.iconPng !== undefined) receipt.iconStored = Boolean(png);
@@ -87,24 +80,23 @@ export class InboxGateway {
 
   list(deviceId, p) {
     fields(p, []);
-    return { items: this.store.list(this.phone(deviceId).id).map(phoneItem) };
+    this.phone(deviceId);
+    return { items: this.store.list().map(phoneItem) };
   }
 
   digest(deviceId, p) {
-    fields(p, ['userId']);
-    if (typeof p.userId !== 'string' || !p.userId) invalid();
-    const user = this.audience(deviceId, this.viewers.get(deviceId));
-    if (!user || user.id !== p.userId) return { items: [] };
-    return { items: this.store.list(user.id).filter(item => visible(item, user, this.config.packages))
+    fields(p, []);
+    this.tv(deviceId);
+    return { items: this.store.list().filter(item => visible(item, this.config))
       .map(item => tvItem(item, this.store)) };
   }
 
   image(deviceId, p) {
     fields(p, ['ref']);
     if (typeof p.ref !== 'string' || !p.ref.startsWith('app:')) invalid();
-    const user = this.audience(deviceId, this.viewers.get(deviceId));
+    this.tv(deviceId);
     const pkg = p.ref.slice(4);
-    if (!user || !this.store.list(user.id).some(item => item.packageName === pkg && visible(item, user, this.config.packages))) forbidden();
+    if (!this.store.list().some(item => item.packageName === pkg && visible(item, this.config))) forbidden();
     const bytes = this.store.icon(pkg);
     if (!bytes) unavailable();
     return Buffer.from(bytes).toString('base64');
@@ -113,30 +105,28 @@ export class InboxGateway {
   async confirm(deviceId, p, client) {
     fields(p, ['confirmId']);
     if (typeof p.confirmId !== 'string' || !p.confirmId) invalid();
-    const binding = this.viewers.get(deviceId);
-    const user = this.audience(deviceId, binding);
-    if (!user) forbidden();
-    const item = this.store.get(user.id, p.confirmId);
-    if (item?.kind !== 'needsConfirm' || !visible(item, user, this.config.packages)) forbidden();
+    this.tv(deviceId);
+    const item = this.store.get(p.confirmId);
+    if (item?.kind !== 'needsConfirm' || !visible(item, this.config)) forbidden();
     const current = () => {
-      if (caller(client) !== deviceId || !this.audience(deviceId, binding)) return false;
-      const latest = this.store.get(user.id, item.id);
+      if (!this.config.tvs.has(deviceId) || caller(client) !== deviceId) return false;
+      const latest = this.store.get(item.id);
       return latest?.kind === 'needsConfirm' && latest.openKey === item.openKey && latest.postedAt > this.now() - week &&
-        visible(latest, user, this.config.packages);
+        visible(latest, this.config);
     };
     try {
-      await this.enqueue(deviceId, () => this.nodes.deliver(this.call, user.pairedDeviceId, open,
+      await this.enqueue(deviceId, () => this.nodes.deliver(this.call, this.config.pairedDeviceId, open,
         { itemId: item.id, key: item.openKey, packageName: item.packageName }, current));
     } catch (err) {
       // A frozen phone can still have a registered node connection.
-      if (this.push && current()) void this.push.notify(user.pairedDeviceId,'reminder',current);
+      if (this.push && current()) void this.push.notify('reminder',current);
       throw err;
     }
     return { ok: true };
   }
 
   close() {
-    this.viewers.clear();
+    this.config.tvs.clear();
     this.nodes.grants.clear();
     this.store.close();
   }

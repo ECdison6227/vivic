@@ -3,9 +3,9 @@ import { crc32 } from 'node:zlib';
 export class HomeError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
-export function invalid() { throw new HomeError('INVALID_REQUEST', '家庭消息参数无效'); }
+export function invalid() { throw new HomeError('INVALID_REQUEST', '收件箱参数无效'); }
 export function forbidden() { throw new HomeError('FORBIDDEN', '当前设备无权执行此操作'); }
-export function unavailable() { throw new HomeError('UNAVAILABLE', '暂时无法完成家庭消息操作'); }
+export function unavailable() { throw new HomeError('UNAVAILABLE', '暂时无法完成收件箱操作'); }
 
 export function fields(p, allowed, reject = invalid) {
   if (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).some(k => !allowed.includes(k))) reject();
@@ -51,17 +51,17 @@ export function iconBytes(value) {
 }
 
 export function phoneItem(item) {
-  const { id, userId, packageName, appName, postedAt, kind } = item;
-  const common = { id, userId, packageName, appName, postedAt, kind };
+  const { id, packageName, appName, postedAt, kind } = item;
+  const common = { id, packageName, appName, postedAt, kind };
   if (item.masked) return { ...common, masked: true };
   return { ...common, title: item.title, text: item.body };
 }
-export function visible(item, user, packages) {
-  if (!item || !user || user.role !== 'adult' || user.id !== item.userId ||
-      packages.private.has(item.packageName)) return false;
+export function visible(item, config) {
+  const { packages, pairedDeviceId } = config;
+  if (!item || !pairedDeviceId || packages.private.has(item.packageName)) return false;
   if (item.kind === 'household') return !packages.chat.has(item.packageName) && packages[item.rule]?.has(item.packageName);
-  return item.kind === 'needsConfirm' && item.phoneDeviceId === user.pairedDeviceId && packages.chat.has(item.packageName) &&
-    ['familyGroups','familyContacts'].includes(item.rule) && user[item.rule]?.includes(item.match);
+  return item.kind === 'needsConfirm' && item.phoneDeviceId === pairedDeviceId && packages.chat.has(item.packageName) &&
+    ['notificationGroups','notificationContacts'].includes(item.rule) && config[item.rule].includes(item.match);
 }
 export function tvItem(item, inbox) {
   const { id, kind, packageName: appPackage, appName, postedAt, title, body } = item;

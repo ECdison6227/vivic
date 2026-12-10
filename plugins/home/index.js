@@ -6,7 +6,7 @@ import { dispatchGatewayMethod } from 'openclaw/plugin-sdk/gateway-method-runtim
 import manifest from './openclaw.plugin.json' with { type: 'json' };
 import { readConfig } from './lib/config.js';
 import { TvQuestions } from './lib/ask.js';
-import { FamilyDevices, lanEndpoints } from './lib/devices.js';
+import { TvPairing, lanEndpoints } from './lib/devices.js';
 import { openFcm } from './lib/fcm.js';
 import { HomeGateway, registerMethods } from './lib/gateway.js';
 import { HomeNodes } from './lib/node-policy.js';
@@ -32,7 +32,6 @@ export function registerHome(api, rpc = callGatewayFromCli, endpoints = lanEndpo
         'node.invoke':['operator.write'],
         // With a device-authenticated CLI, pairing alone can only see/manage the CLI itself.
         'device.pair.list':['operator.admin','operator.pairing'],
-        'device.pair.remove':['operator.admin','operator.pairing'],
         'device.pair.setupCode':['operator.admin'],
       };
       const local = (method, params) => {
@@ -42,9 +41,10 @@ export function registerHome(api, rpc = callGatewayFromCli, endpoints = lanEndpo
       };
       const call = request => local('node.invoke',request);
       const questions = new TvQuestions(api.runtime.llm,ctx.scheduler);
-      home = new HomeGateway(readConfig(api.pluginConfig),new Inbox(join(api.runtime.state.resolveStateDir(),manifest.id)),
+      const settings = readConfig(api.pluginConfig);
+      home = new HomeGateway(settings,new Inbox(join(api.runtime.state.resolveStateDir(),manifest.id),settings.pairedDeviceId),
         nodes,call,questions,ctx.gatewayEvents);
-      home.devices = new FamilyDevices(home,local,() => endpoints(config,port));
+      home.devices = new TvPairing(local,() => endpoints(config,port));
       const fcm = openFcm(home.config.serviceAccountPath,api.logger);
       if (fcm) {
         if (config.plugins?.entries?.[manifest.id]?.hooks?.allowConversationAccess !== true)
@@ -55,7 +55,7 @@ export function registerHome(api, rpc = callGatewayFromCli, endpoints = lanEndpo
       home.prune();
       timer = setInterval(() => {
         try { home.prune(); }
-        catch { api.logger.warn('家庭消息过期清理暂时失败'); }
+        catch { api.logger.warn('收件箱过期清理暂时失败'); }
       }, 60000);
       timer.unref();
     },

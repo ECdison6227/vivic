@@ -608,14 +608,9 @@ export function extractInstalledPluginIds(jsonText) {
 }
 
 export function hasOwnerDevice(jsonText) {
-  const trimmed = (jsonText ?? '').trim();
-  if (!trimmed) return false;
-  const parsed = JSON.parse(trimmed);
-  const paired = Array.isArray(parsed)
-    ? parsed
-    : Array.isArray(parsed?.paired)
-      ? parsed.paired
-      : [];
+  const parsed = JSON.parse(jsonText);
+  const paired = Array.isArray(parsed) ? parsed : parsed?.paired;
+  if (!Array.isArray(paired)) throw new Error('无法读取已配对设备列表');
   return paired.some((device) => {
     if (!Array.isArray(device?.scopes) || !device.scopes.includes('operator.admin')) {
       return false;
@@ -1019,11 +1014,9 @@ function parseQrOutput(stdout, bin, args, step, hint) {
   return { setupCode, gatewayUrl, access, accessDowngraded };
 }
 
-async function issueAndDisplayQr(ctx, { step, requestedLimited, hint = RETRY_SETUP_HINT }) {
+async function issueAndDisplayQr(ctx, { step, hint }) {
   const activeRelayUrl = await resolveActiveRelayPublicUrl(ctx, step);
-  const args = requestedLimited
-    ? ['qr', '--limited', '--json', '--no-ascii']
-    : ['qr', '--json', '--no-ascii'];
+  const args = ['qr', '--json', '--no-ascii'];
   if (activeRelayUrl) {
     args.push('--public-url', activeRelayUrl);
   }
@@ -1040,8 +1033,9 @@ async function issueAndDisplayQr(ctx, { step, requestedLimited, hint = RETRY_SET
     step,
     hint
   );
-  const isFullAccess = access === 'full' && !accessDowngraded;
-  const downgraded = !requestedLimited && !isFullAccess;
+  if (access !== 'full' || accessDowngraded) {
+    throw new SetupStepError({ step, hint: '网关未签发主人权限的配对码。请检查网关已开启加密连接（gateway.tls），再运行 npm run pair。' });
+  }
   const qrArt = await ctx.renderQr(setupCode, { type: 'terminal', small: true });
   if (qrArt) {
     ctx.io.log(qrArt.replace(/\n$/, ''));
@@ -1050,13 +1044,8 @@ async function issueAndDisplayQr(ctx, { step, requestedLimited, hint = RETRY_SET
   if (gatewayUrl) {
     ctx.io.log(`网关地址：${gatewayUrl}`);
   }
-  ctx.io.log(`权限：${isFullAccess ? '主人' : '普通'}`);
-  if (downgraded) {
-    ctx.io.log(
-      `因为网关没有开启加密连接，这次只能给普通权限的码。开启加密（gateway.tls）后重新运行安装命令（${INSTALL_COMMAND}）即可拿到主人码`
-    );
-  }
-  return { setupCode, gatewayUrl, access, accessDowngraded, limited: !isFullAccess, downgraded };
+  ctx.io.log('权限：主人');
+  return { setupCode, gatewayUrl, access };
 }
 
 export async function stepInstallDeps(options = {}) {
@@ -3570,12 +3559,14 @@ async function installGatewayService(ctx, statusArgs) {
 
 export async function stepShowOwnerQr(options = {}) {
   const ctx = normalizeContext(options);
-  const step = '第 11/11 步：生成手机配对码';
-  ctx.io.log('第 11/11 步：检查已配对设备并生成手机配对二维码...');
+  return showOwnerQr(ctx, '第 11/11 步：生成手机配对码', RETRY_SETUP_HINT);
+}
 
+async function showOwnerQr(ctx, step, hint) {
+  ctx.io.log(step);
   if (ctx.dryRun) {
     logDryRun(ctx, ['devices', 'list', '--json']);
-    logDryRun(ctx, ['qr', '--json', '--no-ascii'], '若已有主人设备则自动改用 --limited');
+    logDryRun(ctx, ['qr', '--json', '--no-ascii'], '仅在还没有配对主人手机时执行');
     return { ok: true, dryRun: true };
   }
 
@@ -3584,6 +3575,7 @@ export async function stepShowOwnerQr(options = {}) {
     step,
     args: devicesArgs,
     stdio: 'pipe',
+    hint,
   });
 
   let ownerExists = false;
@@ -3593,20 +3585,17 @@ export async function stepShowOwnerQr(options = {}) {
     throw new SetupStepError({
       step,
       command: formatCommand(ctx.bin, devicesArgs),
-      rawOutput: (devicesResult.stdout ?? '').trim(),
+      hint: '无法读取已配对设备列表。' + hint,
     });
   }
 
   if (ownerExists) {
-    ctx.io.log('已经有主人设备了，这次给的是普通权限的码');
-    const qr = await issueAndDisplayQr(ctx, { step, requestedLimited: true });
-    return { ok: true, ownerExists: true, ...qr };
+    ctx.io.log('主人手机已配对，可以直接使用。');
+    return { ok: true, ownerExists: true };
   }
 
-  const qr = await issueAndDisplayQr(ctx, { step, requestedLimited: false });
-  if (!qr.downgraded) {
-    ctx.io.log('用 Vivic 手机 App 扫这个码。这台手机是主人设备，之后再加其他手机，新打开一个终端窗口运行 cd ~/Vivic && npm run pair。');
-  }
+  const qr = await issueAndDisplayQr(ctx, { step, hint });
+  ctx.io.log('请用主人手机上的 Vivic 扫这个码。');
   return { ok: true, ownerExists: false, ...qr };
 }
 
@@ -3666,39 +3655,8 @@ export async function runSetup(options = {}) {
 
 export async function runPair(options = {}) {
   const ctx = normalizeContext(options);
-  let requestedLimited = options.owner !== true;
-  const step = requestedLimited ? '生成其他设备配对码' : '生成主人设备配对码';
-  ctx.io.log(requestedLimited ? '正在为其他手机生成受限配对二维码...' : '正在为主人手机生成完整权限配对二维码...');
-
-  if (ctx.dryRun) {
-    logDryRun(ctx, requestedLimited ? ['qr', '--limited', '--json', '--no-ascii'] : ['qr', '--json', '--no-ascii']);
-    ctx.io.log('以上为演练模式（--dry-run），未实际执行任何命令。');
-    return { ok: true, dryRun: true };
-  }
-
   try {
-    if (!requestedLimited) {
-      const devicesRes = await execOrThrow(ctx, {
-        step: `${step}（检查是否已有主人设备）`,
-        args: ['devices', 'list', '--json'],
-        stdio: 'pipe',
-        hint: RETRY_PAIR_HINT,
-      });
-      if (hasOwnerDevice(devicesRes.stdout)) {
-        requestedLimited = true;
-        ctx.io.log('已配对过主人设备，按安全规则本次自动改为生成受限权限配对码（不能改设置）。');
-      }
-    }
-
-    const qr = await issueAndDisplayQr(ctx, {
-      step,
-      requestedLimited,
-      hint: RETRY_PAIR_HINT,
-    });
-    if (qr.limited) {
-      ctx.io.log('其他设备扫码，权限比主人设备少：不能改设置');
-    }
-    return { ok: true, dryRun: false, ...qr };
+    return await showOwnerQr(ctx, '生成主人手机配对码', RETRY_PAIR_HINT);
   } catch (err) {
     if (err instanceof SetupStepError && !err.logged) {
       ctx.io.error(err.format());

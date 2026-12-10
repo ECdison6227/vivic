@@ -13,7 +13,7 @@ npm ci
 (cd space-web && pnpm install)        # 大屏网页单独用 pnpm 12.11.2
 git config core.hooksPath .githooks   # 提交前自动跑 npm test
 npm run setup                          # 安装向导，--dry-run 只打印命令
-npm run pair                           # 再加一台手机
+npm run pair                           # 生成主人手机配对码
 npm test                               # 全部检查，见下文「测试」
 ```
 
@@ -28,7 +28,7 @@ npm test                               # 全部检查，见下文「测试」
 | 大屏网页 | [space-web/](../../space-web/README.md) | 电视和浏览器上显示的首页，构建后放进大屏插件 |
 | 回答整理 vivic-replies | [plugins/replies/](../../plugins/replies/README.md) | 让主助手的回答短而准，必要时收成卡片 |
 | 虚拟平板 vivic-phone | [plugins/phone/](../../plugins/phone/README.md) | 在电脑上开一台安卓平板，助手看屏幕、点控件，敏感步骤交给真人 |
-| 家庭消息 vivic-home | [plugins/home/](../../plugins/home/README.md) | 手机收件箱与电视遥控、输入焦点、用户切换、定向摘要与问答、家庭设备配对和撤销 |
+| 手机与电视 vivic-home | [plugins/home/](../../plugins/home/README.md) | 手机收件箱与电视遥控、输入焦点、定向摘要与问答、电视配对 |
 | 语音插件 vivic-voice | [plugins/voice/](../../plugins/voice/README.md) | 把 OpenClaw 的实时语音接到 Vivic Live |
 | 语音服务 Vivic Live | [services/vivic-live/](../../services/vivic-live/README.md) | 全双工语音：边听边想边说，部署在服务器上 |
 | 旧资料迁移 vivic-migrate | [plugins/migrate/](../../plugins/migrate/README.md) | 把旧版 Vivic 的记忆、卡片、对话搬进 OpenClaw |
@@ -56,7 +56,7 @@ npm test                               # 全部检查，见下文「测试」
 - 第 8 步只在主模型是 OpenAI 且没选「保持现在的设置」时写入一组 OpenAI 默认模型。第 9 步按 OpenAI、Kimi、DeepSeek、xAI 的顺序补可用备用。向导按主助手的实际凭据来源、账户类型、配置与账户轮换顺序核对会员路由，同时核对 OpenAI 模型实际允许的接口以及指定账户。单独存在的终端密钥不会使锁定的会员聊天模型变成按量模型。发现按量或无法确认的路由时询问一次。回车会过滤聊天备用，并处理默认和主助手的子助手、辅助及媒体模型。辅助主模型改用已核实的会员主聊天模型。媒体优先提升同用途已有的会员备用，没有则清空。会自行选择付费服务的图片、PDF 或生成工具在主助手失去最后一个显式模型时停用。决策模型按决策接口核对，无法使用会员时写入空字符串停用。全局 `tools.media.models` 同时影响图片、音频和视频；删除可能按量的条目后，按附件类型核对自动发现，必要时写入对应的 `enabled: false`。转写单独检查条目绑定的账户和网关可用的平台密钥。保存后逐项核对模型、附件、工具和账户路由，有不符即中止。输入 `n` 保留已有列表，按原规则补入候选。具体值见 [customize.md](customize.md)。
 - 第 4 步借 OpenClaw 原版设置登录时跳过它的聊天频道、搜索和技能设置（不跳钩子，保留默认的会话记忆），登录完直接回到向导。
 - 第 10 步电脑上还没有网关服务、网关也没在终端里运行，且网关密码、令牌和代理没有只放在当前终端里时，向导自己运行 `openclaw gateway install` 装好并启动；装不上才请用户在终端运行 `openclaw gateway run`。
-- 第 11 步出主人配对码；再加手机用 `npm run pair`，得到普通权限码。
+- 第 11 步检查主人手机配对，首次扫码前也可用 `npm run pair` 重新出码。
 
 自定义 OpenClaw 命令时设环境变量 `OPENCLAW_BIN`。自定义 npm 时设 `NPM_BIN`。状态目录默认是 `openclaw config file` 所在目录，否则是 `~/.openclaw`。
 

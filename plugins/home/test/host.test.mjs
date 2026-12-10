@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { dispatchGatewayMethod } from 'openclaw/plugin-sdk/gateway-method-runtime';
 import { HomeNodes } from '../lib/node-policy.js';
 import { lanEndpoints } from '../lib/devices.js';
-import { registerMethods } from '../lib/gateway.js';
+import { HomeGateway, registerMethods } from '../lib/gateway.js';
 import { hostFunction } from '../test-support/host.mjs';
 
 test('宿主配对和运行时均自动放行安卓声明的八条策略命令，保留显式 deny', async () => {
@@ -33,30 +33,30 @@ test('宿主的 voice-node 配对配置只授予 node 和只读、通话 operato
   assert.equal(matches({...profile,scopes:[...profile.scopes,'operator.write']}),false);
 });
 
-test('电视只读 scope 支持十个电视 RPC，手机遥控、配对和通知写入需要 write', async () => {
+test('电视只读 scope 支持六个只读方法，手机遥控、配对和通知写入需要 write', async () => {
   const [normalize, satisfied] = await Promise.all([
     hostFunction('descriptor','normalizePluginGatewayMethodScope'), hostFunction('operator-scope-compat','operatorScopeSatisfied'),
   ]);
-  const guestScopes = ['operator.read','operator.talk'];
+  const tvScopes = ['operator.read','operator.talk'];
   const admitted = [], denied = [];
   registerMethods({registerGatewayMethod(name, handler, {scope}) {
     const authoritative = normalize(name,scope);
-    (satisfied(authoritative.scope,guestScopes) ? admitted : denied).push(name);
+    (satisfied(authoritative.scope,tvScopes) ? admitted : denied).push(name);
   }},assert.fail);
   assert.deepEqual(denied.sort(),['vivic.inbox.ingest','vivic.push.register','vivic.push.unregister','vivic.tv.key','vivic.tv.media','vivic.tv.pair.create',
     'vivic.tv.text','vivic.tv.wifi.join','vivic.tv.wifi.list']);
   assert.ok(admitted.includes('vivic.tv.focus.report'));
-  assert.equal(admitted.filter(n => n.startsWith('vivic.tv.')).length,10);
+  assert.equal(admitted.filter(n => n.startsWith('vivic.tv.')).length,6);
 });
 
 test('正规插件事件接口固定线上的命名空间，拒绝含点号的事件短名', async () => {
   const create = await hostFunction('gateway-events','createPluginServiceGatewayEvents');
   const frames = [];
   const events = create({pluginId:'vivic-home',broadcast:(...args) => frames.push(args),lease:{assertActive(){}}});
-  const state = {tvId:'tv',userId:'u'};
-  events.emit('state',state,{scope:'operator.read'});
-  assert.deepEqual(frames,[['plugin.vivic-home.state',state,'operator.read']]);
-  assert.throws(() => events.emit('vivic.tv.state',state,{scope:'operator.read'}));
+  const focus = {tvId:'tv',focusField:null};
+  events.emit('focus',focus,{scope:'operator.read'});
+  assert.deepEqual(frames,[['plugin.vivic-home.focus',focus,'operator.read']]);
+  assert.throws(() => events.emit('vivic.tv.focus',focus,{scope:'operator.read'}));
 });
 
 test('真实宿主进程内 node.invoke 沿用手机连接，只有该连接能消费遥控授权', async () => {
@@ -64,7 +64,7 @@ test('真实宿主进程内 node.invoke 沿用手机连接，只有该连接能�
     hostFunction('gateway-request-scope','withPluginRuntimeGatewayRequestScope'),
     hostFunction('server-methods','createRequestGatewayMethodRegistry'),
   ]);
-  const home = {nodes:new HomeNodes(),config:{byPhone:new Map([['phone',{}]]),tvs:new Set(['tv'])}};
+  const home = new HomeGateway({pairedDeviceId:'phone',tvs:new Set(['tv'])},undefined,new HomeNodes());
   const handlers = new Map(), policies = new Map();
   home.nodes.register({registerNodeInvokePolicy(p) { policies.set(p.commands[0],p.handle); }});
   registerMethods({registerGatewayMethod(name,fn) { handlers.set(name,fn); }},() => home,dispatchGatewayMethod);

@@ -27,7 +27,7 @@ export class HomeNodes {
           } catch { /* Return a content-free node error below. */ }
           return { ok:false, unavailable:true, code:'UNAVAILABLE', message:'节点命令执行失败' };
         }
-        return { ok: false, code: 'FORBIDDEN', message: '此节点命令需要家庭插件的一次性授权' };
+        return { ok: false, code: 'FORBIDDEN', message: '此节点命令需要 vivic-home 插件的一次性授权' };
       },
     });
   }

@@ -8,7 +8,7 @@ import { TvQuestions } from '../lib/ask.js';
 import { Inbox } from '../lib/store.js';
 import { hostFunction, hostHandler } from '../test-support/host.mjs';
 
-test('真实宿主的模型输入不含主人档案和记忆；另一部手机查询列表、主会话和电视历史均看不到问答', async t => {
+test('真实宿主的模型输入不含主人档案和记忆；手机查询列表、主会话和电视历史均看不到问答', async t => {
   const root = mkdtempSync(fileURLToPath(new URL('.privacy-',import.meta.url)));
   const cleanup = new AsyncDisposableStack();
   t.after(() => cleanup.disposeAsync());
@@ -67,9 +67,9 @@ test('真实宿主的模型输入不含主人档案和记忆；另一部手机�
   cleanup.defer(() => store.close());
   const jobs = [], delivered = [];
   const questions = new TvQuestions(llm,{signal:new AbortController().signal,schedule:job=>jobs.push(job)});
-  const home = {store,now:Date.now,audience:()=>true,enqueue:(_id,work)=>work(),
+  const home = {store,now:Date.now,config:{tvs:new Set(['tv'])},enqueue:(_id,work)=>work(),
     nodes:{deliver:async(_call,id,cmd,params)=>delivered.push({id,cmd,params})}};
-  questions.accept(home,'tv',{userId:'adult'},{askId:'q',text:'PRIVATE-TV-QUESTION'});
+  questions.accept(home,'tv',{askId:'q',text:'PRIVATE-TV-QUESTION'});
   await jobs[0].run();
   assert.deepEqual(delivered.map(d=>d.params),[{askId:'q',delta:'PRIVATE-TV-ANSWER'},{askId:'q',done:true}]);
   assert.equal(captured.length,1);
@@ -85,7 +85,7 @@ test('真实宿主的模型输入不含主人档案和记忆；另一部手机�
   const projection = await createProjection({cfg,modelCatalog:[]});
   cleanup.defer(() => projection.dispose());
   const context = bindProjection({getRuntimeConfig:()=>cfg,forgetConnectionAncestors(){}},()=>projection);
-  const client = {connId:'other-phone-connection',connect:{device:{id:'other-paired-phone'},client:{id:'openclaw-android'},
+  const client = {connId:'phone-connection',connect:{device:{id:'paired-phone'},client:{id:'openclaw-android'},
     role:'operator',scopes:['operator.read','operator.write'],caps:[]},internal:{authenticatedOperator:true}};
   async function read(method, handler, params) {
     const reply = Promise.withResolvers();
@@ -98,7 +98,7 @@ test('真实宿主的模型输入不含主人档案和记忆；另一部手机�
   const ordinary = await read('chat.history',history,{sessionKey});
   assert.match(JSON.stringify(ordinary.messages),/VISIBLE-ORDINARY-MESSAGE/);
   assert.doesNotMatch(JSON.stringify(ordinary),/PRIVATE-TV/);
-  for (const sessionKey of ['agent:main:vivic-tv-adult','vivic-tv-adult']) {
+  for (const sessionKey of ['agent:main:vivic-tv','vivic-tv']) {
     const response = await read('chat.history',history,{sessionKey});
     assert.deepEqual(response.messages,[]);
   }

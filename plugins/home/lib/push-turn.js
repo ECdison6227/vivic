@@ -40,42 +40,6 @@ async function hasVisibleAnswer(event) {
   return prepareAgentRunTerminalReply({rawText}).terminalReply.disposition === 'visible';
 }
 
-function androidUser(config, sessionKey) {
-  // Android's buildNodeMainSessionKey truncates the device fingerprint to 12 hex digits.
-  const suffix = /^agent:[^:]+:node-([0-9a-f]{12})$/.exec(sessionKey)?.[1];
-  if (!suffix) return;
-  const matches = [...config.byPhone.keys()].filter(id => id.startsWith(suffix));
-  if (matches.length === 1) return config.byPhone.get(matches[0]);
-}
-
-async function sessionUser(api, config, ctx) {
-  const byKey = androidUser(config,ctx.sessionKey);
-  if (byKey) return byKey;
-  if (!ctx.sessionKey || !ctx.sessionId || !ctx.agentId) return;
-  const session = api.runtime.agent.session;
-  const entry = await session.getSessionEntryAsync({agentId:ctx.agentId,sessionKey:ctx.sessionKey,
-    storePath:session.resolveStorePath(api.config?.session?.store,{agentId:ctx.agentId}),readConsistency:'latest'});
-  if (entry?.sessionId !== ctx.sessionId) return;
-  const assigned = entry.owner?.actor;
-  const creator = entry.createdActor?.delegatedBy ?? entry.createdActor;
-  const id = assigned?.type === 'human' ? assigned.id :
-    creator?.type === 'human' && creator.source === 'profile' ? creator.id : undefined;
-  return config.byUser.get(id);
-}
-
-async function cronUser(api, config, ctx, job) {
-  const target = androidUser(config,ctx.sessionKey);
-  if (target) return target;
-  // The isolated execution transcript can have a different creator from the originating conversation.
-  const source = job?.sourceConversation;
-  if (source) {
-    const user = await sessionUser(api,config,{...source,agentId:/^agent:([^:]+):/.exec(source.sessionKey)?.[1]});
-    if (user) return user;
-  }
-  return androidUser(config,job?.sessionKey) ?? androidUser(config,job?.owner?.sessionKey) ??
-    await sessionUser(api,config,ctx) ?? config.byUser.get(job?.ownerProfileId);
-}
-
 export function registerPushTurnHooks(api, getPush) {
   function remember(runId, sessionKey, deviceId) {
     const push = getPush();
@@ -109,24 +73,22 @@ export function registerPushTurnHooks(api, getPush) {
     const push = getPush();
     if (!push || !['cron','user'].includes(ctx.trigger)) return;
     try {
-      const config = push.home.config;
+      const id = push.home.config.pairedDeviceId;
+      if (!id) return;
       const runId = ctx.runId ?? event.runId;
       if (ctx.runId && event.runId && ctx.runId !== event.runId) return;
-      const origin = ctx.trigger === 'user' && push.turnOrigins.get(runId);
-      if (origin && (origin.ambiguous || origin.sessionKey !== ctx.sessionKey)) return;
-      if (origin && event.success) push.turnOrigins.delete(runId);
+      if (ctx.trigger === 'user') {
+        const origin = push.turnOrigins.get(runId);
+        if (event.success) push.turnOrigins.delete(runId);
+        if (origin?.deviceId !== id || origin.sessionKey !== ctx.sessionKey) return;
+      }
       if (!await hasVisibleAnswer(event) || push.closed) return;
       if (ctx.trigger === 'user') {
-        const user = origin ? config.byPhone.get(origin.deviceId) : await sessionUser(api,config,ctx);
-        if (user?.pairedDeviceId && push.offline(user.pairedDeviceId))
-          await push.notify(user.pairedDeviceId,'reply',() => push.offline(user.pairedDeviceId));
+        if (push.offline(id)) await push.notify('reply',() => push.offline(id));
         return;
       }
       const job = ctx.jobId && push.resolveGateway?.()?.cron?.getJob(ctx.jobId);
-      if (job?.delivery?.mode === 'none') return;
-      const recipient = await cronUser(api,config,ctx,job);
-      const id = recipient ? recipient.pairedDeviceId : push.firstOwner((await push.listPairs()).paired);
-      if (id) await push.notify(id,'reminder',() => true,!recipient);
+      if (job?.delivery?.mode !== 'none') await push.notify('reminder',() => true);
     } catch {
       if (!push.closed) api.logger.warn('无法核对回合推送的收件手机');
     }

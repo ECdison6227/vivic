@@ -8,10 +8,9 @@
 
 安装向导第 6 步把四份中文模板写入主助手的工作区，已有同名文件时只替换完整的 OpenClaw 英文初始模板。用户填写和旧版迁入的资料会保留。主助手配置未命名或仍以编号为名，且身份文件也没有用户填写的名字时，默认命名为 Vivic（`scripts/lib/setup-steps.mjs`）。
 
-代码里能确认的使用者分三种：
+电脑、手机和大屏都服务同一位主人。
 
-- 主人：第一台用完整权限码配对的安卓或 iOS 设备。判断依据是设备平台为 android 或 ios，且权限范围里有 `operator.admin`（`scripts/lib/setup-steps.mjs` 的 `hasOwnerDevice`）。主人可以改设置、确认启用虚拟平板、批准大屏、给固定面板设数据来源。
-- 其他手机：`npm run pair` 给出的普通权限码，安装说明写明不能改设置（`docs/install.md`、`scripts/pair.mjs`）。
+- 主人手机使用完整权限码配对。判断依据是设备平台为 android 或 ios，且权限范围里有 `operator.admin`（`scripts/lib/setup-steps.mjs` 的 `hasOwnerDevice`）。主人可以改设置、确认启用虚拟平板、批准大屏、给固定面板设数据来源。
 - 大屏或网页登录设备：用六位或八位配对码接入，只能看卡片和收指令，不能在大屏上改卡片（`plugins/space/lib/server.js` 对非接口路径以外的写操作返回「显示设备只能查看」或「此操作需要在手机上完成」）。
 
 ## 核心场景
@@ -32,7 +31,6 @@
 | 能力 | 现状 | 依据 |
 | --- | --- | --- |
 | 一键安装（自动装 Node.js 和 OpenClaw）、选模型服务并登录、默认网关（局域网、自签证书、令牌）、时区、模型与备用模型、主人配对码 | 已完成 | 一行命令 `curl -fsSL https://vivic.edsionc.top/install \| bash`（`scripts/bootstrap.sh`）→ `install.sh`；`scripts/lib/setup-steps.mjs` 第 1 到 11 步；`docs/install.md` |
-| 再配一台普通权限的手机 | 已完成 | `scripts/pair.mjs` 只发 `--limited` 配对码 |
 | 回答整理 | 已完成 | `plugins/replies/`，自带 `node --test`，另有 `evals/` |
 | 卡片存储、刷新、归档 | 已完成 | `plugins/space/lib/cards.js`、`lib/refresh.js`；插件测试是 `scripts/selftest.mjs` |
 | 旧资料搬家 | 已完成（命令行） | `plugins/migrate/`。网关必须先退出，见该目录 README |
@@ -48,7 +46,7 @@
 
 | 能力 | 现状 | 依据 |
 | --- | --- | --- |
-| 配对、主人与普通权限 | 电脑侧已完成 | `docs/install.md`、`scripts/lib/setup-steps.mjs` 第 11 步。App 侧在 `vivic-android` 分支 |
+| 主人手机配对 | 电脑侧已完成 | `docs/install.md`、`scripts/lib/setup-steps.mjs` 第 11 步。App 侧在 `vivic-android` 分支 |
 | 聊天里的卡片和流式草稿 | 约定已写完，渲染端不在这里 | `docs/cards-protocol.md`「安卓聊天的流式显示」 |
 | 看大屏卡片、勾选待办 | 网关方法已完成 | `plugins/space/lib/gateway.js` 的 `vivic.space.cards.list/create/patch/delete`。安卓端的勾选在私有仓库 `vivic-android` |
 | 虚拟平板的任务面板、看画面、接管 | 协议和网关已完成 | `docs/phone-protocol.md`、`plugins/phone/lib/gateway.js` |

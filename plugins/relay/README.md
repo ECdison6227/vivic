@@ -7,7 +7,7 @@
 - 插件作为 OpenClaw 后台服务启动，自动在 OpenClaw 状态目录的 `vivic-relay/identity.json`（权限 `0600`）生成并持久化本机唯一的 `tunnelId` 与 `secret`。
 - 插件主动向 `wss://vivic.edsionc.top/r/_tunnel` 建立加密长连接并自动断线重连，将实时连接状态写入 `vivic-relay/status.json`（不含密钥）。
 - 所有经公网转入本机网关的 WebSocket 与移动端媒体/API 请求都会按严格白名单过滤请求头，并强制重建 `X-Forwarded-For`、`X-Real-IP`、`X-Forwarded-Proto` 与 `Host`，确保 OpenClaw 始终将其识别为远端连接，完整保留原版设备配对与令牌认证。
-- 安装向导不会把临时中继地址写死为原版 `device-pair.publicUrl` 永久默认值；执行 `npm run setup`、`npm run pair -- --owner`（主人手机）或 `npm run pair`（其他手机）时，若本机中继在线且网关兼容则自动附带公网中继地址，若停用中继或离线则自动回退局域网 / Tailscale。
+- 安装向导不会把临时中继地址写死为原版 `device-pair.publicUrl` 永久默认值；执行 `npm run setup` 或 `npm run pair` 为主人手机生成配对码时，若本机中继在线且网关兼容则自动附带公网中继地址，若停用中继或离线则自动回退局域网 / Tailscale。
 
 ## 可选配置
 

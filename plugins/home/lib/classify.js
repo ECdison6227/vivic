@@ -191,7 +191,8 @@ const daily = [
   ['appliance', /洗衣|烘干|空调|扫地|净化器|冰箱|家电|设备|门锁|门铃|滤芯|清扫|洗碗/i, '家电提醒', '有一条家庭设备状态提醒。'],
 ];
 
-export function classify(p, member, packages) {
+export function classify(p, config) {
+  const { packages } = config;
   if (shouldMask(p)) return { kind: 'private', masked: true };
   const content = [p.title, p.text, p.conversationTitle, p.category].map(normalize).join('\n');
   const personal = () => ({ kind: 'private', title: p.title, body: p.text });
@@ -200,10 +201,10 @@ export function classify(p, member, packages) {
     // Missing or ambiguous Android group metadata is a private conversation.
     if (p.isGroup !== true || !question.test(normalize(p.text))) return personal();
     const group = p.conversationTitle ?? p.title;
-    if (group && member.familyGroups?.includes(group))
-      return { kind: 'needsConfirm', rule: 'familyGroups', match: group, title: '家里的消息', body: '家人有事等你回复，请在手机上查看。' };
-    if (p.conversationTitle && p.title !== p.conversationTitle && member.familyContacts?.includes(p.title))
-      return { kind: 'needsConfirm', rule: 'familyContacts', match: p.title, title: '家里的消息', body: '家人有事等你回复，请在手机上查看。' };
+    if (group && config.notificationGroups?.includes(group))
+      return { kind: 'needsConfirm', rule: 'notificationGroups', match: group, title: '待回复消息', body: '有群聊消息等你回复，请在手机上查看。' };
+    if (p.conversationTitle && p.title !== p.conversationTitle && config.notificationContacts?.includes(p.title))
+      return { kind: 'needsConfirm', rule: 'notificationContacts', match: p.title, title: '待回复消息', body: '有群聊消息等你回复，请在手机上查看。' };
     return personal();
   }
   if (p.isGroup !== undefined || p.conversationTitle || p.isMessagingStyle || /^(?:msg|message|email|call|social)$/i.test(p.category ?? '')) return personal();

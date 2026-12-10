@@ -53,7 +53,7 @@ function validateCommand(command, body) {
 }
 
 export async function forwardRemote(home, command, deviceId, params, client, context, dispatch) {
-  if (!home.config.byPhone.has(deviceId)) forbidden();
+  home.phone(deviceId);
   if (typeof params?.tvId !== 'string' || !params.tvId) invalidControl();
   const {tvId, ...body} = params;
   if (!home.config.tvs.has(tvId)) forbidden();
