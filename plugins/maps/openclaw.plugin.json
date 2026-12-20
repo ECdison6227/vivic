@@ -1,0 +1,12 @@
+{
+  "id": "vivic-maps",
+  "name": "Vivic 地图",
+  "description": "查询腾讯地图地点、地址、附近地标和出行路线。",
+  "activation": { "onStartup": true },
+  "contracts": { "tools": ["vivic_place_search", "vivic_reverse_geocode", "vivic_geocode", "vivic_route"] },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

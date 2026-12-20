@@ -1,0 +1,153 @@
+/* Floating frosted capsule composer bar and popover attachment menu */
+.vivic-composer-shell {
+  --surface-fill: var(--web-glass-composer, rgba(255, 255, 255, 0.78));
+  --surface-stroke: transparent;
+  --surface-radius: 28px;
+  --surface-blur: var(--web-blur, blur(40px) saturate(168%));
+  box-shadow: var(--web-shadow-glass, 0 20px 52px -14px rgba(16, 38, 68, 0.11));
+  transition: box-shadow 0.2s ease, background-color 0.2s ease;
+}
+
+.vivic-composer-shell:focus-within {
+  box-shadow:
+    0 0 0 1.5px var(--web-accent-ring, rgba(43, 114, 158, 0.36)),
+    var(--web-shadow-float, 0 24px 60px -14px rgba(16, 38, 68, 0.16));
+}
+
+.vivic-composer-bar {
+  display: flex;
+  align-items: center;
+  min-height: 52px;
+  padding: 4px 8px 4px 8px;
+  gap: 4px;
+  border: 0;
+  border-radius: 28px;
+  background: transparent;
+}
+
+.vivic-composer-menu-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.vivic-composer-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--vh-secondary);
+  cursor: pointer;
+  transition: background-color 0.18s ease, color 0.18s ease, transform var(--spring-press-duration) var(--spring-press);
+}
+
+.vivic-composer-icon:hover:not(:disabled),
+.vivic-composer-icon[aria-expanded="true"] {
+  background: var(--vh-wash);
+  color: var(--vh-ink);
+}
+
+.vivic-composer-icon:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.vivic-composer-send {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  margin-left: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--vh-primary);
+  color: var(--vh-on-fill);
+  box-shadow: 0 8px 20px -6px rgba(16, 38, 68, 0.28);
+  cursor: pointer;
+  transition: transform var(--spring-press-duration) var(--spring-press), opacity 0.18s ease, background-color 0.18s ease;
+}
+
+.vivic-composer-send:hover:not(:disabled) {
+  transform: scale(1.04);
+}
+
+.vivic-composer-send:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.vivic-composer-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 12px);
+  width: min(232px, calc(100vw - 32px));
+  padding: 6px;
+  z-index: 60;
+  --surface-fill: var(--web-glass-strong, rgba(255, 255, 255, 0.94));
+  --surface-stroke: transparent;
+  --surface-radius: 22px;
+  --surface-blur: var(--web-blur, blur(40px) saturate(168%));
+  box-shadow: var(--web-shadow-float, 0 24px 60px -14px rgba(16, 38, 68, 0.16));
+  opacity: 0;
+  translate: 0 8px;
+  scale: 0.96;
+  pointer-events: none;
+  visibility: hidden;
+  transition:
+    opacity 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    translate 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    scale 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    visibility 200ms linear;
+}
+
+.vivic-composer-menu[data-state="open"] {
+  opacity: 1;
+  translate: 0 0;
+  scale: 1;
+  pointer-events: auto;
+  visibility: visible;
+}
+
+.vivic-composer-menu[data-state="closed"] {
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.vivic-composer-menu .vivic-menu-action {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 11px;
+  min-height: 42px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--vh-ink);
+  font: 500 14.5px/19px var(--vh-font);
+  transition: background-color 0.15s ease, transform var(--spring-press-duration) var(--spring-press);
+}
+
+.vivic-composer-menu .vivic-menu-action:hover:not(:disabled) {
+  background: var(--vh-wash);
+}
+
+.vivic-composer-menu .vivic-menu-action:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vivic-composer-menu,
+  .vivic-composer-icon,
+  .vivic-composer-send,
+  .vivic-composer-menu .vivic-menu-action {
+    transition: none !important;
+  }
+}

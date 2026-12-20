@@ -1,0 +1,25 @@
+{
+  "name": "vivic",
+  "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "workspaces": [
+    "plugins/home",
+    "plugins/maps",
+    "plugins/relay",
+    "plugins/replies",
+    "plugins/space",
+    "plugins/voice"
+  ],
+  "dependencies": {
+    "json5": "^2.2.3",
+    "qrcode": "^1.5.4"
+  },
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "voice-key": "node scripts/setup.mjs --voice-key",
+    "pair": "node scripts/pair.mjs",
+    "test": "node --test test/setup.test.mjs test/sync-live-plugins.test.mjs && npm test --workspaces && npm --prefix services/vivic-relay test",
+    "test:display": "cd space-web && pnpm run typecheck && pnpm --dir apps/web test && pnpm --dir apps/web build:display"
+  }
+}

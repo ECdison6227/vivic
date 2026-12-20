@@ -1,0 +1,86 @@
+{
+  "id": "vivic-home",
+  "name": "Vivic 家庭电视与推送",
+  "description": "电视配对、局域网遥控和主人手机提醒",
+  "activation": {
+    "onStartup": true
+  },
+  "contracts": {
+    "gatewayMethodDispatch": [
+      "authenticated-request"
+    ],
+    "tools": [
+      "vivic_set_timer",
+      "vivic_set_alarm",
+      "vivic_search_meetings",
+      "vivic_get_meeting",
+      "vivic_tv_apps",
+      "vivic_tv_control",
+      "vivic_tv_screen",
+      "vivic_tv_click"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "users": {
+        "type": "array",
+        "items": { "type": "object" },
+        "description": "兼容旧版主人手机登记。新配置请使用 pairedDeviceId。"
+      },
+      "notificationGroups": { "type": "array", "description": "旧配置字段，忽略其内容。" },
+      "notificationContacts": { "type": "array", "description": "旧配置字段，忽略其内容。" },
+      "packages": { "type": "object", "description": "旧配置字段，忽略其内容。" },
+      "pairedDeviceId": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      },
+      "browserCdpPort": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 65535,
+        "description": "本机 OpenClaw 受控浏览器的调试端口，默认 18800。"
+      },
+      "tvDeviceIds": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "uniqueItems": true,
+        "default": []
+      },
+      "browserHandoffTvIds": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "uniqueItems": true,
+        "description": "显式允许在家庭局域网直连下使用浏览器协同的已登记电视设备白名单（未配置或为空即默认全拒绝）。"
+      },
+      "browserHandoffAllowRelay": {
+        "type": "boolean",
+        "description": "是否允许已加入 browserHandoffTvIds 白名单的已登记电视经本机 vivic-relay（逐跳 TLS，中继运营方可见转发内容，建议仅用自建中继）跨网使用浏览器协同（未配置即默认 false，仅限局域网直连）。"
+      },
+      "push": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "fcm": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "serviceAccountPath": {
+                "type": "string",
+                "minLength": 1,
+                "default": "~/.vivic-secrets/fcm-service-account.json"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

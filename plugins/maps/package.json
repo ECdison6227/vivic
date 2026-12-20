@@ -1,0 +1,15 @@
+{
+  "name": "@vivic/openclaw-maps",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "供 Vivic 助手查询腾讯地点、地址和路线",
+  "files": ["index.js", "lib", "openclaw.plugin.json", "README.md"],
+  "exports": { ".": "./index.js" },
+  "scripts": { "test": "node --test" },
+  "openclaw": {
+    "extensions": ["./index.js"],
+    "compat": { "minGatewayVersion": "2026.11.7", "pluginApi": ">=2026.11.7" }
+  },
+  "peerDependencies": { "openclaw": ">=2026.11.7" },
+  "peerDependenciesMeta": { "openclaw": { "optional": true } }
+}

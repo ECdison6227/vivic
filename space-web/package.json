@@ -1,0 +1,17 @@
+{
+  "name": "vivic",
+  "private": true,
+  "version": "0.6.0",
+  "type": "module",
+  "packageManager": "pnpm@12.11.2",
+  "scripts": {
+    "build": "pnpm --filter @vivic/web build:display",
+    "display:build": "pnpm --filter @vivic/web build:display",
+    "test": "pnpm --filter @vivic/web test",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "oxlint apps/web/src packages/contracts/src"
+  },
+  "devDependencies": {
+    "oxlint": "^1.81.0"
+  }
+}

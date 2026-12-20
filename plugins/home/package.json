@@ -1,0 +1,13 @@
+{
+  "name": "@vivic/openclaw-home",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "电视配对、局域网遥控和主人手机提醒",
+  "main": "./index.js",
+  "files": ["index.js", "openclaw.plugin.json", "lib", "README.md"],
+  "engines": { "node": ">=24.16" },
+  "dependencies": { "opencc-js": "1.4.2" },
+  "peerDependencies": { "openclaw": ">=2026.11.7" },
+  "openclaw": { "extensions": ["./index.js"], "compat": { "minGatewayVersion": "2026.11.7" } },
+  "scripts": { "test": "node --test" }
+}
