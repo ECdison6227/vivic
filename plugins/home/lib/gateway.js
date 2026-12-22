@@ -202,15 +202,24 @@ export class HomeGateway {
 
   startMeetingStream(deviceId, p, client, context) {
     this.phone(deviceId);
-    fields(p, ['meetingId']);
+    fields(p, ['meetingId', 'source', 'template', 'includeMic', 'excludePids']);
     if (!this.meetings) unavailable();
     if (typeof context?.broadcastToConnIds !== 'function') return this.meetings.liveStart(p);
     const connId = client.connId;
-    return this.meetings.liveStart(p, payload => {
+    const directed = event => payload => {
       this.phone(caller(client));
       if (client.connId !== connId) forbidden();
-      context.broadcastToConnIds('plugin.vivic-home.meeting.caption', payload, new Set([connId]));
-    });
+      context.broadcastToConnIds(event, payload, new Set([connId]));
+    };
+    return this.meetings.liveStart(p, directed('plugin.vivic-home.meeting.caption'),
+      directed('plugin.vivic-home.meeting.capture'), client.connectionSignal);
+  }
+
+  controlMeetingStream(deviceId, p) {
+    this.phone(deviceId);
+    fields(p, ['meetingId', 'action']);
+    if (!this.meetings) unavailable();
+    return this.meetings.liveControl(p);
   }
 
   pushMeetingAudio(deviceId, p) {
@@ -1008,6 +1017,7 @@ export function registerMethods(api, getHome, dispatch) {
     ['vivic.meeting.live.segment','operator.write','liveMeetingSegment'],
     ['vivic.meeting.live.start','operator.write','startMeetingStream'],
     ['vivic.meeting.live.audio','operator.write','pushMeetingAudio'],
+    ['vivic.meeting.live.control','operator.write','controlMeetingStream'],
     ['vivic.meeting.live.stop','operator.write','stopMeetingStream'],
     ['vivic.link.unfurl','operator.read','unfurlLink'],
     ['vivic.meeting.live.outline','operator.write','liveMeetingOutline'],

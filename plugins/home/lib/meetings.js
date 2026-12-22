@@ -24,9 +24,13 @@ import * as OpenCC from 'opencc-js';
 import { BailianMeetingAsr, meetingAsrKey } from './live-bailian-asr.js';
 import { LocalMeetingAsr } from './live-local-asr.js';
 import { fastModelParameters, requestMeetingFastModel, reviseMeetingUtterance } from './meeting-fast-llm.js';
-import { countMeaningfulMeetingChars, MIN_LLM_SUMMARY_SPEECH_CHARS, stripMeetingTimestamps } from './meeting-text.js';
+import { countMeaningfulMeetingChars, meetingFocus, MIN_LLM_SUMMARY_SPEECH_CHARS,
+  normalizeMeetingTemplate, stripMeetingTimestamps } from './meeting-text.js';
 import { fields, HomeError, invalid, unavailable } from './protocol.js';
+import { MacAudioClient } from './mac-audio-client.js';
+import { MeetingRecording, RECORDINGS_DIR } from './meeting-recording.js';
 
+export { MEETING_TEMPLATES, normalizeMeetingTemplate } from './meeting-text.js';
 export { countMeaningfulMeetingChars };
 export { fastModelParameters };
 
@@ -49,6 +53,10 @@ const MAX_CONCURRENT_TRANSCRIBES = 2;
 const MAX_LIVE_RAW_BYTES = 660_000;
 const MAX_PCM_BYTES = 64 * 1024;
 const STREAM_IDLE_MS = 60_000;
+const COMPUTER_IDLE_MS = 2 * 60 * 60 * 1000;
+const COMPUTER_ASR_RECONNECT_BASE_MS = 1000;
+const COMPUTER_ASR_RECONNECT_MAX_MS = 30_000;
+const COMPUTER_ASR_STABLE_RESET_MS = 60_000;
 const MAX_LIVE_BASE64_LEN = Math.ceil(MAX_LIVE_RAW_BYTES / 3) * 4;
 const MAX_LIVE_QUEUE = 6;
 const MAX_LIVE_CACHE = 200;
@@ -1561,6 +1569,7 @@ export async function summarizeMeetingWithLlm({
   durationMs,
   title,
   marks = [],
+  template,
   llmConfig,
   timeoutMs = DEFAULT_LLM_SUMMARY_TIMEOUT_MS,
   signal,
@@ -1573,6 +1582,7 @@ export async function summarizeMeetingWithLlm({
 
   const systemPrompt = [
     '你是飞书妙记风格的中文智能会议纪要助手。请严格根据给定带时间戳的语音转写内容，提炼清晰、精炼、结构化的会议纪要。',
+    meetingFocus(template),
     '要求：',
     '1. 只输出严格合法的 JSON 对象，不要输出任何额外说明或前后缀。',
     '2. 忠实于原话，绝不编造未提及的事实、人名、日期或待办；去掉口水话和重复口误。',
@@ -1672,11 +1682,12 @@ export function mapMeetingTranscriptChunks(transcript) {
   }));
 }
 
-export async function mapMeetingOutlineChunk({ chunk, llmConfig, timeoutMs = 12_000, signal, fetchImpl }) {
+export async function mapMeetingOutlineChunk({ chunk, template, llmConfig, timeoutMs = 12_000, signal, fetchImpl }) {
   const raw = await requestMeetingFastModel({
     llmConfig, timeoutMs, signal, fetchImpl, maxTokens: 700, temperature: 0.1,
     systemPrompt: [
       '你是会议转写 Map 压缩器。仅依据这一块转写提炼3到5条要点、决定、待办和时间锚。',
+      meetingFocus(template),
       '过滤测试、灵动岛、嗯啊、重复口头语和无信息寒暄。绝不补充原话没有的事实。',
       '只输出JSON：{"items":[{"text":"不超过100字","atMs":0}]}。atMs取对应原句时间戳。',
     ].join('\n'),
@@ -1724,6 +1735,7 @@ export async function outlineMeetingWithLlm({
   elapsedMs,
   title,
   marks = [],
+  template,
   previous,
   llmConfig,
   timeoutMs = DEFAULT_LLM_SUMMARY_TIMEOUT_MS,
@@ -1735,6 +1747,7 @@ export async function outlineMeetingWithLlm({
   if (!boundedTranscript) return null;
   const systemPrompt = [
     '你是实时会议大纲整理助手。只根据转写和用户标记整理，不补充转写中没有的事实。',
+    meetingFocus(template),
     '只输出严格合法的 JSON，不要 Markdown、解释或额外字段。格式：',
     '{"topic":"会议主题","branches":[{"id":"稳定分支ID","title":"不超过12字","items":[{"text":"不超过40字","atMs":0}]}]}',
     '最多6个分支，每支最多8条；空分支不要输出。上一版分支的 id 必须逐字保留，新增分支使用 branch- 开头的短稳定ID。',
@@ -1876,6 +1889,7 @@ export async function runMlxWhisper({ audioPath, outDir, language, whisperBin, w
 export class MeetingService {
   uploads = new Map();
   streamTransition = Promise.resolve();
+  finishedStreams = new Map();
   activeTranscribes = 0;
   closingController = new AbortController();
 
@@ -1889,6 +1903,7 @@ export class MeetingService {
     transcriber = runMlxWhisper,
     liveTranscriber,
     asrKey = meetingAsrKey,
+    macAudioClient = new MacAudioClient(),
     WebSocket,
     localAsrUrl,
     meetingAsrMode = 'local-first',
@@ -1914,6 +1929,7 @@ export class MeetingService {
     this.transcriber = transcriber;
     this.liveTranscriber = liveTranscriber;
     this.asrKey = asrKey;
+    this.macAudioClient = macAudioClient;
     this.WebSocket = WebSocket;
     this.localAsrUrl = localAsrUrl;
     this.meetingAsrMode = meetingAsrMode;
@@ -1947,7 +1963,7 @@ export class MeetingService {
     this.sweepTimer.unref();
   }
 
-  // Only starts and stops queue. Never queue audio behind another meeting's finish.
+  // Serialize start/control/stop. Never queue audio behind another meeting's finish.
   transition(task) {
     const result = this.streamTransition.then(() => {
       if (this.closingController.signal.aborted) unavailable();
@@ -1959,7 +1975,257 @@ export class MeetingService {
 
   armStreamIdle(session) {
     clearTimeout(session.timer);
-    session.timer = setTimeout(() => session.asr.close(), STREAM_IDLE_MS).unref();
+    if (session.finishing) return;
+    // The Mac keeps producing samples even after the phone locks/backgrounds.
+    // Phone requests renew the generous 2h safety lease; explicit stop ends immediately.
+    session.timer = session.source === 'computer'
+      ? setTimeout(() => this.autoStop(session, '手机长时间未连接，录音已自动收尾', { normal: true }), COMPUTER_IDLE_MS).unref()
+      : setTimeout(() => session.asr.close(), STREAM_IDLE_MS).unref();
+  }
+
+  bindCapture(session, capture, signal) {
+    session.capture = capture;
+    session.unbind?.();
+    const disconnected = () => {
+      // Do NOT stop computer recording when phone locks or drops WS; detach callback only.
+      if (this.stream === session && session.capture === capture) session.capture = undefined;
+    };
+    signal?.addEventListener('abort', disconnected, { once: true });
+    session.unbind = () => signal?.removeEventListener('abort', disconnected);
+    if (signal?.aborted) disconnected();
+  }
+
+  captureEvent(session, data) {
+    if (this.stream !== session) return;
+    try { session.capture?.({ ...data, meetingId: session.meetingId }); }
+    catch { this.logger?.warn?.('本次会议收音状态投递失败'); }
+  }
+
+  autoStop(session, message, { normal = false } = {}) {
+    if (this.stream !== session || (!normal && session.failed)) return;
+    if (!normal) session.failed = true;
+    if (message) this.captureEvent(session, { event: normal ? 'warning' : 'error', message });
+    if (session.finishing) return;
+    this.transition(() => {
+      if (this.stream === session) return this.finishStream(session);
+    }).catch(() => this.logger?.warn?.('电脑录音自动收尾失败'));
+  }
+
+  bindAsrSession(session, asr, offsetRef, remapKeys) {
+    const keys = remapKeys ? new Map() : undefined;
+    asr.on('utterance', utterance => {
+      if (this.stream !== session || session.asr !== asr) return;
+      const offset = typeof offsetRef === 'function' ? offsetRef() : offsetRef;
+      if (keys) {
+        if (!keys.has(utterance.key)) keys.set(utterance.key, String(session.nextKey++));
+        utterance = { ...utterance, key: keys.get(utterance.key),
+          startMs: offset + utterance.startMs, endMs: offset + utterance.endMs };
+      }
+      const text = filterLiveCaptionText(utterance.text);
+      if (!text) return;
+      utterance = { ...utterance, text };
+      if (utterance.definite) {
+        session.segments.set(utterance.key, utterance);
+        session.lastEndMs = Math.max(session.lastEndMs, utterance.endMs);
+        const key = Number(utterance.key);
+        session.nextKey = Math.max(session.nextKey, session.segments.size, Number.isSafeInteger(key) ? key + 1 : 0);
+      }
+      this.deliverCaption(session, utterance);
+      if (utterance.definite) this.scheduleCaptionRevision(session, utterance);
+    });
+    asr.once('close', () => {
+      if (session.asr !== asr) return;
+      if (session.source === 'computer') {
+        clearTimeout(session.asrStableTimer);
+        session.asrStableTimer = undefined;
+        if (session.tap && !session.tapEnded && !session.finishing) {
+          this.recoverComputerAsr(session);
+        }
+        return;
+      }
+      clearTimeout(session.timer);
+      session.caption = undefined;
+      session.expiry = setTimeout(() => {
+        if (this.stream === session) this.stream = undefined;
+      }, session.segments.size ? MAX_DURATION_MS : LIVE_CACHE_TTL_MS).unref();
+    });
+  }
+
+  recoverComputerAsr(session) {
+    if (this.stream !== session || session.finishing || session.tapEnded || session.asrReconnecting) return;
+    session.asrDegraded = true;
+    session.asrReconnecting = true;
+    clearTimeout(session.asrStableTimer);
+    session.asrStableTimer = undefined;
+    session.asrReconnectAttempts = (session.asrReconnectAttempts ?? 0) + 1;
+    this.captureEvent(session, { event: 'asr_reconnecting', message: '识别通道重连中，电脑录音仍在继续' });
+    const delay = session.asrReconnectAttempts === 1
+      ? 200
+      : Math.min(COMPUTER_ASR_RECONNECT_MAX_MS, COMPUTER_ASR_RECONNECT_BASE_MS * (2 ** Math.min(session.asrReconnectAttempts - 2, 5)));
+    session.asrReconnectTimer = setTimeout(async () => {
+      session.asrReconnectTimer = undefined;
+      if (this.stream !== session || session.finishing || session.tapEnded || this.closingController.signal.aborted) {
+        session.asrReconnecting = false;
+        return;
+      }
+      const mode = this.streamAsrMode();
+      const providers = mode === 'local-only' ? ['local']
+        : mode === 'bailian-only' ? ['bailian']
+          : mode === 'bailian-first' ? ['bailian', 'local'] : ['local', 'bailian'];
+      for (const provider of providers) {
+        if (provider === 'bailian' && !this.asrKey()) continue;
+        let nextAsr;
+        try { nextAsr = this.createStreamAsr(provider, true); } catch { continue; }
+        let streamingOffset = Math.max(session.audioMs ?? 0, session.lastEndMs ?? 0);
+        session.asr = nextAsr;
+        session.provider = provider === 'local' ? 'local-sensevoice' : 'bailian';
+        this.bindAsrSession(session, nextAsr, () => streamingOffset, true);
+        try {
+          const started = await nextAsr.start();
+          if (started === false || nextAsr.isClosed) { nextAsr.close(); continue; }
+        } catch {
+          nextAsr.close();
+          continue;
+        }
+        if (this.stream !== session || session.finishing || session.tapEnded) {
+          nextAsr.close();
+          session.asrReconnecting = false;
+          return;
+        }
+        streamingOffset = Math.max(session.audioMs ?? 0, session.lastEndMs ?? 0);
+        session.asrReconnecting = false;
+        session.asrDegraded = false;
+        session.asrStableTimer = setTimeout(() => {
+          if (this.stream === session && !session.asrDegraded) session.asrReconnectAttempts = 0;
+        }, COMPUTER_ASR_STABLE_RESET_MS);
+        session.asrStableTimer.unref?.();
+        this.captureEvent(session, { event: 'asr_reconnected', message: '实时字幕已恢复' });
+        return;
+      }
+      session.asrReconnecting = false;
+      this.recoverComputerAsr(session);
+    }, delay);
+    session.asrReconnectTimer.unref?.();
+  }
+
+  persistComputerDraft(session, result) {
+    if (session.source !== 'computer' || !this.store) return;
+    if (!result.segments.length && !(result.durationMs > 0)) return;
+    try {
+      if (this.store.getMeeting(session.meetingId)) return;
+      const createdAt = session.startedAt ?? this.now();
+      const rawSegs = result.segments.map(s => ({
+        start: (s.startMs ?? 0) / 1000,
+        end: (s.endMs ?? s.startMs ?? 0) / 1000,
+        text: s.text,
+        ...(s.speakerId ? { speakerId: s.speakerId } : {}),
+        ...(s.speakerLabel ? { speakerLabel: s.speakerLabel } : {}),
+      }));
+      const draft = buildMeetingDraft({ durationMs: result.durationMs ?? 0, createdAt, segments: rawSegs });
+      this.store.saveMeeting({
+        id: session.meetingId,
+        title: draft.title,
+        summaryMd: draft.summaryMd,
+        transcript: draft.transcript,
+        durationMs: result.durationMs ?? 0,
+        createdAt,
+        updatedAt: this.now(),
+        brief: draft.brief,
+        segments: draft.segments,
+        chapters: draft.chapters,
+        template: session.template,
+      });
+    } catch {
+      this.logger?.warn?.('电脑录音草稿自动落库失败');
+    }
+  }
+
+  async startCapture(session, p) {
+    const { meetingId } = session;
+    const ensureRecording = () => session.recording ??= new MeetingRecording(this.uploadsDir, meetingId);
+    let ready;
+    try {
+      if (existsSync(join(this.uploadsDir, RECORDINGS_DIR, meetingId + '.wav'))) {
+        throw new HomeError('UNAVAILABLE', '该会议已有电脑录音，请使用新的会议编号');
+      }
+      session.tap = await this.macAudioClient.start({
+        meetingId, includeMic: p.includeMic ?? false, excludePids: p.excludePids ?? [],
+        signal: this.closingController.signal,
+        onEvent: data => {
+          if (this.stream !== session || session.tapEnded) return;
+          // A single socket read can contain the acknowledgement and the
+          // first resumed samples. Switch state before processing that PCM.
+          if (data.event === 'paused') session.paused = true;
+          if (data.event === 'resumed') session.paused = false;
+          if (data.event === 'ready') { ready = data; return; }
+          if (data.event === 'stopped') {
+            session.tapEnded = true;
+            if (!session.finishing) this.autoStop(session, '电脑录音意外结束');
+            return;
+          }
+          this.captureEvent(session, data);
+          if (data.event === 'permission' || data.event === 'error') {
+            session.tapEnded = true;
+            this.autoStop(session);
+          }
+        },
+        onPcm: pcm => {
+          if (this.stream !== session || session.paused || session.tapEnded || session.failed) return;
+          if (!Buffer.isBuffer(pcm) || !pcm.length || pcm.length % 2 || pcm.length > MAX_PCM_BYTES) {
+            return this.autoStop(session, '电脑录音数据无效');
+          }
+          try {
+            ensureRecording().append(pcm);
+            session.audioMs += pcm.length / 32;
+          } catch { return this.autoStop(session, '电脑录音写入失败，请检查剩余空间'); }
+          if (session.asr && session.asr.state === 'streaming' && !session.asr.ended && !session.asr.isClosed) {
+            try { session.asr.push(pcm); }
+            catch {
+              session.degradedMs = (session.degradedMs ?? 0) + pcm.length / 32;
+              session.asr.close();
+              this.recoverComputerAsr(session);
+            }
+          } else {
+            session.degradedMs = (session.degradedMs ?? 0) + pcm.length / 32;
+          }
+        },
+      });
+      if (this.stream !== session || session.failed) unavailable();
+      ensureRecording();
+      this.captureEvent(session, ready ?? { event: 'ready' });
+      session.limit = setTimeout(() => this.autoStop(session, '已达到最长录音时间', { normal: true }), MAX_DURATION_MS).unref();
+    } catch (err) {
+      session.finishing = true;
+      if (!session.failed) this.captureEvent(session, { event: 'error',
+        message: err instanceof HomeError ? err.message : '无法启动电脑收音' });
+      session.tap?.close?.();
+      this.closeRecording(session);
+      session.asr.close();
+      clearTimeout(session.expiry);
+      session.unbind?.();
+      if (this.stream === session) this.stream = undefined;
+      throw err;
+    }
+  }
+
+  closeRecording(session) {
+    try { session.recording?.close(); }
+    catch {
+      session.failed = true;
+      this.captureEvent(session, { event: 'error', message: '电脑录音文件收尾失败' });
+    }
+  }
+
+  streamReply(session, { reattached = false } = {}) {
+    const { meetingId, provider, source, template } = session;
+    return {
+      ok: true, mode: 'stream', meetingId, provider,
+      ...(session.extended && { source, template }),
+      ...(reattached && source === 'computer' && {
+        paused: Boolean(session.paused),
+        segments: [...session.segments.values()],
+      }),
+    };
   }
 
   streamAsrMode() {
@@ -2007,25 +2273,41 @@ export class MeetingService {
     catch { this.logger?.warn('本次会议字幕投递失败'); }
   }
 
-  liveStart(p, caption) {
-    fields(p, ['meetingId']);
+  liveStart(p, caption, capture, signal) {
+    fields(p, ['meetingId', 'source', 'template', 'includeMic', 'excludePids']);
     const meetingId = validateSafeId(p.meetingId, '会议编号无效');
+    const source = p.source === undefined ? 'phone' : p.source;
+    if (!['phone', 'computer'].includes(source) ||
+        p.includeMic !== undefined && typeof p.includeMic !== 'boolean' ||
+        p.excludePids !== undefined && (!Array.isArray(p.excludePids) || p.excludePids.length > 128 ||
+          p.excludePids.some(pid => !Number.isInteger(pid) || pid < 1 || pid > 0x7fffffff))) invalid();
+    const extended = p.source !== undefined || p.template !== undefined;
+    const template = normalizeMeetingTemplate(p.template);
+    if (source === 'computer' && typeof caption !== 'function') unavailable();
     const fallback = {
       ok: false, mode: 'segment', meetingId, provider: 'segment-fallback',
       fallbackReason: '本地实时识别未启动且未配置云端密钥，当前为分段转写',
     };
     if (typeof caption !== 'function') {
-      if (this.stream?.meetingId === meetingId) this.stream.asr.close();
+      if (this.stream?.meetingId === meetingId && this.stream.source === 'phone') this.stream.asr.close();
       return fallback;
     }
     return this.transition(async () => {
       const previous = this.stream;
-      if (previous && !previous.asr.isClosed && previous.meetingId === meetingId) {
+      if (previous?.meetingId === meetingId && previous.source !== source) invalid();
+      const prevAlive = previous && !previous.finishing && (
+        previous.source === 'computer' ? Boolean(previous.tap && !previous.tapEnded) : !previous.asr.isClosed
+      );
+      if (prevAlive && previous.meetingId === meetingId) {
+        if (previous.failed) unavailable();
         previous.caption = caption;
+        if (p.template !== undefined) previous.template = template;
+        previous.extended ||= extended;
         this.armStreamIdle(previous);
-        return { ok: true, mode: 'stream', meetingId, provider: previous.provider };
+        if (source === 'computer') this.bindCapture(previous, capture, signal);
+        return this.streamReply(previous, { reattached: source === 'computer' });
       }
-      if (previous && !previous.asr.isClosed) await this.finishStream(previous);
+      if (previous && (!previous.asr.isClosed || previous.tap)) await this.finishStream(previous);
       if (this.closingController.signal.aborted) unavailable();
       const mode = this.streamAsrMode();
       const providers = mode === 'local-only' ? ['local']
@@ -2035,43 +2317,18 @@ export class MeetingService {
       for (const provider of providers) {
         if (provider === 'bailian' && !this.asrKey()) continue;
         clearTimeout(previous?.expiry);
-        const resume = previous?.meetingId === meetingId ? previous : undefined;
+        const resume = source === 'phone' && previous?.meetingId === meetingId ? previous : undefined;
         const offset = Math.max(resume?.audioMs ?? 0, resume?.lastEndMs ?? 0);
         let asr;
         try { asr = this.createStreamAsr(provider, resume); }
         catch (err) { lastFailure = err; continue; }
         const session = {
+          source, extended: extended || resume?.extended, template: p.template === undefined && resume ? resume.template : template,
           meetingId, asr, caption, provider: provider === 'local' ? 'local-sensevoice' : 'bailian', segments: resume?.segments ?? new Map(),
-          audioMs: offset, lastEndMs: offset, nextKey: resume?.nextKey ?? 0,
+          audioMs: offset, lastEndMs: offset, nextKey: resume?.nextKey ?? 0, startedAt: this.now(),
         };
-        const keys = resume ? new Map() : undefined;
         this.stream = session;
-        asr.on('utterance', utterance => {
-          if (this.stream !== session) return;
-          if (keys) {
-            if (!keys.has(utterance.key)) keys.set(utterance.key, String(session.nextKey++));
-            utterance = { ...utterance, key: keys.get(utterance.key),
-              startMs: offset + utterance.startMs, endMs: offset + utterance.endMs };
-          }
-          const text = filterLiveCaptionText(utterance.text);
-          if (!text) return;
-          utterance = { ...utterance, text };
-          if (utterance.definite) {
-            session.segments.set(utterance.key, utterance);
-            session.lastEndMs = Math.max(session.lastEndMs, utterance.endMs);
-            const key = Number(utterance.key);
-            session.nextKey = Math.max(session.nextKey, session.segments.size, Number.isSafeInteger(key) ? key + 1 : 0);
-          }
-          this.deliverCaption(session, utterance);
-          if (utterance.definite) this.scheduleCaptionRevision(session, utterance);
-        });
-        asr.once('close', () => {
-          clearTimeout(session.timer);
-          session.caption = undefined;
-          session.expiry = setTimeout(() => {
-            if (this.stream === session) this.stream = undefined;
-          }, session.segments.size ? MAX_DURATION_MS : LIVE_CACHE_TTL_MS).unref();
-        });
+        this.bindAsrSession(session, asr, offset, Boolean(resume));
         try {
           const started = await asr.start();
           if (started === false || asr.isClosed) throw new HomeError('UNAVAILABLE', '识别通道未就绪');
@@ -2081,15 +2338,25 @@ export class MeetingService {
         }
         if (this.closingController.signal.aborted) unavailable();
         if (!asr.isClosed) {
+          if (source === 'computer') {
+            session.capture = capture;
+            await this.startCapture(session, p);
+          }
+          this.finishedStreams.delete(meetingId);
           this.armStreamIdle(session);
-          return { ok: true, mode: 'stream', meetingId,
-            provider: provider === 'local' ? 'local-sensevoice' : 'bailian' };
+          if (source === 'computer') this.bindCapture(session, capture, signal);
+          return this.streamReply(session);
         }
         clearTimeout(session.expiry);
         if (this.stream === session) this.stream = resume ?? undefined;
       }
       if (previous && !previous.asr.isClosed) this.stream = previous;
       else if (!previous) this.stream = undefined;
+      if (source === 'computer') {
+        const message = '实时识别未就绪，无法开始电脑录音';
+        try { capture?.({ meetingId, event: 'error', message }); } catch { /* phone disconnected */ }
+        throw new HomeError('UNAVAILABLE', message);
+      }
       return { ...fallback, ...(lastFailure?.code === 'INVALID_REQUEST' ? { fallbackReason: lastFailure.message } : {}) };
     });
   }
@@ -2103,27 +2370,95 @@ export class MeetingService {
     const pcm = Buffer.from(encoded, 'base64');
     if (pcm.length > MAX_PCM_BYTES || pcm.length % 2 || pcm.toString('base64') !== encoded) invalid();
     const session = this.stream;
-    if (session?.meetingId !== meetingId || session.asr.state !== 'streaming' || session.asr.ended) unavailable();
+    if (session?.meetingId !== meetingId || session.source !== 'phone' || session.paused || session.asr.state !== 'streaming' || session.asr.ended) unavailable();
     session.asr.push(pcm);
     session.audioMs += pcm.length / 32;
     this.armStreamIdle(session);
     return { ok: true };
   }
 
+  liveControl(p) {
+    fields(p, ['meetingId', 'action']);
+    const meetingId = validateSafeId(p.meetingId, '会议编号无效');
+    if (!['pause', 'resume'].includes(p.action)) invalid();
+    return this.transition(async () => {
+      const session = this.stream;
+      const alive = session?.meetingId === meetingId && !session.failed && (
+        session.source === 'computer' ? Boolean(session.tap && !session.tapEnded) : !session.asr.isClosed
+      );
+      if (!alive) unavailable();
+      const paused = p.action === 'pause';
+      if (!!session.paused !== paused) {
+        try {
+          if (session.tap) await session.tap[p.action]();
+          session.paused = paused;
+          if (paused) session.recording?.flush();
+        } catch (err) {
+          this.autoStop(session, '无法控制电脑录音');
+          throw err;
+        }
+      }
+      this.armStreamIdle(session);
+      return { ok: true, meetingId, paused };
+    });
+  }
+
   async finishStream(session) {
+    const { meetingId, source, template } = session;
+    session.finishing = true;
     clearTimeout(session.timer);
-    const ok = await session.asr.finish();
+    clearTimeout(session.limit);
+    clearTimeout(session.asrReconnectTimer);
+    session.asrReconnectTimer = undefined;
+    clearTimeout(session.asrStableTimer);
+    session.asrStableTimer = undefined;
+    session.unbind?.();
+    if (session.tap) {
+      // The stopped acknowledgement follows the last PCM frame. Drain it
+      // before finalizing the file or asking recognition to emit its tail.
+      try { if (!session.tapEnded) await session.tap.stop(); }
+      catch {
+        session.failed = true;
+        this.captureEvent(session, { event: 'error', message: '电脑录音连接异常结束' });
+      } finally {
+        session.tapEnded = true;
+        session.tap.close?.();
+        this.closeRecording(session);
+      }
+    }
+    let asrOk;
+    if (session.asrReconnecting || session.asr?.state === 'waiting') {
+      session.asr?.close();
+      asrOk = false;
+    } else if (session.asr && !session.asr.isClosed) {
+      asrOk = await session.asr.finish();
+    } else {
+      asrOk = false;
+    }
+    const degradedMs = Math.round(session.degradedMs ?? 0);
+    const ok = asrOk && !session.failed && degradedMs === 0;
     clearTimeout(session.expiry);
+    const result = { ok, meetingId, segments: [...session.segments.values()],
+      ...(session.extended && { durationMs: Math.round(session.audioMs), source, template }),
+      ...(degradedMs > 0 && { degradedMs }) };
+    this.persistComputerDraft(session, result);
+    if (session.tap) this.captureEvent(session, { event: 'stopped', durationMs: result.durationMs, ok });
     if (this.stream === session) this.stream = undefined;
-    return { ok, meetingId: session.meetingId, segments: [...session.segments.values()] };
+    if (!this.closingController.signal.aborted) {
+      this.finishedStreams.set(meetingId, { result, at: this.now() });
+      while (this.finishedStreams.size > 8) this.finishedStreams.delete(this.finishedStreams.keys().next().value);
+    }
+    return result;
   }
 
   liveStop(p) {
     fields(p, ['meetingId']);
     const meetingId = validateSafeId(p.meetingId, '会议编号无效');
-    return this.transition(async () => {
-      if (this.stream?.meetingId !== meetingId) unavailable();
-      return this.finishStream(this.stream);
+    return this.transition(() => {
+      if (this.stream?.meetingId === meetingId) return this.finishStream(this.stream);
+      const cached = this.finishedStreams.get(meetingId);
+      if (!cached || this.now() - cached.at >= LIVE_CACHE_TTL_MS) unavailable();
+      return cached.result;
     });
   }
 
@@ -2250,7 +2585,7 @@ export class MeetingService {
 
   async incrementalLiveOutline(p, transcript, marks, previous) {
     const existing = this.outlineCache.get(p.meetingId);
-    const prior = existing;
+    const prior = existing?.template === p.template ? existing : undefined;
     const chunks = mapMeetingTranscriptChunks(transcript);
     const cache = prior?.cache ?? new Map();
     const blockTranscript = [];
@@ -2258,18 +2593,18 @@ export class MeetingService {
       const cached = cache.get(chunk.index);
       if (!cached || cached.hash !== chunk.hash) {
         const mapped = this.outlineMapper
-          ? await this.outlineMapper({ chunk, llmConfig: this.llmConfig,
+          ? await this.outlineMapper({ chunk, template: p.template, llmConfig: this.llmConfig,
             timeoutMs: Math.min(12_000, this.summaryTimeoutMs), signal: this.closingController.signal })
-          : await mapMeetingOutlineChunk({ chunk, llmConfig: this.llmConfig,
+          : await mapMeetingOutlineChunk({ chunk, template: p.template, llmConfig: this.llmConfig,
             timeoutMs: Math.min(12_000, this.summaryTimeoutMs), signal: this.closingController.signal });
         if (!mapped || typeof mapped.text !== 'string') throw new Error('invalid map result');
         cache.set(chunk.index, { hash: chunk.hash, text: String(mapped.text).slice(0, 1200) || chunk.text });
       }
-      blockTranscript.push(cached?.text ?? cache.get(chunk.index).text);
+      blockTranscript.push(cache.get(chunk.index).text);
     }
     const compressedTranscript = blockTranscript.filter(Boolean).join('\n\n');
     const raw = await this.outliner({
-      transcript: compressedTranscript,
+      transcript: compressedTranscript, template: p.template,
       elapsedMs: p.elapsedMs, title: p.title, marks,
       previous: prior?.previous ?? previous,
       llmConfig: this.llmConfig,
@@ -2280,14 +2615,16 @@ export class MeetingService {
       elapsedMs: p.elapsedMs, transcript, previous: prior?.outline ?? previous, requireTranscriptTimes: true,
     });
     if (!outline?.branches.length) throw new HomeError('OUTLINE_FAILED', '暂时无法整理会议大纲，请稍后重试');
-    this.outlineCache.set(p.meetingId, { cache, outline, previous });
+    this.outlineCache.set(p.meetingId, { cache, outline, previous, template: p.template });
     while (this.outlineCache.size > 32) this.outlineCache.delete(this.outlineCache.keys().next().value);
     return { ok: true, outline };
   }
 
   async liveOutline(p) {
-    fields(p, ['meetingId', 'title', 'elapsedMs', 'transcript', 'marks', 'previous']);
+    fields(p, ['meetingId', 'title', 'elapsedMs', 'transcript', 'marks', 'previous', 'template']);
     validateSafeId(p.meetingId, '会议编号无效');
+    const live = this.stream?.meetingId === p.meetingId ? this.stream : undefined;
+    p = { ...p, template: normalizeMeetingTemplate(p.template === undefined ? live?.template : p.template) };
     if (p.title !== undefined && (typeof p.title !== 'string' || p.title.length > MAX_TITLE_CHARS)) {
       throw new HomeError('INVALID_REQUEST', '会议标题格式或长度无效');
     }
@@ -2300,6 +2637,7 @@ export class MeetingService {
     const transcript = liveTranscriptWindow(p.transcript);
     const marks = validateStructuredMarks(p.marks) ?? [];
     const previous = p.previous === undefined ? undefined : validateMeetingOutline(p.previous);
+    if (live?.source === 'computer') this.armStreamIdle(live);
     if (!this.llmConfig) {
       throw new HomeError('SUMMARY_UNAVAILABLE', '电脑上还没设置整理用的模型');
     }
@@ -2315,7 +2653,7 @@ export class MeetingService {
       }
       const raw = await this.outliner({
         transcript,
-        elapsedMs: p.elapsedMs,
+        elapsedMs: p.elapsedMs, template: p.template,
         title: p.title,
         marks,
         previous,
@@ -2343,7 +2681,7 @@ export class MeetingService {
       // 逐个目录清理，单个坏目录不影响其他过期目录。
       try {
         const full = assertContainedPath(this.uploadsDir, join(this.uploadsDir, entry));
-        if (this.uploads.has(entry)) continue;
+        if (entry.toLowerCase() === RECORDINGS_DIR || this.uploads.has(entry)) continue;
         // 只有整个目录都超过 24 小时未动才视为孤儿；新目录留给崩溃前的上传重试。
         let latestMtimeMs = 0;
         const stack = [full];
@@ -2387,6 +2725,7 @@ export class MeetingService {
   }
 
   removeUpload(uploadId) {
+    if (uploadId.toLowerCase() === RECORDINGS_DIR) return;
     const entry = this.uploads.get(uploadId);
     this.uploads.delete(uploadId);
     const dir = entry?.dir ?? assertContainedPath(this.uploadsDir, join(this.uploadsDir, uploadId));
@@ -2407,6 +2746,7 @@ export class MeetingService {
   async uploadChunk(p) {
     fields(p, ['uploadId', 'index', 'total', 'dataBase64', 'mimeType']);
     const uploadId = validateSafeId(p.uploadId, '上传编号无效');
+    if (uploadId.toLowerCase() === RECORDINGS_DIR) invalid();
     if (!Number.isSafeInteger(p.total) || p.total < 1 || p.total > MAX_CHUNKS) {
       throw new HomeError('INVALID_REQUEST', '录音分片总数超出允许范围');
     }
@@ -2513,9 +2853,11 @@ export class MeetingService {
   }
 
   async transcribe(p) {
-    fields(p, ['uploadId', 'title', 'durationMs', 'language', 'marks']);
+    fields(p, ['uploadId', 'title', 'durationMs', 'language', 'marks', 'template']);
+    const template = normalizeMeetingTemplate(p.template);
     const marks = validateStructuredMarks(p.marks) ?? [];
     const uploadId = validateSafeId(p.uploadId, '上传编号无效');
+    if (uploadId.toLowerCase() === RECORDINGS_DIR) invalid();
     let title;
     if (p.title !== undefined && p.title !== null) {
       if (typeof p.title !== 'string' || p.title.length > MAX_TITLE_CHARS) {
@@ -2614,6 +2956,7 @@ export class MeetingService {
       if (draft.speechDetected && this.summarizer && draft.meaningfulChars >= MIN_LLM_SUMMARY_SPEECH_CHARS) {
         try {
           const llmResult = await this.summarizer({
+            template,
             transcript: draft.transcript,
             durationMs: inferredDurationMs,
             title,
@@ -2638,6 +2981,7 @@ export class MeetingService {
       succeeded = true;
       return {
         ok: true,
+        ...(p.template !== undefined && { template }),
         title: draft.title,
         brief: draft.brief,
         durationMs: inferredDurationMs,
@@ -2669,7 +3013,8 @@ export class MeetingService {
 
   // 只重新生成纪要：用手机上已有的逐字稿重跑整理，不动录音和逐字稿。
   async resummarize(p) {
-    fields(p, ['title', 'durationMs', 'createdAt', 'segments', 'transcript', 'language', 'marks']);
+    fields(p, ['title', 'durationMs', 'createdAt', 'segments', 'transcript', 'language', 'marks', 'template']);
+    const template = normalizeMeetingTemplate(p.template);
     const marks = validateStructuredMarks(p.marks) ?? [];
     let title;
     if (p.title !== undefined && p.title !== null) {
@@ -2722,6 +3067,7 @@ export class MeetingService {
     if (draft.speechDetected && this.summarizer && draft.meaningfulChars >= MIN_LLM_SUMMARY_SPEECH_CHARS) {
       try {
         const llmResult = await this.summarizer({
+          template,
           transcript: draft.transcript,
           durationMs,
           title,
@@ -2739,6 +3085,7 @@ export class MeetingService {
     }
     return {
       ok: true,
+      ...(p.template !== undefined && { template }),
       title: draft.title,
       brief: draft.brief,
       summaryMd: draft.summaryMd,
@@ -2762,6 +3109,7 @@ export class MeetingService {
     const { dateTime } = formatShanghaiParts(record.createdAt);
     const bodyParts = [
       `<!-- vivic-meeting-id: ${record.id} -->`,
+      `<!-- template: ${normalizeMeetingTemplate(record.template)} -->`,
       `<!-- recorded-at: ${dateTime} (Asia/Shanghai) | duration-ms: ${record.durationMs} -->`,
       '',
       record.summaryMd.trim(),
@@ -2802,7 +3150,7 @@ export class MeetingService {
 
   saveMeeting(p) {
     fields(p, ['id', 'title', 'summaryMd', 'transcript', 'durationMs', 'createdAt', 'expectedUpdatedAt',
-      'brief', 'segments', 'chapters', 'minutes', 'outline', 'marks']);
+      'brief', 'segments', 'chapters', 'minutes', 'outline', 'marks', 'template']);
     const id = validateSafeId(p.id, '会议编号无效');
     if (p.expectedUpdatedAt !== undefined && (!Number.isSafeInteger(p.expectedUpdatedAt) || p.expectedUpdatedAt < 0)) invalid();
     if (typeof p.title !== 'string') throw new HomeError('INVALID_REQUEST', '会议标题必须是文字');
@@ -2856,7 +3204,8 @@ export class MeetingService {
       summaryMd = syncMeetingTodos(summaryMd, minutes?.todos);
       const marks = validatedMarks ?? existing?.marks ?? [];
       const resolvedBrief = brief || existing?.brief || '';
-      return { id, title, summaryMd, transcript, durationMs, createdAt, brief: resolvedBrief,
+      const template = normalizeMeetingTemplate(p.template === undefined ? existing?.template : p.template);
+      return { id, title, template, summaryMd, transcript, durationMs, createdAt, brief: resolvedBrief,
         segments, chapters, minutes, outline, marks };
     });
   }
@@ -3062,6 +3411,7 @@ export class MeetingService {
       ok: true,
       meeting: {
         id: meeting.id,
+        template: meeting.template,
         title: meeting.title,
         summaryMd: meeting.summaryMd,
         durationMs: meeting.durationMs,
@@ -3073,9 +3423,25 @@ export class MeetingService {
   }
 
   close() {
-    this.stream?.asr.close();
-    clearTimeout(this.stream?.expiry);
+    const session = this.stream;
     this.stream = undefined;
+    if (session) {
+      session.finishing = true;
+      session.unbind?.();
+      clearTimeout(session.timer);
+      clearTimeout(session.limit);
+      clearTimeout(session.asrReconnectTimer);
+      clearTimeout(session.asrStableTimer);
+      session.tap?.close?.();
+      this.closeRecording(session);
+      this.persistComputerDraft(session, {
+        segments: [...session.segments.values()],
+        durationMs: Math.round(session.audioMs ?? 0),
+      });
+      session.asr.close();
+      clearTimeout(session.expiry);
+    }
+    this.finishedStreams.clear();
     this.livePool?.close();
     this.liveResults.clear();
     this.outlineQueue.clear();

@@ -143,6 +143,7 @@ test('插件入口、宿主权限与节点命令清单', t => {
     'vivic.meeting.resummarize':'operator.write',
     'vivic.meeting.live.segment':'operator.write', 'vivic.meeting.live.outline':'operator.write',
     'vivic.meeting.live.start':'operator.write', 'vivic.meeting.live.audio':'operator.write',
+    'vivic.meeting.live.control':'operator.write',
     'vivic.meeting.live.stop':'operator.write', 'vivic.meeting.todo.toggle':'operator.write',
     'vivic.voice.prefs.get':'operator.read', 'vivic.voice.prefs.set':'operator.admin',
     'vivic.voice.sample':'operator.read',

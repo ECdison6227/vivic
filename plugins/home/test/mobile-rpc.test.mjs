@@ -47,9 +47,9 @@ function fixture(t, { config = {}, hash = 'snapshot', dispatch, optional = {} } 
   return { calls, request, home, methods, scopes };
 }
 
-test('十个新入口均先验主人、拒绝合成身份及额外字段，不向手机开放配置方法', async t => {
+test('移动端入口均先验主人、拒绝合成身份及额外字段，不向手机开放配置方法', async t => {
   const f = fixture(t);
-  for (const name of ['meeting.live.start', 'meeting.live.audio', 'meeting.live.stop', 'voice.prefs.get', 'voice.prefs.set',
+  for (const name of ['meeting.live.start', 'meeting.live.audio', 'meeting.live.control', 'meeting.live.stop', 'voice.prefs.get', 'voice.prefs.set',
     'mcp.list', 'mcp.add', 'mcp.remove', 'link.unfurl', 'meeting.todo.toggle']) {
     for (const who of [{ ...client, connect: { ...client.connect, device: { id: 'other' } } },
       { ...client, internal: { authenticatedOperator: true, syntheticClient: true } }, { ...client, invalidated: true }]) {

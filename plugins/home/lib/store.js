@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { countMeaningfulMeetingChars, MIN_LLM_SUMMARY_SPEECH_CHARS } from './meeting-text.js';
+import { normalizeMeetingTemplate, countMeaningfulMeetingChars, MIN_LLM_SUMMARY_SPEECH_CHARS } from './meeting-text.js';
 
 function readLegacyPush(path, deviceId) {
   if (!existsSync(path)) return;
@@ -40,13 +40,17 @@ export class HomeStore {
           chapters_json TEXT NOT NULL DEFAULT '[]',
           minutes_json TEXT,
           outline_json TEXT,
-          marks_json TEXT NOT NULL DEFAULT '[]'
+          marks_json TEXT NOT NULL DEFAULT '[]',
+          template TEXT NOT NULL DEFAULT 'general'
         );
         CREATE INDEX IF NOT EXISTS idx_meetings_created_at ON meetings(created_at DESC, id DESC);
       `);
       const meetingCols = new Set(
         this.db.prepare('PRAGMA table_info(meetings)').all().map(col => col.name)
       );
+      if (!meetingCols.has('template')) {
+        this.db.exec("ALTER TABLE meetings ADD COLUMN template TEXT NOT NULL DEFAULT 'general'");
+      }
       if (!meetingCols.has('brief')) {
         this.db.exec("ALTER TABLE meetings ADD COLUMN brief TEXT NOT NULL DEFAULT ''");
       }
@@ -121,15 +125,15 @@ export class HomeStore {
     `).run(kind,now).changes === 1;
   }
 
-  saveMeeting({ id, title, summaryMd, transcript, durationMs, createdAt, updatedAt, brief = '', segments = [], chapters = [], minutes, outline, marks = [] }) {
+  saveMeeting({ id, title, summaryMd, transcript, durationMs, createdAt, updatedAt, brief = '', segments = [], chapters = [], minutes, outline, marks = [], template }) {
     const segmentsJson = JSON.stringify(Array.isArray(segments) ? segments : []);
     const chaptersJson = JSON.stringify(Array.isArray(chapters) ? chapters : []);
     const minutesJson = minutes === undefined ? null : JSON.stringify(minutes);
     const outlineJson = outline === undefined ? null : JSON.stringify(outline);
     const marksJson = JSON.stringify(Array.isArray(marks) ? marks : []);
     this.db.prepare(`
-      INSERT INTO meetings(id,title,summary_md,transcript,duration_ms,created_at,updated_at,brief,segments_json,chapters_json,minutes_json,outline_json,marks_json)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+      INSERT INTO meetings(id,title,summary_md,transcript,duration_ms,created_at,updated_at,brief,segments_json,chapters_json,minutes_json,outline_json,marks_json,template)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET
         title=excluded.title,
         summary_md=excluded.summary_md,
@@ -141,14 +145,15 @@ export class HomeStore {
         chapters_json=excluded.chapters_json,
         minutes_json=excluded.minutes_json,
         outline_json=excluded.outline_json,
-        marks_json=excluded.marks_json
-    `).run(id, title, summaryMd, transcript, durationMs, createdAt, updatedAt, String(brief ?? ''), segmentsJson, chaptersJson, minutesJson, outlineJson, marksJson);
+        marks_json=excluded.marks_json,
+        template=excluded.template
+    `).run(id, title, summaryMd, transcript, durationMs, createdAt, updatedAt, String(brief ?? ''), segmentsJson, chaptersJson, minutesJson, outlineJson, marksJson, normalizeMeetingTemplate(template));
     return this.getMeeting(id);
   }
 
   getMeeting(id, { forUpdate = false } = {}) {
     const row = this.db.prepare(
-      'SELECT id, title, summary_md, transcript, duration_ms, created_at, updated_at, brief, segments_json, chapters_json, minutes_json, outline_json, marks_json FROM meetings WHERE id=?'
+      'SELECT id, title, summary_md, transcript, duration_ms, created_at, updated_at, brief, segments_json, chapters_json, minutes_json, outline_json, marks_json, template FROM meetings WHERE id=?'
     ).get(id);
     if (!row) return undefined;
     const minutes = safeParseJsonObject(row.minutes_json);
@@ -158,6 +163,7 @@ export class HomeStore {
     return {
       id: row.id,
       title: row.title,
+      template: normalizeMeetingTemplate(row.template),
       summaryMd: row.summary_md,
       transcript: row.transcript,
       durationMs: row.duration_ms,
@@ -176,7 +182,7 @@ export class HomeStore {
     const bounded = Math.max(1, Math.min(100, Number.isSafeInteger(limit) ? limit : 50));
     const rows = this.db.prepare(`
       SELECT id, title, summary_md, brief, transcript, length(transcript) AS transcript_chars,
-             minutes_json, marks_json, duration_ms, created_at, updated_at
+             minutes_json, marks_json, template, duration_ms, created_at, updated_at
       FROM meetings ORDER BY created_at DESC, id DESC LIMIT ?
     `).all(bounded);
     return rows.map(row => {
@@ -189,6 +195,7 @@ export class HomeStore {
       return {
         id: row.id,
         title: row.title,
+        template: normalizeMeetingTemplate(row.template),
         brief: row.brief || excerpt,
         excerpt,
         durationMs: row.duration_ms,
@@ -221,13 +228,13 @@ export class HomeStore {
     const andWhere = tokens.map(() => `${expr} LIKE ? ESCAPE '\\'`).join(' AND ');
     const andParams = tokens.map(tok => `%${escapeLike(tok)}%`);
     let rows = this.db.prepare(
-      `SELECT id, title, summary_md, transcript, duration_ms, created_at, updated_at FROM meetings WHERE ${andWhere} ORDER BY created_at DESC, id DESC LIMIT ?`
+      `SELECT id, title, summary_md, transcript, duration_ms, created_at, updated_at, template FROM meetings WHERE ${andWhere} ORDER BY created_at DESC, id DESC LIMIT ?`
     ).all(...andParams, bounded);
     if (rows.length === 0 && tokens.length > 1) {
       const orWhere = tokens.map(() => `${expr} LIKE ? ESCAPE '\\'`).join(' OR ');
       const candidateLimit = Math.max(bounded * 4, 40);
       const candidates = this.db.prepare(
-        `SELECT id, title, summary_md, transcript, duration_ms, created_at, updated_at FROM meetings WHERE ${orWhere} ORDER BY created_at DESC, id DESC LIMIT ?`
+        `SELECT id, title, summary_md, transcript, duration_ms, created_at, updated_at, template FROM meetings WHERE ${orWhere} ORDER BY created_at DESC, id DESC LIMIT ?`
       ).all(...andParams, candidateLimit);
       rows = candidates
         .map(row => {
@@ -247,6 +254,7 @@ export class HomeStore {
     return rows.map(row => ({
       id: row.id,
       title: row.title,
+      template: normalizeMeetingTemplate(row.template),
       excerpt: meetingExcerpt(row.summary_md),
       matchedSnippet: extractMatchedSnippet(row.summary_md, row.transcript, tokens),
       durationMs: row.duration_ms,

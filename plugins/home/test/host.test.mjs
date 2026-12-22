@@ -48,7 +48,7 @@ test('只读权限可读电视状态与上报焦点，手机操作需要写权�
   assert.deepEqual(denied.sort(),[
     'vivic.browser.handoff.input','vivic.browser.handoff.stop','vivic.browser.handoff.takeover','vivic.context.update',
     'vivic.file.convert','vivic.mcp.add','vivic.mcp.remove',
-    'vivic.meeting.delete','vivic.meeting.live.audio','vivic.meeting.live.outline','vivic.meeting.live.segment','vivic.meeting.live.start',
+    'vivic.meeting.delete','vivic.meeting.live.audio','vivic.meeting.live.control','vivic.meeting.live.outline','vivic.meeting.live.segment','vivic.meeting.live.start',
     'vivic.meeting.live.stop','vivic.meeting.resummarize','vivic.meeting.save','vivic.meeting.todo.toggle','vivic.meeting.transcribe','vivic.meeting.uploadChunk',
     'vivic.memory.promote','vivic.push.register','vivic.push.unregister','vivic.tv.key','vivic.tv.media','vivic.tv.pair.create','vivic.tv.pair.register','vivic.tv.pair.revoke',
     'vivic.tv.text','vivic.tv.wifi.join','vivic.tv.wifi.list','vivic.voice.prefs.set',
