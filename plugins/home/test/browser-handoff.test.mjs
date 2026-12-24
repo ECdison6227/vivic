@@ -1071,7 +1071,7 @@ test('Phase-1 最小权限基线（默认拒绝、显式白名单、家庭直连
 test('跨网自有中继模式（browserHandoffAllowRelay）：逐连接核验本机 vivic-relay 端口、锁死中继地址来源，拒绝其他回环代理与地址注入', async t => {
   const tvAllowed = '4'.repeat(64);
   const tvOther = '5'.repeat(64);
-  const tunnelId = 'eb103507ba8a1e7de3ebc719';
+  const tunnelId = 'a1b2c3d4e5f6a1b2c3d4e5f6';
   const relayUrl = `wss://vivic.example.com/r/${tunnelId}`;
   const stateDir = mkdtempSync(join(tmpdir(), 'vivic-relay-tv-test-'));
   const RELAY_SYM = Symbol.for('vivic.relay.runtime');
