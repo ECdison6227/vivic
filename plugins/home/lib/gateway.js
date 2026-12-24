@@ -150,7 +150,22 @@ export class HomeGateway {
   }
 
   phone(id) {
-    if (!id || id !== this.config.pairedDeviceId || this.closed) forbidden();
+    const normalized = typeof id === 'string' ? id.toLowerCase() : '';
+    const primary = typeof this.config.pairedDeviceId === 'string' ? this.config.pairedDeviceId.toLowerCase() : '';
+    if (!normalized || !primary || normalized !== primary || this.closed) forbidden();
+  }
+
+  isMeetingCaller(id) {
+    if (this.closed || typeof id !== 'string' || !id) return false;
+    const normalized = id.toLowerCase();
+    const primary = typeof this.config.pairedDeviceId === 'string' ? this.config.pairedDeviceId.toLowerCase() : '';
+    if (primary && normalized === primary) return true;
+    return Boolean(this.config.meetingCompanions?.has(normalized));
+  }
+
+  meetingCaller(id) {
+    if (!this.isMeetingCaller(id)) forbidden();
+    return id.toLowerCase();
   }
 
   relayPublicUrl(context) {
@@ -200,40 +215,66 @@ export class HomeGateway {
     };
   }
 
+  meetingCall(client, dispatch) {
+    return async (method, body) => {
+      this.meetingCaller(caller(client));
+      let reply;
+      try { reply = await dispatch(method, body); }
+      catch { unavailable(); }
+      this.meetingCaller(caller(client));
+      if (!reply?.ok || reply.payload?.ok === false) {
+        if (reply?.error?.code === 'FORBIDDEN') forbidden();
+        unavailable();
+      }
+      return reply.payload;
+    };
+  }
+
   startMeetingStream(deviceId, p, client, context) {
-    this.phone(deviceId);
-    fields(p, ['meetingId', 'source', 'template', 'includeMic', 'excludePids']);
+    const actorId = this.meetingCaller(deviceId);
+    fields(p, ['meetingId', 'source', 'template', 'includeMic', 'excludePids', 'reattachOnly']);
     if (!this.meetings) unavailable();
-    if (typeof context?.broadcastToConnIds !== 'function') return this.meetings.liveStart(p);
+    if (typeof context?.broadcastToConnIds !== 'function') {
+      return this.meetings.liveStart(p, undefined, undefined, undefined, { ownerDeviceId: actorId });
+    }
     const connId = client.connId;
     const directed = event => payload => {
-      this.phone(caller(client));
+      if (!this.isMeetingCaller(caller(client))) {
+        const stream = this.meetings?.stream;
+        if (stream?.ownerDeviceId === actorId && !stream.finishing) {
+          try {
+            void Promise.resolve(this.meetings.liveStop({ meetingId: stream.meetingId })).catch(() => {});
+          } catch { /* ignore */ }
+        }
+        return;
+      }
       if (client.connId !== connId) forbidden();
       context.broadcastToConnIds(event, payload, new Set([connId]));
     };
     return this.meetings.liveStart(p, directed('plugin.vivic-home.meeting.caption'),
-      directed('plugin.vivic-home.meeting.capture'), client.connectionSignal);
+      directed('plugin.vivic-home.meeting.capture'), client.connectionSignal, { ownerDeviceId: actorId });
   }
 
   controlMeetingStream(deviceId, p) {
-    this.phone(deviceId);
+    const actorId = this.meetingCaller(deviceId);
     fields(p, ['meetingId', 'action']);
     if (!this.meetings) unavailable();
-    return this.meetings.liveControl(p);
+    return this.meetings.liveControl(p, { deviceId: actorId });
   }
 
   pushMeetingAudio(deviceId, p) {
-    this.phone(deviceId);
+    const actorId = this.meetingCaller(deviceId);
     fields(p, ['meetingId', 'pcmBase64']);
     if (!this.meetings) unavailable();
-    return this.meetings.liveAudio(p);
+    return this.meetings.liveAudio(p, { deviceId: actorId });
   }
 
   stopMeetingStream(deviceId, p) {
-    this.phone(deviceId);
+    const actorId = this.meetingCaller(deviceId);
     fields(p, ['meetingId']);
     if (!this.meetings) unavailable();
-    return this.meetings.liveStop(p);
+    const isPrimary = actorId === this.config.pairedDeviceId?.toLowerCase();
+    return this.meetings.liveStop(p, isPrimary ? {} : { deviceId: actorId });
   }
 
   unfurlLink(deviceId, p) {
@@ -272,8 +313,10 @@ export class HomeGateway {
   }
 
   toggleMeetingTodo(deviceId, p, client, dispatch) {
-    const call = this.ownerRequest(deviceId, p, ['meetingId', 'index', 'done', 'expectedText', 'todoId'], client, dispatch);
+    this.meetingCaller(deviceId);
+    fields(p, ['meetingId', 'index', 'done', 'expectedText', 'todoId']);
     if (!this.meetings) unavailable();
+    const call = this.meetingCall(client, dispatch);
     return this.meetings.toggleTodo(p, (meetingId, todos, index) =>
       this.queueMeetingCards(call, meetingId, todos, index));
   }
@@ -607,59 +650,59 @@ export class HomeGateway {
   }
 
   uploadMeetingChunk(deviceId, p) {
-    this.phone(deviceId);
+    this.meetingCaller(deviceId);
     if (!this.meetings) unavailable();
     return this.meetings.uploadChunk(p);
   }
 
   transcribeMeeting(deviceId, p) {
-    this.phone(deviceId);
+    this.meetingCaller(deviceId);
     if (!this.meetings) unavailable();
     return this.meetings.transcribe(p);
   }
 
   liveMeetingSegment(deviceId, p) {
-    this.phone(deviceId);
+    this.meetingCaller(deviceId);
     if (!this.meetings) unavailable();
     return this.meetings.liveSegment(p);
   }
 
   liveMeetingOutline(deviceId, p) {
-    this.phone(deviceId);
+    this.meetingCaller(deviceId);
     if (!this.meetings) unavailable();
     return this.meetings.liveOutline(p);
   }
 
   resummarizeMeeting(deviceId, p) {
-    this.phone(deviceId);
+    this.meetingCaller(deviceId);
     if (!this.meetings) unavailable();
     return this.meetings.resummarize(p);
   }
 
   async saveMeeting(deviceId, p, client, dispatch) {
-    this.phone(deviceId);
+    this.meetingCaller(deviceId);
     if (!this.meetings) unavailable();
     const result = this.meetings.saveMeeting(p);
     const { id, minutes } = result.meeting;
     if (minutes?.todos?.length)
-      await this.queueMeetingCards(this.ownerCall(client, dispatch), id, minutes.todos);
+      await this.queueMeetingCards(this.meetingCall(client, dispatch), id, minutes.todos);
     return result;
   }
 
   listMeetings(deviceId, p) {
-    this.phone(deviceId);
+    this.meetingCaller(deviceId);
     if (!this.meetings) unavailable();
     return this.meetings.listMeetings(p);
   }
 
   getMeeting(deviceId, p) {
-    this.phone(deviceId);
+    this.meetingCaller(deviceId);
     if (!this.meetings) unavailable();
     return this.meetings.getMeeting(p);
   }
 
   deleteMeeting(deviceId, p) {
-    this.phone(deviceId);
+    this.meetingCaller(deviceId);
     if (!this.meetings) unavailable();
     return this.meetings.deleteMeeting(p);
   }

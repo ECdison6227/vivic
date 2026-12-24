@@ -51,6 +51,17 @@
         "uniqueItems": true,
         "default": []
       },
+      "meetingCompanionDeviceIds": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "uniqueItems": true,
+        "maxItems": 1,
+        "default": [],
+        "description": "显式允许仅调用会议相关接口（vivic.meeting.*）的伴侣手机设备 ID（最多 1 台，不可与主人手机或电视重叠）。"
+      },
       "browserHandoffTvIds": {
         "type": "array",
         "items": {

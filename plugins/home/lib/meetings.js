@@ -2273,12 +2273,15 @@ export class MeetingService {
     catch { this.logger?.warn('本次会议字幕投递失败'); }
   }
 
-  liveStart(p, caption, capture, signal) {
-    fields(p, ['meetingId', 'source', 'template', 'includeMic', 'excludePids']);
+  liveStart(p, caption, capture, signal, options = {}) {
+    fields(p, ['meetingId', 'source', 'template', 'includeMic', 'excludePids', 'reattachOnly']);
     const meetingId = validateSafeId(p.meetingId, '会议编号无效');
     const source = p.source === undefined ? 'phone' : p.source;
+    const ownerDeviceId = typeof options.ownerDeviceId === 'string' && options.ownerDeviceId
+      ? options.ownerDeviceId.toLowerCase() : undefined;
     if (!['phone', 'computer'].includes(source) ||
         p.includeMic !== undefined && typeof p.includeMic !== 'boolean' ||
+        p.reattachOnly !== undefined && typeof p.reattachOnly !== 'boolean' ||
         p.excludePids !== undefined && (!Array.isArray(p.excludePids) || p.excludePids.length > 128 ||
           p.excludePids.some(pid => !Number.isInteger(pid) || pid < 1 || pid > 0x7fffffff))) invalid();
     const extended = p.source !== undefined || p.template !== undefined;
@@ -2299,6 +2302,9 @@ export class MeetingService {
         previous.source === 'computer' ? Boolean(previous.tap && !previous.tapEnded) : !previous.asr.isClosed
       );
       if (prevAlive && previous.meetingId === meetingId) {
+        if (previous.ownerDeviceId && ownerDeviceId && previous.ownerDeviceId !== ownerDeviceId) {
+          throw new HomeError('BUSY', '另一台设备正在控制这场会议录音');
+        }
         if (previous.failed) unavailable();
         previous.caption = caption;
         if (p.template !== undefined) previous.template = template;
@@ -2306,6 +2312,19 @@ export class MeetingService {
         this.armStreamIdle(previous);
         if (source === 'computer') this.bindCapture(previous, capture, signal);
         return this.streamReply(previous, { reattached: source === 'computer' });
+      }
+      if (p.reattachOnly === true) {
+        throw new HomeError('NOT_FOUND', '这场会议录音已结束');
+      }
+      if (prevAlive && previous.meetingId !== meetingId) {
+        if (previous.ownerDeviceId && ownerDeviceId && previous.ownerDeviceId !== ownerDeviceId) {
+          throw new HomeError(
+            'BUSY',
+            previous.source === 'computer'
+              ? '另一台设备正在进行电脑会议录音，请先停止该录音'
+              : '另一台设备正在进行实时会议转写，请先停止后再开始',
+          );
+        }
       }
       if (previous && (!previous.asr.isClosed || previous.tap)) await this.finishStream(previous);
       if (this.closingController.signal.aborted) unavailable();
@@ -2324,7 +2343,8 @@ export class MeetingService {
         catch (err) { lastFailure = err; continue; }
         const session = {
           source, extended: extended || resume?.extended, template: p.template === undefined && resume ? resume.template : template,
-          meetingId, asr, caption, provider: provider === 'local' ? 'local-sensevoice' : 'bailian', segments: resume?.segments ?? new Map(),
+          meetingId, ownerDeviceId: ownerDeviceId ?? resume?.ownerDeviceId, asr, caption,
+          provider: provider === 'local' ? 'local-sensevoice' : 'bailian', segments: resume?.segments ?? new Map(),
           audioMs: offset, lastEndMs: offset, nextKey: resume?.nextKey ?? 0, startedAt: this.now(),
         };
         this.stream = session;
@@ -2361,9 +2381,10 @@ export class MeetingService {
     });
   }
 
-  liveAudio(p) {
+  liveAudio(p, options = {}) {
     fields(p, ['meetingId', 'pcmBase64']);
     const meetingId = validateSafeId(p.meetingId, '会议编号无效');
+    const actorId = typeof options.deviceId === 'string' && options.deviceId ? options.deviceId.toLowerCase() : undefined;
     const encoded = p.pcmBase64;
     if (typeof encoded !== 'string' || !encoded.length || encoded.length > Math.ceil(MAX_PCM_BYTES / 3) * 4 ||
         encoded.length % 4 || !BASE64_RE.test(encoded)) invalid();
@@ -2371,15 +2392,19 @@ export class MeetingService {
     if (pcm.length > MAX_PCM_BYTES || pcm.length % 2 || pcm.toString('base64') !== encoded) invalid();
     const session = this.stream;
     if (session?.meetingId !== meetingId || session.source !== 'phone' || session.paused || session.asr.state !== 'streaming' || session.asr.ended) unavailable();
+    if (session.ownerDeviceId && actorId && session.ownerDeviceId !== actorId) {
+      throw new HomeError('BUSY', '只有发起该场录音的设备可以控制或推送音频');
+    }
     session.asr.push(pcm);
     session.audioMs += pcm.length / 32;
     this.armStreamIdle(session);
     return { ok: true };
   }
 
-  liveControl(p) {
+  liveControl(p, options = {}) {
     fields(p, ['meetingId', 'action']);
     const meetingId = validateSafeId(p.meetingId, '会议编号无效');
+    const actorId = typeof options.deviceId === 'string' && options.deviceId ? options.deviceId.toLowerCase() : undefined;
     if (!['pause', 'resume'].includes(p.action)) invalid();
     return this.transition(async () => {
       const session = this.stream;
@@ -2387,6 +2412,9 @@ export class MeetingService {
         session.source === 'computer' ? Boolean(session.tap && !session.tapEnded) : !session.asr.isClosed
       );
       if (!alive) unavailable();
+      if (session.ownerDeviceId && actorId && session.ownerDeviceId !== actorId) {
+        throw new HomeError('BUSY', '只有发起该场录音的设备可以控制或推送音频');
+      }
       const paused = p.action === 'pause';
       if (!!session.paused !== paused) {
         try {
@@ -2451,11 +2479,18 @@ export class MeetingService {
     return result;
   }
 
-  liveStop(p) {
+  liveStop(p, options = {}) {
     fields(p, ['meetingId']);
     const meetingId = validateSafeId(p.meetingId, '会议编号无效');
+    const actorId = typeof options.deviceId === 'string' && options.deviceId
+      ? options.deviceId.toLowerCase() : undefined;
     return this.transition(() => {
-      if (this.stream?.meetingId === meetingId) return this.finishStream(this.stream);
+      if (this.stream?.meetingId === meetingId) {
+        if (this.stream.ownerDeviceId && actorId && this.stream.ownerDeviceId !== actorId) {
+          throw new HomeError('BUSY', '只有发起该场录音的设备或主设备可以停止录音');
+        }
+        return this.finishStream(this.stream);
+      }
       const cached = this.finishedStreams.get(meetingId);
       if (!cached || this.now() - cached.at >= LIVE_CACHE_TTL_MS) unavailable();
       return cached.result;
